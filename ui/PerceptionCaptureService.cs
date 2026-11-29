@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex_desktop_review
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -28,6 +29,7 @@ internal sealed class PerceptionCaptureService : IDisposable
     private readonly DispatcherTimer _timer;
     private readonly PerceptionFramePublisher _publisher;
     private readonly PhysicalInputPipeClient _inputPipe;
+    private readonly DriverAssistSession _driverAssist = new();
     private readonly GameFrameReader _gameFrameReader = new();
     private readonly RawKeyboardState _pressedKeys = new();
     private readonly RawMouseButtonState _mouseButtons = new();
@@ -43,7 +45,7 @@ internal sealed class PerceptionCaptureService : IDisposable
     {
         _window = window;
         _publisher = new PerceptionFramePublisher();
-        _inputPipe = new PhysicalInputPipeClient(trustedControlServerImage);
+        _inputPipe = new PhysicalInputPipeClient(trustedControlServerImage, _driverAssist);
         _timer = new DispatcherTimer(DispatcherPriority.Background, window.Dispatcher)
         {
             Interval = TimeSpan.FromMilliseconds(50)
@@ -78,10 +80,28 @@ internal sealed class PerceptionCaptureService : IDisposable
         _timer.Start();
     }
 
+    internal bool CanArmDriverAssist(ulong nowNs) => _driverAssist.CanArm(nowNs);
+    internal bool ArmDriverAssist(ulong nowNs, long epoch, long generation) =>
+        _driverAssist.TryArm(nowNs, epoch, generation);
+    internal DriverAssistStage DriverAssistStage(ulong nowNs, long epoch, long generation) =>
+        _driverAssist.Stage(nowNs, epoch, generation);
+    internal bool TakeDriverAssistRequest(ulong nowNs, long epoch, long generation, out ulong deadline) =>
+        _driverAssist.TryTakeEngage(nowNs, epoch, generation, out deadline);
+    internal bool ConfirmDriverAssist(ulong nowNs, long epoch, long generation) =>
+        _driverAssist.Confirm(nowNs, epoch, generation);
+    internal void CancelDriverAssist() => _driverAssist.Cancel();
+    internal void DriverAssistClockFault() => _driverAssist.ClockFault();
+
     private void Tick(object? sender, EventArgs e)
     {
         if (_disposed) return;
-        ulong now = NowNanoseconds();
+        ulong now;
+        try { now = NowNanoseconds(); }
+        catch (Exception error) when (error is OverflowException or InvalidOperationException or DivideByZeroException)
+        {
+            _driverAssist.ClockFault();
+            return;
+        }
         nint gameWindow = FindGameWindow(out bool focused);
         byte[] rgb = new byte[Rgb24Bytes];
         bool frameValid = focused && gameWindow != 0 &&
@@ -95,12 +115,13 @@ internal sealed class PerceptionCaptureService : IDisposable
 
         PerceptionFrameFlags flags = PerceptionFrameFlags.None;
         if (focused) flags |= PerceptionFrameFlags.GameFocused;
-        if (InputMonitorSafety.IsHealthy(_rawInputHealthy, _xinputHealthy,
-                PhysicalDeviceCoverageValidated, _unclassifiedHidObserved))
+        bool monitorHealthy = InputMonitorSafety.IsHealthy(_rawInputHealthy, _xinputHealthy,
+            PhysicalDeviceCoverageValidated, _unclassifiedHidObserved);
+        if (monitorHealthy)
             flags |= PerceptionFrameFlags.InputMonitorHealthy;
         if (manual) flags |= PerceptionFrameFlags.ManualInputActive;
         if (frameValid) flags |= PerceptionFrameFlags.FrameValid;
-        _inputPipe.Publish(_rawInputHealthy, manual);
+        _inputPipe.Publish(_rawInputHealthy, manual, now, focused, frameValid, monitorHealthy);
         if (nativeSourceTimestamp is ulong sourceTimestamp) now = sourceTimestamp;
         try { _publisher.Publish(rgb, now, flags); }
         catch (Exception error) when (error is IOException or ObjectDisposedException or
@@ -304,6 +325,7 @@ internal sealed class PerceptionCaptureService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _driverAssist.Cancel();
         _timer.Stop();
         _timer.Tick -= Tick;
         if (_source is not null) _source.RemoveHook(WindowHook);

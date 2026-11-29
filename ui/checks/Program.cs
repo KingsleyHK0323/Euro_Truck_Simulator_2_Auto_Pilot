@@ -63,6 +63,7 @@ internal static class Program
             ("Raw input safety state", CheckRawInputSafetyState),
             ("Physical input bridge protocol", CheckPhysicalInputBridgeProtocol),
             ("Physical input v2 isolated codec", PhysicalInputV2Checks.Run),
+            ("Driver-assist session authorization", DriverAssistSessionChecks.Run),
             ("Windows canonical peer paths", CheckWindowsCanonicalPeerPaths),
             ("Perception frame protocol", CheckPerceptionFrameProtocol),
             ("Bundled Python service launch and restart policy", CheckPythonServiceLaunchConfiguration),

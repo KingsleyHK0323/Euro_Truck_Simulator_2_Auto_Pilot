@@ -98,12 +98,16 @@ internal Task RunTracked(CancellationToken cancellation)
 __CLIENT_CORE__
 private static bool VerifyServer(NamedPipeClientStream p)=>true;
 private static string QpcNanoseconds()=>"1200000000";
+private static ulong QpcNanosecondsValue()=>UiPipeClient.QpcNanosecondsValue();
 internal readonly TaskCompletionSource<string> DisengageSent=new(TaskCreationOptions.RunContinuationsAsynchronously);
+internal readonly TaskCompletionSource<(string Id,long Revision)> EngageSent=new(TaskCreationOptions.RunContinuationsAsynchronously);
 private Task SendAsync(NamedPipeClientStream p,object m,CancellationToken c)
 {
  var frame=JsonSerializer.SerializeToElement(m);
  if(frame.GetProperty("type").GetString()=="disengage")
     DisengageSent.TrySetResult(frame.GetProperty("id").GetString()!);
+ if(frame.GetProperty("type").GetString()=="engage")
+    EngageSent.TrySetResult((frame.GetProperty("id").GetString()!,frame.GetProperty("payload").GetProperty("state_revision").GetInt64()));
  return Task.CompletedTask;
 }
 private static Task FakeDelay(CancellationToken c){FakeTransport.DelayCalls++;return Task.CompletedTask;}
@@ -395,6 +399,66 @@ finally
 {
  FakeTransport.Cancel.Cancel();heldMismatch.TrySetException(new OperationCanceledException());
  try{if(!negotiatedWorker.Wait(TimeSpan.FromSeconds(3)))throw new Exception("negotiation worker did not retire");}
+ finally{FakeTransport.Cancel.Dispose();}
+}
+
+UiPipeClient.Clock=1_200_000_000UL;FakeTransport.Cancel=new CancellationTokenSource();FakeTransport.Sessions.Clear();
+var heldResponse=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+var heldAfterResponse=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+FakeTransport.Sessions.Enqueue(new Session(Now(Ack("1.3")),Now(Status("1.3")),heldResponse.Task,heldAfterResponse.Task));
+var requestClient=new UiPipeClientExtract();
+var firstStatus=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+var responseStatus=new TaskCompletionSource<UiStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+int requestStatusCount=0;
+requestClient.StatusChanged+=item=>
+{
+ if(item.Kind==PipeEventKind.Status&&item.Status is UiStatus value)
+ {
+  if(Interlocked.Increment(ref requestStatusCount)==1)firstStatus.TrySetResult(true);
+  else responseStatus.TrySetResult(value);
+ }
+};
+Task requestWorker=requestClient.RunAsync(FakeTransport.Cancel.Token);
+try
+{
+ C(firstStatus.Task.Wait(TimeSpan.FromSeconds(3)),"engage probe receives initial status");
+ C(requestClient.RequestEngage(requestClient.CurrentEpoch,1,7,1_200_000_000UL,1_300_000_000UL),
+   "engage request is queued for the live generation");
+ C(requestClient.EngageSent.Task.Wait(TimeSpan.FromSeconds(3))&&
+   requestClient.EngageSent.Task.Result==("u-2",7L),"engage sends the requested revision");
+ heldResponse.TrySetResult(Bytes(Status("1.3").Replace("\"id\":\"p-3\"","\"id\":\"u-2\"")));
+ C(responseStatus.Task.Wait(TimeSpan.FromSeconds(3))&&responseStatus.Task.Result.HasAgreedVersion,
+   "a matched u- status response reaches the display path");
+}
+finally
+{
+ FakeTransport.Cancel.Cancel();heldResponse.TrySetException(new OperationCanceledException());
+ heldAfterResponse.TrySetException(new OperationCanceledException());
+ try{if(!requestWorker.Wait(TimeSpan.FromSeconds(3)))throw new Exception("engage worker did not retire");}
+ finally{FakeTransport.Cancel.Dispose();}
+}
+
+UiPipeClient.Clock=1_200_000_000UL;FakeTransport.Cancel=new CancellationTokenSource();FakeTransport.Sessions.Clear();
+FakeTransport.Sessions.Enqueue(new Session(Now(Ack("1.3")),
+ Now(Status("1.3").Replace("\"id\":\"p-3\"","\"id\":\"u-99\""))));
+var unmatchedClient=new UiPipeClientExtract();
+var unmatchedDisconnect=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+int unmatchedStatuses=0;
+unmatchedClient.StatusChanged+=item=>
+{
+ if(item.Kind==PipeEventKind.Status)Interlocked.Increment(ref unmatchedStatuses);
+ if(item.Kind==PipeEventKind.Disconnected)unmatchedDisconnect.TrySetResult(true);
+};
+Task unmatchedWorker=unmatchedClient.RunAsync(FakeTransport.Cancel.Token);
+try
+{
+ C(unmatchedDisconnect.Task.Wait(TimeSpan.FromSeconds(3))&&unmatchedStatuses==0,
+   "an unmatched u- status disconnects without being published");
+}
+finally
+{
+ FakeTransport.Cancel.Cancel();
+ try{if(!unmatchedWorker.Wait(TimeSpan.FromSeconds(3)))throw new Exception("unmatched-response worker did not retire");}
  finally{FakeTransport.Cancel.Dispose();}
 }
 

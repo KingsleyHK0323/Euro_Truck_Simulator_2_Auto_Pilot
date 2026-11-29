@@ -55,6 +55,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         _navigationExpiryTimer.Tick += NavigationExpiryTimer_Tick;
         _navigationExpiryTimer.Tick += StatusExpiryTimer_Tick;
+        _navigationExpiryTimer.Tick += DriverAssistTimer_Tick;
         _navigationExpiryTimer.Start();
         ActivityList.ItemsSource = _activityEntries;
         RecentActivityList.ItemsSource = _recentActivityEntries;
@@ -566,8 +567,120 @@ public partial class MainWindow : Window
 
     private void RequestDisengage(object sender, RoutedEventArgs args)
     {
+        _perceptionCapture?.CancelDriverAssist();
+        _service?.CancelPendingEngage();
         if (!_isClosing && !_generationClosed && !_tokenFault)
             _service?.RequestDisengage(_uiEpoch, _uiGeneration);
+    }
+
+    private void RequestDriverAssist(object sender, RoutedEventArgs args)
+    {
+        if (!TryDriverAssistClock(out ulong nowNs) || !DriverAssistServiceAvailable(nowNs)) return;
+        _ = _perceptionCapture?.ArmDriverAssist(nowNs, _uiEpoch, _uiGeneration);
+        UpdateDriverAssistDisplay(nowNs);
+    }
+
+    private void DriverAssistTimer_Tick(object? sender, EventArgs args)
+    {
+        if (_isClosing) return;
+        if (!TryDriverAssistClock(out ulong nowNs))
+        {
+            _perceptionCapture?.DriverAssistClockFault();
+            _service?.CancelPendingEngage();
+            EngageButton.IsEnabled = false;
+            DriverAssistStatus.Text = Strings.DriverAssistUnavailable;
+            return;
+        }
+        if (!DriverAssistServiceAvailable(nowNs))
+        {
+            _perceptionCapture?.CancelDriverAssist();
+            _service?.CancelPendingEngage();
+            UpdateDriverAssistDisplay(nowNs);
+            return;
+        }
+
+        PerceptionCaptureService? capture = _perceptionCapture;
+        UiPipeClient? service = _service;
+        UiStatus? status = _latestStatus;
+        if (capture is null || service is null || status is null)
+        {
+            service?.CancelPendingEngage();
+            EngageButton.IsEnabled = false;
+            DriverAssistStatus.Text = Strings.DriverAssistUnavailable;
+            return;
+        }
+        DriverAssistStage stage = capture.DriverAssistStage(nowNs, _uiEpoch, _uiGeneration);
+        if (stage == DriverAssistStage.WaitingForReady && DriverAssistReportReady(status, nowNs, false) &&
+            capture.TakeDriverAssistRequest(nowNs, _uiEpoch, _uiGeneration, out ulong deadline) &&
+            !service.RequestEngage(_uiEpoch, _uiGeneration, status.Revision, nowNs, deadline))
+            capture.CancelDriverAssist();
+        else if (stage == DriverAssistStage.WaitingForConfirmation &&
+            DriverAssistReportReady(status, nowNs, true))
+            _ = capture.ConfirmDriverAssist(nowNs, _uiEpoch, _uiGeneration);
+        else if (stage == DriverAssistStage.Engaged && !DriverAssistReportReady(status, nowNs, true))
+            capture.CancelDriverAssist();
+
+        stage = capture.DriverAssistStage(nowNs, _uiEpoch, _uiGeneration);
+        if (stage == DriverAssistStage.Idle) service.CancelPendingEngage();
+        UpdateDriverAssistDisplay(nowNs);
+    }
+
+    private bool TryDriverAssistClock(out ulong nowNs)
+    {
+        nowNs = 0;
+        try { nowNs = UiPipeClient.QpcNanosecondsValue(); }
+        catch (Exception error) when (error is OverflowException or InvalidOperationException)
+        {
+            _navigationTime.LatchClockFault();
+            _perceptionCapture?.DriverAssistClockFault();
+            _service?.CancelPendingEngage();
+            return false;
+        }
+        if (_navigationTime.ObserveClock(nowNs)) return true;
+        _perceptionCapture?.DriverAssistClockFault();
+        _service?.CancelPendingEngage();
+        return false;
+    }
+
+    private bool DriverAssistServiceAvailable(ulong nowNs) =>
+        !_isClosing && !_tokenFault && !_generationClosed && !_statusExpired &&
+        !_navigationTime.ClockFaulted && _serviceLaunchReady &&
+        _service is not null && _service.IsLive(_uiEpoch, _uiGeneration) &&
+        _latestStatus is UiStatus status && status.HasAgreedVersion &&
+        status.MessageVersion == "1.3" && UiStatusFreshness.IsFresh(status, nowNs);
+
+    internal static bool DriverAssistReportReady(UiStatus status, ulong nowNs, bool engaged)
+    {
+        if (!status.HasAgreedVersion || status.MessageVersion != "1.3" ||
+            status.State != (engaged ? "engaged" : "ready") || status.ErrorCode is not null ||
+            !HasFreshTelemetry(status, nowNs) ||
+            status.AgeS is not double age || !double.IsFinite(age) || age < 0 ||
+            status.SpeedMps is not double speed || !double.IsFinite(speed) || speed < 0 ||
+            status.SpeedLimitMps is not double limit || !double.IsFinite(limit) || limit <= 0 ||
+            status.Control is not { Connection: "connected", Reason: "none" } control ||
+            control.State != (engaged ? "engaged" : "disengaged") ||
+            status.Perception is not { FrameValid: true, GameFocused: true, InputMonitorHealthy: true,
+                ManualInputActive: false, FrontClear: true, LaneConfidence: >= 0.70 and <= 1.0,
+                FrameAgeS: double frameAge } || !double.IsFinite(frameAge) || frameAge < 0)
+            return false;
+        return frameAge + (nowNs - status.TimestampNs) / 1_000_000_000.0 <= 0.15;
+    }
+
+    private void UpdateDriverAssistDisplay(ulong nowNs)
+    {
+        PerceptionCaptureService? capture = _perceptionCapture;
+        bool serviceAvailable = DriverAssistServiceAvailable(nowNs);
+        DriverAssistStage stage = capture?.DriverAssistStage(nowNs, _uiEpoch, _uiGeneration) ?? DriverAssistStage.Idle;
+        bool canArm = serviceAvailable && capture is not null && capture.CanArmDriverAssist(nowNs);
+        EngageButton.IsEnabled = canArm;
+        DriverAssistStatus.Text = stage switch
+        {
+            DriverAssistStage.WaitingForGame => Strings.DriverAssistWaitingForGame,
+            DriverAssistStage.WaitingForReady => Strings.DriverAssistWaitingForReady,
+            DriverAssistStage.WaitingForConfirmation => Strings.DriverAssistWaitingForConfirmation,
+            DriverAssistStage.Engaged => Strings.DriverAssistEngaged,
+            _ => canArm ? Strings.DriverAssistReady : Strings.DriverAssistUnavailable
+        };
     }
 
     private void ApplyStatus(UiStatus? status)

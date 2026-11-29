@@ -12,6 +12,7 @@ namespace ETS2AP.Ui;
 
 internal enum PipeEventKind { Starting, Status, Disconnected, TokenFault }
 internal sealed record PipeEvent(long Epoch, long Generation, long Sequence, PipeEventKind Kind, UiStatus? Status);
+internal readonly record struct PendingEngage(long Revision, ulong RequestedNs, ulong DeadlineNs, long Invalidation);
 
 internal sealed class UiPipeClient
 {
@@ -19,10 +20,13 @@ internal sealed class UiPipeClient
     private readonly string _trustedPythonImage;
 
     private long _serviceEpoch = 1, _connectionGeneration, _sequence;
+    private long _liveEpoch, _liveGeneration, _engageInvalidation;
     private int _tokenFaulted, _faultNotified;
     internal event Action<PipeEvent>? StatusChanged;
     internal long CurrentEpoch => Volatile.Read(ref _serviceEpoch);
     internal bool IsTokenFaulted => Volatile.Read(ref _tokenFaulted) != 0;
+    internal bool IsLive(long epoch, long generation) => IsCurrentEpoch(epoch) && generation > 0 &&
+        Volatile.Read(ref _liveEpoch) == epoch && Volatile.Read(ref _liveGeneration) == generation;
 
     private void Fault(bool notify)
     {
@@ -74,12 +78,26 @@ internal sealed class UiPipeClient
 
     // The session loop owns all writes; clicks wake it even during a pending read.
     private TaskCompletionSource<bool>? _disengageSignal;
+    private TaskCompletionSource<PendingEngage>? _engageSignal;
+    internal bool RequestEngage(long epoch, long generation, long revision, ulong nowNs, ulong deadlineNs)
+    {
+        var signal = Volatile.Read(ref _engageSignal);
+        long invalidation = Volatile.Read(ref _engageInvalidation);
+        return revision >= 0 && nowNs != 0 && deadlineNs >= nowNs && IsLive(epoch, generation) &&
+            signal is not null && signal.TrySetResult(new PendingEngage(revision, nowNs, deadlineNs, invalidation));
+    }
+
+    internal void CancelPendingEngage() => _ = TryNext(ref _engageInvalidation, out _);
+
     internal void RequestDisengage(long epoch, long generation)
     {
         var signal = Volatile.Read(ref _disengageSignal);
         if (generation > 0 && IsCurrentEpoch(epoch) &&
             Volatile.Read(ref _connectionGeneration) == generation)
+        {
+            CancelPendingEngage();
             signal?.TrySetResult(true);
+        }
     }
 
     internal UiPipeClient(string trustedPythonImage)
@@ -112,34 +130,66 @@ internal sealed class UiPipeClient
                 if (!IsCurrentEpoch(epoch)) continue;
                 string selectedVersion = UiStatusProtocol.ValidateHelloAck(ack, helloId);
                 long requestNumber = 1;
+                var pendingIds = new HashSet<string>(StringComparer.Ordinal);
                 var signal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var engageSignal = new TaskCompletionSource<PendingEngage>(TaskCreationOptions.RunContinuationsAsynchronously);
                 Volatile.Write(ref _disengageSignal, signal);
+                Volatile.Write(ref _engageSignal, engageSignal);
+                Volatile.Write(ref _liveGeneration, generation);
+                Volatile.Write(ref _liveEpoch, epoch);
                 Task<byte[]>? pendingRead = null;
                 try
                 {
                     while (!cancellation.IsCancellationRequested)
                     {
                         pendingRead ??= ReadAsync(pipe, cancellation);
-                        await Task.WhenAny(pendingRead, signal.Task);
+                        await Task.WhenAny(pendingRead, signal.Task, engageSignal.Task);
                         if (!IsCurrentEpoch(epoch) || cancellation.IsCancellationRequested) break;
                         if (signal.Task.IsCompleted && !pendingRead.IsFaulted && !pendingRead.IsCanceled)
                         {
                             signal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                             Volatile.Write(ref _disengageSignal, signal);
+                            engageSignal = new TaskCompletionSource<PendingEngage>(TaskCreationOptions.RunContinuationsAsynchronously);
+                            Volatile.Write(ref _engageSignal, engageSignal);
                             string id = FormattableString.Invariant($"u-{checked(++requestNumber)}");
+                            if (pendingIds.Count >= 8) throw new InvalidDataException("Too many pending UI requests.");
+                            pendingIds.Add(id);
                             await SendAsync(pipe, new { type = "disengage", version = selectedVersion, id,
                                 timestamp = QpcNanoseconds(), payload = new { } }, cancellation);
                             if (!pendingRead.IsCompleted) continue;
                         }
+                        if (!pendingRead.IsCompleted && engageSignal.Task.IsCompletedSuccessfully)
+                        {
+                            PendingEngage request = engageSignal.Task.Result;
+                            engageSignal = new TaskCompletionSource<PendingEngage>(TaskCreationOptions.RunContinuationsAsynchronously);
+                            Volatile.Write(ref _engageSignal, engageSignal);
+                            ulong nowNs = QpcNanosecondsValue();
+                            if (selectedVersion == "1.3" && IsLive(epoch, generation) &&
+                                Volatile.Read(ref _engageInvalidation) == request.Invalidation &&
+                                request.RequestedNs <= nowNs && nowNs <= request.DeadlineNs)
+                            {
+                                string id = FormattableString.Invariant($"u-{checked(++requestNumber)}");
+                                if (pendingIds.Count >= 8) throw new InvalidDataException("Too many pending UI requests.");
+                                pendingIds.Add(id);
+                                await SendAsync(pipe, new { type = "engage", version = selectedVersion, id,
+                                    timestamp = QpcNanoseconds(), payload = new { state_revision = request.Revision } }, cancellation);
+                            }
+                            continue;
+                        }
+                        if (!pendingRead.IsCompleted) continue;
                         byte[] data = await pendingRead;
                         pendingRead = null;
                         if (!IsCurrentEpoch(epoch)) break;
-                        string type = UiStatusProtocol.ReadType(data, out string messageVersion);
+                        string type = UiStatusProtocol.ReadType(data, out string messageVersion, out string messageId);
                         if (!messageVersion.StartsWith("1.", StringComparison.Ordinal))
                             throw new InvalidDataException("Unsupported UI protocol major version.");
                         if (type == "status")
                         {
-                            UiStatus status = UiStatusProtocol.ParseStatus(data, selectedVersion);
+                            bool response = messageId.StartsWith("u-", StringComparison.Ordinal);
+                            if (response && !pendingIds.Remove(messageId))
+                                throw new InvalidDataException("Unmatched UI status response.");
+                            UiStatus status = UiStatusProtocol.ParseStatus(data, selectedVersion,
+                                response ? messageId : null);
                             if (!Publish(epoch, generation, PipeEventKind.Status, status)) break;
                         }
                         else if (type == "config") continue;
@@ -148,7 +198,10 @@ internal sealed class UiPipeClient
                 }
                 finally
                 {
+                    Volatile.Write(ref _liveEpoch, 0);
+                    Volatile.Write(ref _liveGeneration, 0);
                     Volatile.Write(ref _disengageSignal, null);
+                    Volatile.Write(ref _engageSignal, null);
                     if (pendingRead is not null)
                         _ = pendingRead.ContinueWith(t => { _ = t.Exception; },
                             CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);

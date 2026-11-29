@@ -1,4 +1,6 @@
 // Edited by: OpenAI-Codex_service_app
+// Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_desktop_review
 using System;
 using System.Buffers.Binary;
 using ETS2AP.Ui;
@@ -10,6 +12,7 @@ internal static class PhysicalInputV2Checks
         CheckGoldenFrame();
         CheckCrossLanguageGoldenFrame();
         CheckFlags();
+        CheckAuthorizationFlags();
         CheckZeroValues();
         CheckObservedTimestamp();
     }
@@ -69,6 +72,23 @@ internal static class PhysicalInputV2Checks
         ExpectOutOfRange(
             () => PhysicalInputPipeProtocolV2.CreateFrame(1, true, false, 0),
             "sourceObservedTimestampNs");
+    }
+
+    internal static void CheckAuthorizationFlags()
+    {
+        byte[] authorized = PhysicalInputPipeProtocolV2.CreateFrame(2, true, false, 42, true);
+        Require(BinaryPrimitives.ReadUInt16LittleEndian(authorized.AsSpan(6)) == 0x0005,
+            "An authorized report must retain the independent input-available flag.");
+        foreach ((ulong sequence, bool available, bool manual) in new[]
+        {
+            (1UL, true, false), (2UL, false, false), (2UL, true, true)
+        })
+        {
+            bool rejected = false;
+            try { _ = PhysicalInputPipeProtocolV2.CreateFrame(sequence, available, manual, 42, true); }
+            catch (ArgumentException) { rejected = true; }
+            Require(rejected, "An authorized first, unavailable, or manual report must be rejected.");
+        }
     }
 
     internal static void CheckObservedTimestamp()

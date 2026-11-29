@@ -52,6 +52,13 @@ public static class Strings
     public static string Engage => Get(nameof(Engage));
     public static string EngageUnavailable => Get(nameof(EngageUnavailable));
     public static string RequestDisengage => Get(nameof(RequestDisengage));
+    public static string DriverAssistRequest => Get(nameof(DriverAssistRequest));
+    public static string DriverAssistUnavailable => Get(nameof(DriverAssistUnavailable));
+    public static string DriverAssistReady => Get(nameof(DriverAssistReady));
+    public static string DriverAssistWaitingForGame => Get(nameof(DriverAssistWaitingForGame));
+    public static string DriverAssistWaitingForReady => Get(nameof(DriverAssistWaitingForReady));
+    public static string DriverAssistWaitingForConfirmation => Get(nameof(DriverAssistWaitingForConfirmation));
+    public static string DriverAssistEngaged => Get(nameof(DriverAssistEngaged));
     public static string AssistReadiness => Get(nameof(AssistReadiness));
     public static string AssistReadinessDetail => Get(nameof(AssistReadinessDetail));
     public static string PerceptionFreshnessUnknown => Get(nameof(PerceptionFreshnessUnknown));

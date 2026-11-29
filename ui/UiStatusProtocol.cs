@@ -40,9 +40,12 @@ internal static class UiStatusProtocol
             version.Skip(dot + 1).All(char.IsAsciiDigit);
     }
 
-    internal static string ReadType(ReadOnlySpan<byte> json) => ReadType(json, out _);
+    internal static string ReadType(ReadOnlySpan<byte> json) => ReadType(json, out _, out _);
 
-    internal static string ReadType(ReadOnlySpan<byte> json, out string version)
+    internal static string ReadType(ReadOnlySpan<byte> json, out string version) =>
+        ReadType(json, out version, out _);
+
+    internal static string ReadType(ReadOnlySpan<byte> json, out string version, out string id)
     {
         if (json.Length is < 1 or > MaxFrameBytes) throw new InvalidDataException("Invalid UI frame length.");
         using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
@@ -51,7 +54,7 @@ internal static class UiStatusProtocol
         if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid UI envelope.");
         string type = RequiredString(root, "type");
         version = RequiredString(root, "version");
-        string id = RequiredString(root, "id");
+        id = RequiredString(root, "id");
         string timestamp = RequiredString(root, "timestamp");
         if (type.Length > 64 || !IsVersionSyntaxValid(version) ||
             id.Length is < 1 or > 64 || !id.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-') ||
@@ -66,7 +69,12 @@ internal static class UiStatusProtocol
 
     internal static UiStatus ParseStatus(ReadOnlySpan<byte> json) => ParseStatus(json, null);
 
-    internal static UiStatus ParseStatus(ReadOnlySpan<byte> json, string? negotiatedVersion)
+    internal static UiStatus ParseStatus(ReadOnlySpan<byte> json, string? negotiatedVersion) =>
+        ParseStatus(json, negotiatedVersion, null);
+
+    // A u- status is accepted only after the connection matches an outstanding request.
+    internal static UiStatus ParseStatus(ReadOnlySpan<byte> json, string? negotiatedVersion,
+        string? matchedResponseId)
     {
         if (json.Length is < 1 or > MaxFrameBytes) throw new InvalidDataException("Invalid UI frame length.");
         using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
@@ -75,7 +83,9 @@ internal static class UiStatusProtocol
         if (root.ValueKind != JsonValueKind.Object || RequiredString(root, "type") != "status" ||
             !IsVersionSyntaxValid(RequiredString(root, "version")) ||
             !RequiredString(root, "version").StartsWith("1.", StringComparison.Ordinal) ||
-            !RequiredString(root, "id").StartsWith("p-", StringComparison.Ordinal))
+            !(RequiredString(root, "id").StartsWith("p-", StringComparison.Ordinal) ||
+                (matchedResponseId is not null && matchedResponseId.StartsWith("u-", StringComparison.Ordinal) &&
+                 string.Equals(RequiredString(root, "id"), matchedResponseId, StringComparison.Ordinal))))
             throw new InvalidDataException("Invalid status envelope.");
         string timestamp = RequiredString(root, "timestamp");
         if (!ulong.TryParse(timestamp, NumberStyles.None,

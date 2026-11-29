@@ -67,6 +67,15 @@ internal static class UiNegotiatedVersionChecks
         }
 
         UiStatus missingMetadata = Receive(Message("1.3"), null);
+        byte[] response = Encoding.UTF8.GetBytes(Message("1.3").Replace("\"id\":\"p-1\"", "\"id\":\"u-9\""));
+        Check(UiStatusProtocol.ReadType(response, out string responseVersion, out string responseId) == "status" &&
+            responseVersion == "1.3" && responseId == "u-9", "status response envelope retains request id");
+        Check(UiStatusProtocol.ParseStatus(response, "1.3", "u-9").Revision == 7,
+            "matching response id may be parsed");
+        Check(Rejected(() => UiStatusProtocol.ParseStatus(response, "1.3")),
+            "an unmatched response is not an unsolicited event");
+        Check(Rejected(() => UiStatusProtocol.ParseStatus(response, "1.3", "u-8")),
+            "a different outstanding id cannot authorize a status response");
         Check(missingMetadata.NegotiatedVersion is null && !missingMetadata.HasAgreedVersion,
             "missing negotiation is untrusted");
         var direct = new UiStatus("fault", null, 0, null, null, null, null,

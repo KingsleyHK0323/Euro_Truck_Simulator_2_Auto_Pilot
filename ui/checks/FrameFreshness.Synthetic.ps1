@@ -1,4 +1,5 @@
 # Edited by: OpenAI-Codex_Source_Code (OpenAI-Codex_Responsible: Source_Code)
+# Edited by: OpenAI-Codex_desktop_review
 # Runs the production reader and the unmodified Tick body with synthetic inputs.
 $ErrorActionPreference = 'Stop'
 
@@ -34,7 +35,10 @@ internal static class InputMonitorSafety
 }
 
 internal sealed class SyntheticButtons { internal bool IsActive => false; }
-internal sealed class SyntheticPipe { internal void Publish(bool healthy, bool manual) { } }
+internal sealed class SyntheticDriverAssist { internal void ClockFault() { } }
+internal sealed class SyntheticPipe {
+    internal void Publish(bool raw, bool manual, ulong observed, bool focused, bool valid, bool healthy) { }
+}
 internal sealed class SyntheticPublisher
 {
     internal ulong Timestamp;
@@ -56,6 +60,7 @@ internal sealed class SyntheticCapture
     private readonly SyntheticButtons _pressedKeys = new();
     private readonly SyntheticButtons _mouseButtons = new();
     private readonly SyntheticPipe _inputPipe = new();
+    private readonly SyntheticDriverAssist _driverAssist = new();
     private readonly SyntheticPublisher _publisher = new();
     private bool _disposed = false;
     private bool _rawInputHealthy = false;

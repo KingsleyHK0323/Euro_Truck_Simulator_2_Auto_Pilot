@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_desktop_review
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -14,14 +15,19 @@ internal sealed class PhysicalInputPipeClient : IDisposable
     private readonly CancellationTokenSource _cancellation = new();
     private readonly SemaphoreSlim _publishSignal = new(0, 1);
     private readonly object _stateLock = new();
+    private readonly DriverAssistSession _session;
     private Task? _worker;
     private bool _rawInputAvailable;
     private bool _manualInputActive = true;
+    private bool _uiAuthorized;
+    private ulong _observedNs;
+    private long _observedConnection;
     private bool _disposed;
 
-    internal PhysicalInputPipeClient(string? trustedServerImage)
+    internal PhysicalInputPipeClient(string? trustedServerImage, DriverAssistSession session)
     {
         _trustedServerImage = CanonicalPathOrNull(trustedServerImage);
+        _session = session;
     }
 
     internal void Start()
@@ -30,12 +36,18 @@ internal sealed class PhysicalInputPipeClient : IDisposable
         _worker ??= Task.Run(() => RunAsync(_cancellation.Token));
     }
 
-    internal void Publish(bool rawInputAvailable, bool manualInputActive)
+    internal void Publish(bool rawInputAvailable, bool manualInputActive, ulong observedNs,
+        bool focused, bool frameValid, bool monitorHealthy)
     {
+        (long connection, bool authorized) = _session.ObserveInput(observedNs, focused,
+            frameValid, monitorHealthy, manualInputActive);
         lock (_stateLock)
         {
             _rawInputAvailable = rawInputAvailable;
             _manualInputActive = !rawInputAvailable || manualInputActive;
+            _observedNs = observedNs;
+            _observedConnection = connection;
+            _uiAuthorized = authorized && rawInputAvailable && !manualInputActive;
         }
         try { _publishSignal.Release(); }
         catch (SemaphoreFullException) { }
@@ -45,6 +57,7 @@ internal sealed class PhysicalInputPipeClient : IDisposable
     {
         while (!cancellation.IsCancellationRequested)
         {
+            long connection = 0;
             try
             {
                 if (_trustedServerImage is null)
@@ -56,32 +69,79 @@ internal sealed class PhysicalInputPipeClient : IDisposable
                 if (!VerifyServer(pipe))
                     throw new UnauthorizedAccessException("Untrusted physical-input pipe server.");
 
+                ulong connectedAtNs = ClockNow();
+                connection = _session.Connect(connectedAtNs);
+                if (connection == 0) break;
                 ulong sequence = 0;
+                ulong lastObservationNs = 0;
                 while (!cancellation.IsCancellationRequested)
                 {
                     await _publishSignal.WaitAsync(cancellation);
                     bool available;
                     bool manual;
+                    bool authorized;
+                    ulong observedNs;
+                    long observedConnection;
                     lock (_stateLock)
                     {
                         available = _rawInputAvailable;
                         manual = _manualInputActive;
+                        authorized = _uiAuthorized;
+                        observedNs = _observedNs;
+                        observedConnection = _observedConnection;
                     }
 
-                    byte[] frame = PhysicalInputPipeProtocol.CreateFrame(
-                        checked(++sequence), available, manual);
+                    if (observedConnection != connection || observedNs <= connectedAtNs ||
+                        observedNs <= lastObservationNs) continue;
+                    ulong nowNs = ClockNow();
+                    if (nowNs == 0 || observedNs > nowNs)
+                    {
+                        _session.ClockFault();
+                        throw new InvalidOperationException("Invalid physical-input observation clock.");
+                    }
+                    if (nowNs - observedNs >= 250_000_000UL)
+                    {
+                        _session.Cancel();
+                        continue;
+                    }
+                    authorized = sequence != 0 && authorized &&
+                        _session.IsAuthorized(connection, observedNs);
+                    byte[] frame = PhysicalInputPipeProtocolV2.CreateFrame(
+                        checked(++sequence), available, manual, observedNs, authorized);
                     await pipe.WriteAsync(frame, cancellation);
                     await pipe.FlushAsync(cancellation);
+                    lastObservationNs = observedNs;
+                    if (sequence == 1) _session.BaselineSent(connection);
+                    if (authorized) _session.GrantSent(connection, observedNs);
                 }
             }
             catch (Exception error) when (error is IOException or TimeoutException or
                 UnauthorizedAccessException or InvalidOperationException or
                 OperationCanceledException or OverflowException)
             {
+                if (connection != 0)
+                {
+                    _session.Disconnect(connection);
+                    connection = 0;
+                }
                 if (cancellation.IsCancellationRequested) break;
                 try { await Task.Delay(500, cancellation); }
                 catch (OperationCanceledException) { break; }
             }
+            finally
+            {
+                if (connection != 0) _session.Disconnect(connection);
+            }
+        }
+    }
+
+    private ulong ClockNow()
+    {
+        try { return UiPipeClient.QpcNanosecondsValue(); }
+        catch (Exception error) when (error is OverflowException or InvalidOperationException)
+        {
+            _session.ClockFault();
+            throw;
         }
     }
 

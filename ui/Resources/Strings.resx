@@ -48,10 +48,10 @@
   <data name="EngageUnavailable" xml:space="preserve"><value>Automatic driving remains disabled until physical-input monitoring and road perception are validated.</value></data>
   <data name="DriverAssistRequest" xml:space="preserve"><value>Request driving assist</value></data>
   <data name="DriverAssistUnavailable" xml:space="preserve"><value>Request unavailable: the service, a physical-input connection baseline, and validated input monitoring are required. Road and control checks remain independent.</value></data>
-  <data name="DriverAssistReady" xml:space="preserve"><value>Request once, then return to the game within five seconds. Engagement requires all safety checks and a fresh native confirmation.</value></data>
+  <data name="DriverAssistReady" xml:space="preserve"><value>Request once, then return to the game within five seconds. Engagement requires all safety checks and a fresh service report of native engagement.</value></data>
   <data name="DriverAssistWaitingForGame" xml:space="preserve"><value>Request pending. Return to the game within five seconds; the request is not yet engaged.</value></data>
   <data name="DriverAssistWaitingForReady" xml:space="preserve"><value>Waiting for fresh telemetry, input, road-perception, and native control checks. The request is not yet engaged.</value></data>
-  <data name="DriverAssistWaitingForConfirmation" xml:space="preserve"><value>Request sent. Waiting for fresh native engagement confirmation; control is not yet confirmed.</value></data>
+  <data name="DriverAssistWaitingForConfirmation" xml:space="preserve"><value>Request sent. Waiting for a fresh service report of native engagement; control is not yet confirmed.</value></data>
   <data name="DriverAssistEngaged" xml:space="preserve"><value>The service reports native engagement. Manual input, lost focus, or unavailable safety evidence cancels this session.</value></data>
   <data name="AssistReadiness" xml:space="preserve"><value>Driving-assist readiness</value></data>
   <data name="AssistReadinessDetail" xml:space="preserve"><value>Observations are informational. Input coverage and road detection are not validated, so they cannot authorize vehicle control.</value></data>

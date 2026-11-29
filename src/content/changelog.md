@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Verify both versioned Windows assets before publishing a stable GitHub Release, and link directly to the downloads from the README. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Skip the neutral handshake when the client observes closure after verifying the control server identity. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Keep each Control.v1 transport reserved until its client's pending Python calls finish. Retain unresolved native I/O buffers and handles after cancellation or wait failure. (Edited by: OpenAI-Codex)

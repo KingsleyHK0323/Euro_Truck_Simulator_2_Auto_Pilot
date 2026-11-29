@@ -51,7 +51,7 @@ $start = One $start 'process = new Process' 'process = new FakeProcess'
 $restart = Slice $window '    private void RestartPythonService()' '    private string? TrustedControlServerImage()'
 $exit = Slice $window '    private void HandlePythonServiceExit(Process process)' '    private void StopPythonService()'
 $exit = One $exit 'HandlePythonServiceExit(Process process)' 'HandlePythonServiceExit(FakeProcess process)'
-$stop = Slice $window '    private void StopPythonService()' '    private void ApplyStatus(UiStatus? status)'
+$stop = Slice $window '    private void StopPythonService()' '    private void RequestDisengage('
 $stop = One $stop 'Process? process = _pythonServiceProcess;' 'FakeProcess? process = _pythonServiceProcess;'
 $closing = Slice $window '    private void Window_Closed' '    private void Window_SourceInitialized'
 $processExited = Slice $window '    private void PythonServiceProcess_Exited' '    private void HandlePythonServiceExit'
@@ -177,6 +177,9 @@ internal static class SystemEvents { internal static event EventHandler? UserPre
 internal sealed class MainWindowExtract
 {
 readonly FakeTimer _navigationExpiryTimer=new();
+// Edited by: OpenAI-Codex_Responsible: Source_Code
+readonly ButtonStub DisengageButton=new();
+private sealed class ButtonStub { internal bool IsEnabled { get; set; } }
 FakeCapture? _perceptionCapture;
 void NavigationExpiryTimer_Tick(object? sender,EventArgs e)=>RefreshNavigationTime();
 void SystemParameters_StaticPropertyChanged(object? sender,EventArgs e){}

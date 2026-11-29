@@ -65,6 +65,17 @@ def _connected(times: tuple[int, ...], status_timestamp_ns: int = 2_000_000_000)
 
 
 class ControlClientFreshnessTests(unittest.TestCase):
+    # Edited by: OpenAI-Codex_driver_authorization
+    def test_revocation_during_command_preparation_blocks_write(self):
+        client, pipe = _connected((1_900_000_000, 2_000_000_000, 2_001_000_000, 2_002_000_000))
+        client._authorize_engage = iter((True, False)).__next__
+        try:
+            with self.assertRaises(ControlClientError):
+                client.send_command(0.2, 0.0, 0.0, True, safety_flags=_READY)
+            self.assertEqual(len(pipe.writes), 1)
+        finally:
+            client.close()
+
     def test_engage_does_not_mix_capability_and_timestamp(self) -> None:
         pipe = _FakePipe(1_000_000_000)
         clock_entered = threading.Event()

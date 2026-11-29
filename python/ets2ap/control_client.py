@@ -494,6 +494,9 @@ class ControlClient:
             with self._sequence_lock:
                 self._sequence = sequence
                 self._last_command_timestamp_ns = timestamp_ns
+            # Edited by: OpenAI-Codex_driver_authorization
+            if engage and not self._authorize_engage():
+                raise ControlClientError("authorization expired before command write")
             self._pipe.write(packet)
         except Exception as error:
             self._close_transport()

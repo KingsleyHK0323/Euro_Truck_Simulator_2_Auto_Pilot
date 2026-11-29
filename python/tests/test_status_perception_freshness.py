@@ -14,7 +14,7 @@ from unittest import mock
 
 from ets2ap import driver_runtime, ui_server
 from ets2ap import ui_protocol
-from ets2ap.control_protocol import ControlReason, ControlState, ControlStatus, SafetyFlags
+from ets2ap.control_protocol import ControlCapabilities, ControlReason, ControlState, ControlStatus, SafetyFlags
 from ets2ap.driver_control import DriverCommand
 from ets2ap.driver_runtime import DriverAssistRuntime, DriverTick
 from ets2ap.lane_perception import LaneEstimate
@@ -72,6 +72,82 @@ class StatusPerceptionFreshnessTests(unittest.TestCase):
         self.assertTrue(payload["manual_input_active"])
         self.assertIsNone(payload["lane_confidence"])
         self.assertIsNone(payload["front_clear"])
+
+    def test_forward_requires_opt_in_same_generation_and_live_gates(self):
+        session = ui_server.ControlSession("fake-game")
+        client = mock.Mock()
+        session._client = client
+        session._status = ControlStatus(1, BASE_NS, ControlState.DISENGAGED, ControlReason.NONE,
+                                        0.0, 0.0, 0.0, ControlCapabilities.SAFETY_FLAGS_V11)
+        summary = self.telemetry()
+        frame = self.frame(flags=ALL_FRAME_FLAGS & ~FrameFlags.MANUAL_INPUT_ACTIVE)
+        tick = DriverTick(DriverCommand(0.1, 0.2, 0.0, True, "NONE"),
+                          POSITIVE | SafetyFlags.UI_AUTHORIZED, 0.9, True)
+        self.assertFalse(session.forward(tick, summary, frame))
+        self.assertFalse(session.forward(tick, summary, frame, opt_in=True, expected_generation=object()))
+        self.assertFalse(session.forward(tick, summary, self.frame(), opt_in=True, expected_generation=client))
+        client.send_command.assert_not_called()
+        self.assertTrue(session.forward(tick, summary, frame, opt_in=True, expected_generation=client))
+        self.assertTrue(session._may_send(client))
+        self.assertFalse(session._may_send(mock.Mock()))
+        client.send_command.assert_called_once_with(0.1, 0.2, 0.0, True, safety_flags=tick.safety_flags)
+        self._clock_ns[0] += 101 * MS
+        self.assertFalse(session.forward(tick, summary, frame))
+        self.assertFalse(session._may_send(client))
+        session.disengage(SafetyFlags.MANUAL_INPUT_ACTIVE)
+        self.assertFalse(session.authorized)
+        client.send_command.assert_called_with(0.0, 0.0, 0.0, False,
+                                               safety_flags=int(SafetyFlags.MANUAL_INPUT_ACTIVE))
+
+    def test_negotiated_engage_requires_advertised_current_revision(self):
+        for scenario, expected in (("accept", None), ("revision", "STALE_STATUS"),
+                                   ("reconnect", "STALE_STATUS"), ("version", "CONTROL_UNAVAILABLE"),
+                                   ("duplicate", None)):
+            with self.subTest(scenario=scenario):
+                pipe, client = mock.Mock(), mock.Mock()
+                control = ui_server.ControlSession("fake-game")
+                control._client = client
+                control._status = ControlStatus(1, BASE_NS, ControlState.DISENGAGED, ControlReason.NONE,
+                                                0.0, 0.0, 0.0, ControlCapabilities.SAFETY_FLAGS_V11)
+                control.start = lambda: None
+                runtime = mock.Mock()
+                runtime.evaluate.return_value = DriverTick(DriverCommand(0.1, 0, 0, True, "NONE"),
+                                                            POSITIVE | SafetyFlags.UI_AUTHORIZED, 0.9, True)
+                frame = self.frame(flags=ALL_FRAME_FLAGS & ~FrameFlags.MANUAL_INPUT_ACTIVE)
+                hello = {"type":"hello", "id":"u-1", "version":"1.3", "payload":{"supported_versions":["1.3"]}}
+                request = {"type":"engage", "id":"u-2", "version":"1.2" if scenario=="version" else "1.3",
+                           "payload":{"state_revision": 1 if scenario=="revision" else 0}}
+                frames = iter((hello, request, request))
+                def read(timeout):
+                    msg = next(frames)
+                    if msg is request and scenario == "reconnect":
+                        control._client = mock.Mock()
+                    return msg
+                def send(msg):
+                    if msg["id"] == "u-2" and scenario != "duplicate":
+                        raise EndSyntheticSession()
+                pipe.read_frame.side_effect = read
+                pipe.send.side_effect = send
+                pipe.connect.side_effect = [None, EndSyntheticSession()]
+                with mock.patch.object(ui_server, "WinPipe", return_value=pipe), \
+                     mock.patch.object(ui_server, "DriverAssistRuntime", return_value=runtime), \
+                     mock.patch.object(ui_server, "TelemetryReader") as telemetry_reader, \
+                     mock.patch.object(ui_server, "PerceptionReader") as frame_reader, \
+                     mock.patch.object(ui_server, "ControlSession", return_value=control):
+                    telemetry_reader.return_value.read.return_value = self.telemetry()
+                    frame_reader.return_value.read.return_value = frame
+                    with self.assertRaises(EndSyntheticSession):
+                        ui_server.serve("fake-ui","fake-game")
+                replies = [c.args[0] for c in pipe.send.call_args_list if c.args[0]["id"] == "u-2"]
+                self.assertEqual(len(replies), 1)
+                if expected is None:
+                    self.assertEqual(replies[0]["type"], "status")
+                    self.assertTrue(any(c.args[3] for c in client.send_command.call_args_list))
+                    self.assertEqual(runtime.authorize.call_args_list.count(mock.call(True)), 1)
+                else:
+                    self.assertEqual(replies[0]["payload"]["code"], expected)
+                    self.assertFalse(any(c.args[3] for c in client.send_command.call_args_list))
+                self.assertFalse(control.authorized)
 
     def test_payload_validates_boundaries_and_bad_timestamps(self):
         frame = self.frame()
@@ -184,6 +260,8 @@ class StatusPerceptionFreshnessTests(unittest.TestCase):
 
         class FakeControlSession:
             def __init__(self):
+                self.generation = object()
+                self.authorized = False
                 self.status = ControlStatus(1, BASE_NS, native_state, ControlReason.NONE,
                                             0.0, 0.0, 0.0)
                 self.flags = []

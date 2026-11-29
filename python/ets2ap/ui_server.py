@@ -22,7 +22,8 @@ from ctypes import wintypes
 
 from .control_client import ControlClient, ControlClientError, MAX_STATUS_AGE_NS
 from .control_protocol import ControlReason, ControlState, SafetyFlags, ControlStatus
-from .driver_control import DriverCommand, MAX_TELEMETRY_AGE_S
+from .control_protocol import ControlCapabilities, REQUIRED_ENGAGE_FLAGS
+from .driver_control import DEFAULT_TARGET_SPEED_MPS, MIN_LANE_CONFIDENCE, DriverCommand, MAX_TELEMETRY_AGE_S
 from .driver_runtime import DriverAssistRuntime
 from .driver_runtime import DriverTick
 from .telemetry import TelemetryReader, TelemetrySummary
@@ -277,7 +278,7 @@ class WinPipe:
 
 
 class ControlSession:
-    """Observe the trusted native peer and keep its input explicitly neutral."""
+    """Own one native connection and its short-lived desktop command authorization."""
 
     def __init__(self, trusted_server_image: str) -> None:
         self._trusted_server_image = trusted_server_image
@@ -286,6 +287,9 @@ class ControlSession:
         self._client: ControlClient | None = None
         self._status: ControlStatus | None = None
         self._status_revoked = False
+        self._authorized_client = None
+        self._deadline_ns = 0
+        self._command_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         # Edited by: OpenAI-Codex_resume_ui
         self._thread_start_lock = threading.Lock()
@@ -313,19 +317,67 @@ class ControlSession:
         # Neutral commands must not carry positive claims delayed by a lock or send.
         safety_flags = int(safety_flags) & int(SafetyFlags.MANUAL_INPUT_ACTIVE)
         with self._lock:
+            self._authorized_client = None
+            self._deadline_ns = 0
             client = self._client
         if client is None:
             return
         try:
-            client.send_command(0.0, 0.0, 0.0, False, safety_flags=safety_flags)
+            with self._command_lock:
+                client.send_command(0.0, 0.0, 0.0, False, safety_flags=safety_flags)
         except ControlClientError:
             self._revoke_status(client)
             pass
+
+    def _may_send(self, client) -> bool:
+        with self._lock:
+            now = time.perf_counter_ns()
+            status = self._status
+            return (self._client is client and self._authorized_client is client and
+                    not self._stop.is_set() and not self._status_revoked and
+                    0 < now <= self._deadline_ns and _native_ready(status, now))
+
+    @property
+    def authorized(self) -> bool:
+        with self._lock:
+            return self._authorized_client is not None and self._authorized_client is self._client
+
+    @property
+    def generation(self):
+        with self._lock:
+            return self._client
+
+    def forward(self, tick, summary, frame, *, opt_in=False, expected_generation=None):
+        with self._command_lock:
+            with self._lock:
+                now = time.perf_counter_ns()
+                client = self._client
+                status = self._status
+                if (client is None or self._stop.is_set() or self._status_revoked or
+                        not _native_ready(status, now) or
+                        (opt_in and (expected_generation is not client or status.state != ControlState.DISENGAGED)) or
+                        (not opt_in and (self._authorized_client is not client or now > self._deadline_ns)) or
+                        not _candidate_ready(tick, summary, frame, now) or not tick.command.engage or
+                        int(tick.safety_flags) != REQUIRED_ENGAGE_FLAGS):
+                    return False
+                self._deadline_ns = min(frame.timestamp_ns + MAX_FRAME_AGE_NS,
+                                        summary.snapshot_timestamp_ns + int(MAX_TELEMETRY_AGE_S * 1e9),
+                                        now + int(CONTROL_NEUTRAL_HEARTBEAT_INTERVAL_S * 1e9) * 2)
+                self._authorized_client = client
+            command = tick.command
+            try:
+                client.send_command(command.steering, command.throttle, command.brake,
+                                    True, safety_flags=tick.safety_flags)
+            except (ControlClientError, OSError, ValueError):
+                self._revoke_status(client)
+                return False
+            return True
 
     # Edited by: OpenAI-Codex
     def _revoke_status(self, client: ControlClient) -> None:
         with self._lock:
             if self._client is client:
+                self._authorized_client = None
                 self._status_revoked = True
                 self._status = None
 
@@ -349,21 +401,24 @@ class ControlSession:
         if client is not None:
             client.close()
 
+    def _new_client(self):
+        client = ControlClient(self._trusted_server_image,
+                               authorize_engage=lambda: self._may_send(client))
+        return client
+
     def _run(self) -> None:
         while not self._stop.is_set():
             client: ControlClient | None = None
             heartbeat_stop: threading.Event | None = None
             heartbeat_thread: threading.Thread | None = None
             try:
-                client = ControlClient(
-                    self._trusted_server_image,
-                    authorize_engage=lambda: False,
-                )
+                client = self._new_client()
                 client.connect(timeout_ms=250)
                 with self._lock:
                     if self._stop.is_set():
                         break
                     self._client = client
+                    self._authorized_client = None
                     self._status_revoked = False
                     self._status = None
                 heartbeat_stop = threading.Event()
@@ -381,11 +436,14 @@ class ControlSession:
                             if self._status_revoked:
                                 break
                             self._status = status
+                            if self._authorized_client is client and not _native_ready(status, time.perf_counter_ns()):
+                                self._authorized_client = None
             except (ControlClientError, OSError, ValueError):
                 pass
             finally:
                 with self._lock:
                     if self._client is client:
+                        self._authorized_client = None
                         self._client = None
                         self._status = None
                 if heartbeat_stop is not None:
@@ -405,13 +463,37 @@ class ControlSession:
         while not self._stop.is_set() and not stop.wait(CONTROL_NEUTRAL_HEARTBEAT_INTERVAL_S):
             try:
                 # Keep the 100 ms native watchdog alive independently of status updates.
-                client.send_command(0.0, 0.0, 0.0, False)
+                with self._command_lock:
+                    if self._may_send(client):
+                        continue
+                    with self._lock:
+                        if self._authorized_client is client:
+                            self._authorized_client = None
+                    client.send_command(0.0, 0.0, 0.0, False)
             except (ControlClientError, OSError, ValueError):
                 self._revoke_status(client)
                 return
 
 
 # Edited by: OpenAI-Codex_Source_Code
+def _native_ready(status, now_ns):
+    return (status is not None and status.last_accepted_sequence > 0 and status.reason == ControlReason.NONE and
+            status.state in (ControlState.ENGAGED, ControlState.DISENGAGED) and
+            bool(status.capabilities & ControlCapabilities.SAFETY_FLAGS_V11) and
+            0 < status.timestamp_ns <= now_ns <= status.timestamp_ns + MAX_STATUS_AGE_NS)
+
+
+def _candidate_ready(tick, summary, frame, now_ns):
+    gates = REQUIRED_ENGAGE_FLAGS & ~int(SafetyFlags.UI_AUTHORIZED)
+    return (_frame_time_is_fresh(frame, now_ns) and frame.frame_valid and
+            frame.game_focused and frame.input_monitor_healthy and not frame.manual_input_active and
+            _telemetry_time_is_fresh(summary, now_ns) and summary.paused is False and
+            summary.speed_mps is not None and math.isfinite(summary.speed_mps) and summary.speed_mps >= 0 and
+            summary.speed_limit_mps is not None and math.isfinite(summary.speed_limit_mps) and summary.speed_limit_mps > 0 and
+            tick.front_clear is True and MIN_LANE_CONFIDENCE <= tick.lane_confidence <= 1 and
+            int(tick.safety_flags) & ~int(SafetyFlags.UI_AUTHORIZED) == gates)
+
+
 def _frame_time_is_fresh(frame: PerceptionFrame | None, now_ns: int) -> bool:
     if frame is None or type(frame.timestamp_ns) is not int or type(now_ns) is not int:
         return False
@@ -524,10 +606,20 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
                    perception: dict | None = None,
                    control: dict | None = None, *,
                    version: str = VERSION, now_ns: int | None = None) -> dict:
+    driving_state = None
     if isinstance(control, _StatusControl) and hasattr(control, "session"):
         control.status = control.session.status if control.session is not None else None
         # The status property can wait for a lock; sample the clock afterward.
         now_ns = time.perf_counter_ns()
+        if (version == "1.3" and control.session is not None and
+                getattr(control, "tick", None) is not None and
+                control.generation is control.session.generation and
+                _native_ready(control.status, now_ns) and
+                _candidate_ready(control.tick, summary, perception.frame, now_ns)):
+            if control.status.state == ControlState.DISENGAGED:
+                driving_state = "ready"
+            elif control.session.authorized is True:
+                driving_state = "engaged"
     if isinstance(perception, _StatusPerception) or isinstance(control, _StatusControl):
         if now_ns is None:
             now_ns = time.perf_counter_ns()
@@ -563,6 +655,8 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
                           "speed_limit_mps": summary.speed_limit_mps if summary else None,
                           "navigation_distance_m": summary.navigation_distance_m if summary else None,
                           "telemetry_age_s": summary.telemetry_age_s if summary else None}}
+    if driving_state is not None and error == "CONTROL_UNAVAILABLE":
+        payload.update(state=driving_state, error_code=None)
     if perception is not None and version in ("1.1", "1.2", "1.3"):
         payload["perception"] = perception
     if control is not None and version in ("1.2", "1.3"):
@@ -630,13 +724,17 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                                   {"selected_version": selected_version},
                                   version=selected_version))
                 counter = 0
-                pipe.send(message("config", "p-1", {"config": {"target_speed_mps": 0}},
+                pipe.send(message("config", "p-1", {"config": {"target_speed_mps": DEFAULT_TARGET_SPEED_MPS}},
                                   version=selected_version))
                 last_state = None
                 revision = 0
                 latest_frame = None
                 last_status_event_ns = None
                 seen_requests = {hello["id"]}
+                advertised_generation = None
+                advertised_revision = None
+                advertised_ns = None
+                opted_in = False
                 while True:
                     summary = reader.read()
                     fresh_frame = perception_reader.read()
@@ -647,7 +745,12 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                     native_status = control_session.status if control_session is not None else None
                     driver_tick = _revalidate_driver_tick(
                         driver_tick, summary, latest_frame, time.perf_counter_ns())
-                    if native_status is not None and native_status.state is ControlState.ENGAGED:
+                    if opted_in:
+                        if not control_session.forward(driver_tick, summary, latest_frame):
+                            opted_in = False
+                            driver_runtime.authorize(False)
+                            control_session.disengage(driver_tick.safety_flags)
+                    elif native_status is not None and native_status.state is ControlState.ENGAGED:
                         control_session.disengage(driver_tick.safety_flags)
                     driver_tick = _revalidate_driver_tick(
                         driver_tick, summary, latest_frame, time.perf_counter_ns())
@@ -665,12 +768,15 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                     if control is not None:
                         control = _StatusControl(control, native_status, control_session is not None)
                         control.session = control_session
+                        control.generation = control_session.generation if control_session is not None else None
+                        control.tick = driver_tick
                     candidate_now_ns = time.perf_counter_ns()
                     candidate = status_payload(summary, revision, perception, control,
                                                version=selected_version, now_ns=candidate_now_ns)
                     # Status construction can wait on the native-status lock.
                     candidate_now_ns = time.perf_counter_ns()
-                    state_key = (candidate["state"], candidate["error_code"])
+                    state_key = (candidate["state"], candidate["error_code"],
+                                 control.generation if candidate["state"] == "ready" else None)
                     if last_state is not None and state_key != last_state:
                         revision += 1
                     candidate["state_revision"] = revision
@@ -682,6 +788,8 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                         pipe.send(message("status", f"p-{counter + 1}", candidate,
                                           version=selected_version))
                         last_status_event_ns = time.perf_counter_ns()
+                        advertised_generation = state_key[2]
+                        advertised_revision, advertised_ns = revision, candidate_now_ns
                     request = pipe.read_frame(50 if selected_version == "1.3" else 250)
                     if request is None:
                         continue
@@ -695,33 +803,72 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                     if kind == "get_status" and request["payload"] == {}:
                         response = status_payload(summary, revision, perception, control,
                                                   version=selected_version, now_ns=time.perf_counter_ns())
-                        response_state = (response["state"], response["error_code"])
+                        response_state = (response["state"], response["error_code"],
+                                          control.generation if response["state"] == "ready" else None)
+                        advertised_generation = response_state[2]
                         if last_state is not None and response_state != last_state:
                             revision += 1
                         response["state_revision"] = revision
+                        advertised_revision, advertised_ns = revision, candidate_now_ns
                         last_state = response_state
                         pipe.send(message("status", request["id"], response,
                                           version=selected_version))
                     elif kind == "disengage" and request["payload"] == {}:
+                        opted_in = False
+                        driver_runtime.authorize(False)
                         driver_runtime.authorize(False)
                         if control_session is not None:
                             control_session.disengage()
                         response = status_payload(summary, revision, perception, control,
                                                   version=selected_version, now_ns=time.perf_counter_ns())
-                        response_state = (response["state"], response["error_code"])
+                        response_state = (response["state"], response["error_code"],
+                                          control.generation if response["state"] == "ready" else None)
+                        advertised_generation = response_state[2]
                         if last_state is not None and response_state != last_state:
                             revision += 1
                         response["state_revision"] = revision
+                        advertised_revision, advertised_ns = revision, candidate_now_ns
                         last_state = response_state
                         pipe.send(message("status", request["id"], response,
                                           version=selected_version))
                     elif kind == "engage":
-                        if control_session is not None:
-                            control_session.disengage()
                         requested_revision = request["payload"].get("state_revision")
-                        code = ("CONTROL_UNAVAILABLE" if type(requested_revision) is int and requested_revision >= 0
-                                else "MALFORMED_MESSAGE")
-                        pipe.send(message("error", request["id"], {"code": code}, version=selected_version))
+                        valid_request = (set(request["payload"]) == {"state_revision"} and
+                                         type(requested_revision) is int and requested_revision >= 0)
+                        accepted = False
+                        request_ns = time.perf_counter_ns()
+                        stale = (valid_request and selected_version == request["version"] == "1.3" and
+                                 (requested_revision != revision or requested_revision != advertised_revision or
+                                  advertised_ns is None or not 0 <= request_ns - advertised_ns <= 500_000_000 or
+                                  (advertised_generation is not None and
+                                   (advertised_generation is not control_session.generation or
+                                    not _frame_time_is_fresh(latest_frame, request_ns) or
+                                    not _telemetry_time_is_fresh(summary, request_ns)))))
+                        if (valid_request and selected_version == request["version"] == "1.3" and
+                                not stale and candidate["state"] == "ready" and
+                                advertised_generation is not None and control_session is not None):
+                            driver_runtime.authorize(True)
+                            tick = driver_runtime.evaluate(summary, latest_frame, time.perf_counter_ns())
+                            accepted = control_session.forward(tick, summary, latest_frame, opt_in=True,
+                                                               expected_generation=advertised_generation)
+                        opted_in = accepted
+                        if accepted:
+                            advertised_generation = None
+                            response = status_payload(summary, revision, perception, control,
+                                                      version=selected_version, now_ns=time.perf_counter_ns())
+                            response_state = (response["state"], response["error_code"],
+                                              control.generation if response["state"] == "ready" else None)
+                            if response_state != last_state:
+                                revision += 1
+                            last_state = response_state
+                            response["state_revision"] = revision
+                            pipe.send(message("status", request["id"], response, version=selected_version))
+                        else:
+                            driver_runtime.authorize(False)
+                            if control_session is not None:
+                                control_session.disengage()
+                            code = "STALE_STATUS" if stale else ("CONTROL_UNAVAILABLE" if valid_request else "MALFORMED_MESSAGE")
+                            pipe.send(message("error", request["id"], {"code": code}, version=selected_version))
                     else:
                         pipe.send(message("error", request["id"], {"code": "MALFORMED_MESSAGE"}, version=selected_version))
             except (EOFError, OSError, ValueError, TimeoutError):

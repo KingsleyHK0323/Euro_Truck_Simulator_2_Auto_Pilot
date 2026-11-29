@@ -72,13 +72,14 @@ internal sealed class UiPipeClient
     internal string? LastFailure { get; private set; }
     internal string? LastNotificationFailure { get; private set; }
 
-    // The pipe reader owns all writes. A click only queues work for its displayed connection.
-    private long _disengageGeneration;
+    // The session loop owns all writes; clicks wake it even during a pending read.
+    private TaskCompletionSource<bool>? _disengageSignal;
     internal void RequestDisengage(long epoch, long generation)
     {
+        var signal = Volatile.Read(ref _disengageSignal);
         if (generation > 0 && IsCurrentEpoch(epoch) &&
             Volatile.Read(ref _connectionGeneration) == generation)
-            Interlocked.Exchange(ref _disengageGeneration, generation);
+            signal?.TrySetResult(true);
     }
 
     internal UiPipeClient(string trustedPythonImage)
@@ -111,27 +112,46 @@ internal sealed class UiPipeClient
                 if (!IsCurrentEpoch(epoch)) continue;
                 string selectedVersion = UiStatusProtocol.ValidateHelloAck(ack, helloId);
                 long requestNumber = 1;
-                while (!cancellation.IsCancellationRequested)
+                var signal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Volatile.Write(ref _disengageSignal, signal);
+                Task<byte[]>? pendingRead = null;
+                try
                 {
-                    byte[] data = await ReadAsync(pipe, cancellation);
-                    if (!IsCurrentEpoch(epoch)) break;
-                    string type = UiStatusProtocol.ReadType(data, out string messageVersion);
-                    if (!messageVersion.StartsWith("1.", StringComparison.Ordinal))
-                        throw new InvalidDataException("Unsupported UI protocol major version.");
-                    if (type == "status")
+                    while (!cancellation.IsCancellationRequested)
                     {
-                        UiStatus status = UiStatusProtocol.ParseStatus(data, selectedVersion);
-                        if (!Publish(epoch, generation, PipeEventKind.Status, status)) break;
-                        if (Interlocked.CompareExchange(ref _disengageGeneration, 0, generation) == generation &&
-                            IsCurrentEpoch(epoch))
+                        pendingRead ??= ReadAsync(pipe, cancellation);
+                        await Task.WhenAny(pendingRead, signal.Task);
+                        if (!IsCurrentEpoch(epoch) || cancellation.IsCancellationRequested) break;
+                        if (signal.Task.IsCompleted && !pendingRead.IsFaulted && !pendingRead.IsCanceled)
                         {
+                            signal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                            Volatile.Write(ref _disengageSignal, signal);
                             string id = FormattableString.Invariant($"u-{checked(++requestNumber)}");
                             await SendAsync(pipe, new { type = "disengage", version = selectedVersion, id,
                                 timestamp = QpcNanoseconds(), payload = new { } }, cancellation);
+                            if (!pendingRead.IsCompleted) continue;
                         }
+                        byte[] data = await pendingRead;
+                        pendingRead = null;
+                        if (!IsCurrentEpoch(epoch)) break;
+                        string type = UiStatusProtocol.ReadType(data, out string messageVersion);
+                        if (!messageVersion.StartsWith("1.", StringComparison.Ordinal))
+                            throw new InvalidDataException("Unsupported UI protocol major version.");
+                        if (type == "status")
+                        {
+                            UiStatus status = UiStatusProtocol.ParseStatus(data, selectedVersion);
+                            if (!Publish(epoch, generation, PipeEventKind.Status, status)) break;
+                        }
+                        else if (type == "config") continue;
+                        else if (type == "error") throw new InvalidDataException("UI service error.");
                     }
-                    else if (type == "config") continue;
-                    else if (type == "error") throw new InvalidDataException("UI service error.");
+                }
+                finally
+                {
+                    Volatile.Write(ref _disengageSignal, null);
+                    if (pendingRead is not null)
+                        _ = pendingRead.ContinueWith(t => { _ = t.Exception; },
+                            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
                 }
             }
             catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException or

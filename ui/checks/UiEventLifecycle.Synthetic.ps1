@@ -98,7 +98,14 @@ internal Task RunTracked(CancellationToken cancellation)
 __CLIENT_CORE__
 private static bool VerifyServer(NamedPipeClientStream p)=>true;
 private static string QpcNanoseconds()=>"1200000000";
-private static Task SendAsync(NamedPipeClientStream p,object m,CancellationToken c)=>Task.CompletedTask;
+internal readonly TaskCompletionSource<string> DisengageSent=new(TaskCreationOptions.RunContinuationsAsynchronously);
+private Task SendAsync(NamedPipeClientStream p,object m,CancellationToken c)
+{
+ var frame=JsonSerializer.SerializeToElement(m);
+ if(frame.GetProperty("type").GetString()=="disengage")
+    DisengageSent.TrySetResult(frame.GetProperty("id").GetString()!);
+ return Task.CompletedTask;
+}
 private static Task FakeDelay(CancellationToken c){FakeTransport.DelayCalls++;return Task.CompletedTask;}
 private static Task<byte[]> ReadAsync(NamedPipeClientStream p,CancellationToken c)
 {
@@ -375,6 +382,10 @@ try
  C(!negotiatedWorker.IsCompleted&&negotiatedWindow.Speed=="--"&&negotiatedWindow.Automation=="unknown",
    "RunAsync applies negotiated-version mismatch policy");
  string negotiatedCopy=negotiatedWindow.Copy();
+ negotiatedClient.RequestDisengage(negotiatedClient.CurrentEpoch,1);
+ C(negotiatedClient.DisengageSent.Task.Wait(TimeSpan.FromSeconds(3))&&
+   negotiatedClient.DisengageSent.Task.Result=="u-2"&&!heldMismatch.Task.IsCompleted,
+   "disengage sent on the negotiated connection while the status read is pending");
  C(negotiatedWindow.Control=="unknown"&&negotiatedCopy.Contains("age: unknown")&&
    negotiatedCopy.Contains("automation: unknown")&&negotiatedCopy.Contains("Service reported state: engaged")&&
    negotiatedCopy.Contains("Protocol version unverified."),

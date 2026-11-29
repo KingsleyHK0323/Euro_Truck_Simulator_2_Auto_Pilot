@@ -112,14 +112,16 @@ bool DecodeKeyboardInputFrame(std::span<const std::byte> frame,
         ReadU32(frame.data() + 20) != 0) return false;
 
     const std::uint16_t flags = ReadU16(frame.data() + 6);
-    if ((flags & ~0x0003U) != 0) return false;
+    if ((flags & ~0x0007U) != 0) return false;
     const bool available = (flags & 0x0001U) != 0;
     const bool manual_input_active = (flags & 0x0002U) != 0;
+    const bool authorized = (flags & 0x0004U) != 0;
+    if (authorized && (!available || manual_input_active || previous_sequence == 0)) return false;
     if (!available && !manual_input_active) return false;
 
     const std::uint64_t sequence = ReadU64(frame.data() + 12);
     if (sequence == 0 || sequence <= previous_sequence) return false;
-    report = {sequence, available, manual_input_active};
+    report = {sequence, available, manual_input_active, authorized};
     return true;
 }
 
@@ -142,6 +144,11 @@ bool KeyboardInputReportState::Update(
         if (!connected_ || report.sequence == 0 ||
             (has_report_ && report.sequence <= report_.sequence) ||
             (!report.raw_input_available && !report.manual_input_active)) return false;
+        // Edited by: OpenAI-Codex_native_readiness
+        if (report.ui_authorized &&
+            (!report.raw_input_available || report.manual_input_active || !has_report_ ||
+             received_at < received_at_ || received_at - received_at_ >= kKeyboardInputReportTimeout))
+            return false;
         report_ = report;
         received_at_ = received_at;
         has_report_ = true;
@@ -170,7 +177,7 @@ KeyboardInputObservation KeyboardInputReportState::Snapshot(
             now < received_at_ || now - received_at_ >= kKeyboardInputReportTimeout) {
             return {};
         }
-        return {true, report_.manual_input_active};
+        return {true, report_.manual_input_active, report_.ui_authorized};
     } catch (...) {
         return {};
     }

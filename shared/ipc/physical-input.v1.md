@@ -18,7 +18,7 @@ Each frame is exactly 24 bytes. All integers are unsigned little-endian. The pip
 |---:|---:|---|---|
 | 0 | 4 | magic | ASCII `E2PI` |
 | 4 | 2 | version | 1 |
-| 6 | 2 | flags | Bit 0: Raw Input source registered; bit 1: manual input active; all other bits zero |
+| 6 | 2 | flags | Bit 0: Raw Input source registered; bit 1: manual input active; bit 2: desktop session authorization; remaining bits zero |
 | 8 | 4 | frame_size | 24 |
 | 12 | 8 | sequence | Starts at 1 and strictly increases within a connection |
 | 20 | 4 | reserved | 0 |
@@ -27,8 +27,10 @@ If bit 0 is clear, bit 1 must be set. An unavailable source cannot claim an idle
 
 ## Safety semantics
 
+Bit 2 is optional. A new connection must first send an unauthorized report. A later grant requires an available source, no manual input, and a previous report received less than 250 ms ago. The native host checks authorization when accepting commands and on its periodic tick. A stale report, disconnect or cleared bit withholds authorization. Older receivers reject the extended flag. Legacy senders grant no authorization.
+
 WPF registers Raw Input on its own window and tracks keyboard state by device and virtual key. It processes key up/down events even when ETS2 is not foreground, so losing focus cannot leave a held key latched; device removal clears that device's held keys. Mouse buttons are tracked by device and their releases are also processed while ETS2 is unfocused; device removal clears that device's held buttons. Manual activity is reported to native only while ETS2 is foreground. Mouse movement, XInput, and observed HID activity are included in the manual-input flag. The native DLL does not register Raw Input.
 
-Raw Input registration is only a source-availability claim. It does not prove complete physical-device coverage. Native still requires independent keyboard, XInput, and device-inventory probes; `coverage_validated` remains false until in-game coverage is verified, and unclassified HID devices keep the monitor unhealthy. This channel can detect and latch manual override but does not authorize engagement or enable automatic driving.
+Raw Input registration is only a source-availability claim. It does not prove complete physical-device coverage. Native still requires independent keyboard, XInput, and device-inventory probes; `coverage_validated` remains false until in-game coverage is verified, and unclassified HID devices keep the monitor unhealthy. Engagement requires both desktop authorization and the independent safety checks.
 
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->

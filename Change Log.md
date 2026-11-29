@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Bind native driving authorization to fresh reports from the authenticated desktop connection and revoke it on loss. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Add an offline comparison of front-clear predictions against labelled game frames. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Send a desktop disengagement request while the next status read is pending. (Edited by: OpenAI-Codex_Responsible: Source_Code)

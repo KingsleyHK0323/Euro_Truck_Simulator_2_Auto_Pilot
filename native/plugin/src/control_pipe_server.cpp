@@ -514,8 +514,8 @@ ControlPipeServer& GlobalControlPipeServer() noexcept {
             gates.game_focused = foreground &&
                 GetWindowThreadProcessId(foreground, &foreground_process_id) != 0 &&
                 foreground_process_id == GetCurrentProcessId();
-            // The WPF authorization path is not connected to native/input yet.
-            gates.explicit_ui_authorized = false;
+            gates.explicit_ui_authorized = GlobalKeyboardInputReportState()
+                .Snapshot(std::chrono::steady_clock::now()).ui_authorized;
             gates.maximum_steering_ratio = 0.30;
             return gates;
         };

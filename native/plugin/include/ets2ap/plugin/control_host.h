@@ -24,6 +24,7 @@ struct ControlHostOptions {
     std::function<void()> force_neutral{};
     std::function<PhysicalInputStatus()> sample_physical_input{};
     std::chrono::milliseconds tick_interval{10};
+    std::function<bool()> ui_authorized{}; // Edited by: OpenAI-Codex_native_readiness
 };
 
 class ControlHost {

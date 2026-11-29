@@ -230,6 +230,15 @@ void ControlCore::SetManualInput(bool active) noexcept {
     SetManualInputLocked(active);
 }
 
+void ControlCore::RevokeAuthorization() noexcept {
+    const std::lock_guard lock(mutex_);
+    if (snapshot_.state != ControlState::Engaged) return;
+    neutral_ready_ = false;
+    snapshot_.state = ControlState::Disengaged;
+    snapshot_.reason = ControlReason::None;
+    ZeroOutputsLocked();
+}
+
 void ControlCore::SetManualInputLocked(bool active) noexcept {
     if (manual_input_active_ == active) return;
     manual_input_active_ = active;

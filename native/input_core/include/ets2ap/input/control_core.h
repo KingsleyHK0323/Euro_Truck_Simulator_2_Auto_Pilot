@@ -83,6 +83,7 @@ public:
                                 std::uint64_t now_ns,
                                 const SafetyGates& gates = {}) noexcept;
     void Tick(std::uint64_t now_ns) noexcept;
+    void RevokeAuthorization() noexcept; // Edited by: OpenAI-Codex_native_readiness
     void SetManualInput(bool active) noexcept;
     void Disconnect() noexcept;
     ControlSnapshot Snapshot() const noexcept;

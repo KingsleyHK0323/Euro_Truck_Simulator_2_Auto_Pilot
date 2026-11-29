@@ -89,6 +89,7 @@ struct CapturedOutput {
 ControlHostOptions OptionsFor(std::atomic<std::uint64_t>& now_ns,
                               CapturedOutput& output) {
     ControlHostOptions options{};
+    options.ui_authorized = [] { return true; };
     options.sample_physical_input = [] {
         return PhysicalInputStatus{.sample_valid = true, .healthy = true,
                                    .manual_input_active = false};
@@ -268,7 +269,7 @@ ETS2AP_TEST(KeyboardInputPipeRejectsInvalidFramesAndExpiresStaleReports) {
     CHECK(!report.manual_input_active);
     CHECK(!DecodeKeyboardInputFrame(frame, report.sequence, report));
 
-    auto unknown_flags = KeyboardInputFrame(2, 0x0004U);
+    auto unknown_flags = KeyboardInputFrame(2, 0x0008U);
     CHECK(!DecodeKeyboardInputFrame(unknown_flags, 1, report));
     auto zero_sequence = KeyboardInputFrame(0, 0x0001U);
     CHECK(!DecodeKeyboardInputFrame(zero_sequence, 0, report));
@@ -293,6 +294,26 @@ ETS2AP_TEST(KeyboardInputPipeRejectsInvalidFramesAndExpiresStaleReports) {
     observation = state.Snapshot(start + std::chrono::milliseconds{252});
     CHECK(!observation.available);
     CHECK(observation.manual_input_active);
+}
+
+ETS2AP_TEST(PhysicalInputConsentRequiresFreshLiveConnection) {
+    KeyboardInputReport report{};
+    CHECK(!DecodeKeyboardInputFrame(KeyboardInputFrame(1, 5), 0, report));
+    CHECK(!DecodeKeyboardInputFrame(KeyboardInputFrame(2, 7), 1, report));
+    CHECK(DecodeKeyboardInputFrame(KeyboardInputFrame(2, 5), 1, report));
+    const auto start = std::chrono::steady_clock::time_point{};
+    KeyboardInputReportState state;
+    state.BeginConnection();
+    CHECK(!state.Update(report, start));
+    CHECK(state.Update({1, true, false}, start));
+    CHECK(state.Update(report, start + std::chrono::milliseconds{50}));
+    CHECK(state.Snapshot(start + std::chrono::milliseconds{299}).ui_authorized);
+    CHECK(!state.Snapshot(start + std::chrono::milliseconds{300}).ui_authorized);
+    CHECK(!state.Update({3, true, false, true}, start + std::chrono::milliseconds{300}));
+    state.Disconnect();
+    CHECK(!state.Snapshot(start + std::chrono::milliseconds{60}).ui_authorized);
+    state.BeginConnection();
+    CHECK(!state.Update(report, start + std::chrono::seconds{1}));
 }
 
 ETS2AP_TEST(PhysicalInputPipeAuthenticatesLocalImageAndFailsClosedOnUnresolvablePath) {
@@ -508,6 +529,27 @@ ETS2AP_TEST(ControlHostInputMonitorDisengagesWithoutANewCommand) {
     physical_input_active.store(true, std::memory_order_release);
     CHECK(WaitForSnapshot(output, [](const ControlSnapshot& snapshot) {
         return snapshot.state == ControlState::ManualOverrideLatched &&
+               snapshot.steering == 0.0 && snapshot.throttle == 0.0 && snapshot.brake == 0.0;
+    }));
+    host.Stop();
+}
+
+ETS2AP_TEST(ControlHostRevokesUiConsentWithoutANewCommand) {
+    std::atomic<std::uint64_t> now_ns{kStartNs};
+    std::atomic<bool> authorized{true};
+    CapturedOutput output;
+    auto options = OptionsFor(now_ns, output);
+    options.ui_authorized = [&authorized] { return authorized.load(); };
+    ControlHost host(std::move(options));
+    CHECK(host.Start());
+    CHECK(host.Connect());
+    CHECK_EQ(host.AcceptCommand(Packet(1, kStartNs)).outcome, CommandOutcome::Accepted);
+    now_ns.store(kStartNs + 1);
+    CHECK_EQ(host.AcceptCommand(Packet(2, kStartNs + 1, 0, 0.5, 0, true), SafeGates()).outcome,
+             CommandOutcome::Accepted);
+    authorized.store(false);
+    CHECK(WaitForSnapshot(output, [](const ControlSnapshot& snapshot) {
+        return snapshot.last_accepted_sequence == 2 && snapshot.state == ControlState::Disengaged &&
                snapshot.steering == 0.0 && snapshot.throttle == 0.0 && snapshot.brake == 0.0;
     }));
     host.Stop();

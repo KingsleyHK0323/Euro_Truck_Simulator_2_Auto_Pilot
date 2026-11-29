@@ -16,11 +16,13 @@ struct KeyboardInputReport {
     std::uint64_t sequence{};
     bool raw_input_available{};
     bool manual_input_active{true};
+    bool ui_authorized{}; // Edited by: OpenAI-Codex_native_readiness
 };
 
 struct KeyboardInputObservation {
     bool available{};
     bool manual_input_active{true};
+    bool ui_authorized{};
 };
 
 bool DecodeKeyboardInputFrame(std::span<const std::byte> frame,

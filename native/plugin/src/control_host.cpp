@@ -25,6 +25,10 @@ ControlHostOptions GlobalOptions() {
         return GlobalInputPlugin().SetCommand(command);
     };
     options.force_neutral = [] { GlobalInputPlugin().Neutralize(); };
+    options.ui_authorized = [] {
+        return GlobalKeyboardInputReportState()
+            .Snapshot(std::chrono::steady_clock::now()).ui_authorized;
+    };
     options.sample_physical_input = [] {
         const auto keyboard_input = GlobalKeyboardInputReportState().Snapshot(
             std::chrono::steady_clock::now());
@@ -151,6 +155,8 @@ input::CommandResult ControlHost::AcceptCommand(std::span<const std::byte> packe
 
         RefreshPhysicalInputLocked();
         input::SafetyGates effective_gates = gates;
+        effective_gates.explicit_ui_authorized = gates.explicit_ui_authorized &&
+            options_.ui_authorized && options_.ui_authorized();
         effective_gates.input_monitor_healthy = gates.input_monitor_healthy &&
             physical_input_status_.healthy;
         effective_gates.manual_input_active = gates.manual_input_active ||
@@ -275,6 +281,10 @@ void ControlHost::TickAndPublish() noexcept {
             return;
         }
         RefreshPhysicalInputLocked();
+        // Edited by: OpenAI-Codex_native_readiness
+        if (!options_.ui_authorized || !options_.ui_authorized()) {
+            core_.RevokeAuthorization();
+        }
         core_.Tick(*now_ns);
         if (!PublishLocked(*now_ns)) core_.Disconnect();
     } catch (...) {

@@ -2,6 +2,7 @@
 // Edited by: OpenAI-Codex_Responsible: Website
 import Base from "../layouts/Base.astro";
 import { t, localePath, type Locale } from "../i18n";
+import { communityLinks } from "../config/links";
 
 interface Props {
   locale: Locale;
@@ -18,7 +19,7 @@ const rows = [
   { item: t("status.row.core", locale), state: t("label.inDevelopment", locale) },
   { item: t("status.row.ui", locale), state: t("label.inDevelopment", locale) },
   { item: t("status.row.simulator", locale), state: t("label.planned", locale), note: t("status.row.simulatorNote", locale) },
-  { item: t("status.row.release", locale), state: t("label.notScheduled", locale) },
+  { item: t("status.row.release", locale), state: t("label.available", locale), note: t("docs.installBody", locale) },
 ];
 const roadmap = [
   t("status.roadmap.one", locale),
@@ -58,6 +59,7 @@ const roadmap = [
         </tbody>
       </table>
     </div>
+    <p><a href={communityLinks.releases}>{t("docs.releasesLink", locale)}</a></p>
   </section>
 
   <section class="content-section" aria-labelledby="status-roadmap-heading">

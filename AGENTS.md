@@ -47,6 +47,7 @@ and an in-browser simulator. All project READMEs link here.
 - Before each commit: build locally if changed, confirm no secrets or confidential paths are staged.
 - Conventional Commits: `feat:`, `fix:`, `docs:`, `style:`, `ci:`, `chore:`.
 - License: CC BY-NC-SA 4.0, copyright Kingsley.
+- The CC BY-NC-SA 4.0 license above applies to project-owned website content; project-owned website source code is licensed under the PolyForm Noncommercial License 1.0.0; third-party materials remain subject to their own applicable terms.
 
 ## Dependency Policy
 - Runtime dependencies must use one of the licenses in the `allowed` list in [scripts/license-policy.json](scripts/license-policy.json).
@@ -54,7 +55,7 @@ and an in-browser simulator. All project READMEs link here.
 - Keep the exception list explicit. Do not broaden the allowlist or exceptions to make a failed check pass.
 
 ### Dependency Notes
-- Keep Astro on the 7.x line; the pinned project version is 7.4.2.
+- Keep Astro on the 7.x line; the pinned project version is 7.4.13.
 - Keep TypeScript on the 6.x line; `@astrojs/check` 0.9.12 declares a TypeScript peer range of `^5 || ^6`, so TypeScript 7.x is incompatible.
 
 ## Automation
@@ -80,3 +81,4 @@ and an in-browser simulator. All project READMEs link here.
 
 <!-- Edited by: OpenAI-Codex_Responsible: Website -->
 <!-- Edited by: Anthropic-Claude_Code -->
+<!-- Edited by: OpenAI-Codex_Website -->

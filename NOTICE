@@ -2,23 +2,27 @@ Euro Truck Simulator 2 Auto Pilot
 Copyright (c) 2026 Kingsley
 
 This project is source-available, NOT open source.
-It is licensed under the Creative Commons Attribution-NonCommercial-ShareAlike
-4.0 International License (CC BY-NC-SA 4.0). See LICENSE for the full text.
 
-Attribution requirement
------------------------
-Any copy, build, modification or redistribution of this work, in whole or in
-part, MUST clearly credit the original developer:
+Website license scope
+---------------------
+Project-owned website source code is licensed under the PolyForm Noncommercial License 1.0.0. See LICENSE-CODE.md for the full terms.
+Project-owned website content, including text and images, is licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License (CC BY-NC-SA 4.0). See LICENSE for the full terms.
+
+Earlier copies and versions
+---------------------------
+Each earlier copy or version remains subject to the license terms that accompanied it. This notice does not claim to withdraw permissions previously granted.
+
+Third-party materials
+---------------------
+Third-party materials, including brand icons and other assets, may be subject to separate licenses, notices, or brand requirements. The project licenses above do not relicense third-party materials; consult each item's applicable terms.
+
+Attribution for CC-licensed website content
+-------------------------------------------
+When sharing project-owned website content under CC BY-NC-SA 4.0, follow the license's attribution and ShareAlike terms: give appropriate credit, link to the source and license, and indicate whether changes were made. For example:
 
     Original developer: Kingsley
     Source: https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot
-
-and MUST indicate whether changes were made.
-
-Non-commercial
---------------
-Use for commercial purposes, profit, or any activity that generates revenue is
-prohibited.
+    License: https://creativecommons.org/licenses/by-nc-sa/4.0/
 
 Disclaimer
 ----------
@@ -30,3 +34,4 @@ Euro Truck Simulator 2 is a trademark of SCS Software. This project is not
 affiliated with or endorsed by SCS Software.
 
 Edited by: OpenAI-Codex_Responsible: Website
+Edited by: OpenAI-Codex_Website

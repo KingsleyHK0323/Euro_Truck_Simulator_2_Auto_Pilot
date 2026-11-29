@@ -2,7 +2,8 @@
   "name": "ets2-auto-pilot-website",
   "version": "0.1.0",
   "private": true,
-  "license": "CC-BY-NC-SA-4.0",
+  "license": "SEE LICENSE IN LICENSE",
+  "x-edited-by": "Edited by: OpenAI-Codex_Responsible: Website; Edited by: OpenAI-Codex_Website",
   "type": "module",
   "scripts": {
     "dev": "astro dev",
@@ -15,7 +16,7 @@
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
-    "astro": "7.4.2",
+    "astro": "7.4.13",
     "typescript": "6.0.3"
   }
 }

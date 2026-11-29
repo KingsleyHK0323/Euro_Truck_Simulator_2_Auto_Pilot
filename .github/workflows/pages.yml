@@ -1,4 +1,5 @@
 # Edited by: OpenAI-Codex_Responsible: Website
+# Edited by: OpenAI-Codex_Website
 name: Deploy Astro site to GitHub Pages
 
 on:
@@ -19,18 +20,99 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
     steps:
       - name: Check out website source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Set up Node.js LTS
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm
+      - name: Validate deployment Guard baseline
+        env:
+          GUARD_EVENT: ${{ github.event_name }}
+          GUARD_BEFORE: ${{ github.event.before }}
+          GUARD_AFTER: ${{ github.sha }}
+          GUARD_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          case "$GUARD_EVENT" in
+            push)
+              if [[ -z "$GUARD_BEFORE" || -z "$GUARD_AFTER" || "$GUARD_BEFORE" =~ ^0+$ ]]; then
+                echo "Push requires non-empty GUARD_BEFORE/GUARD_AFTER and a nonzero GUARD_BEFORE." >&2
+                exit 1
+              fi
+              git rev-parse --verify "$GUARD_BEFORE^{commit}" >/dev/null
+              git rev-parse --verify "$GUARD_AFTER^{commit}" >/dev/null
+              ;;
+            workflow_dispatch)
+              if [[ "$GUARD_ACTOR" != "github-actions[bot]" ]]; then
+                echo "Pages workflow_dispatch is restricted to github-actions[bot]." >&2
+                exit 1
+              fi
+              if [[ -z "$GUARD_AFTER" ]]; then
+                echo "workflow_dispatch requires GUARD_AFTER." >&2
+                exit 1
+              fi
+              git rev-parse --verify "$GUARD_AFTER^{commit}" >/dev/null
+              if ! GUARD_BEFORE="$(git rev-parse --verify --quiet "$GUARD_AFTER^")"; then
+                echo "workflow_dispatch target has no resolvable first parent." >&2
+                exit 1
+              fi
+              if [[ -z "$GUARD_BEFORE" ]]; then
+                echo "workflow_dispatch first parent is empty." >&2
+                exit 1
+              fi
+              git rev-parse --verify "$GUARD_BEFORE^{commit}" >/dev/null
+              export GUARD_BEFORE GUARD_AFTER GUARD_ACTOR
+              node scripts/guard.mjs
+              ;;
+            *)
+              echo "Unsupported Pages event; refusing to skip the deployment Guard." >&2
+              exit 1
+              ;;
+          esac
+      - name: Validate repository changes
+        run: node scripts/guard.mjs
+        env:
+          GUARD_BEFORE: ${{ github.event.before }}
+          GUARD_AFTER: ${{ github.sha }}
+          GUARD_ACTOR: ${{ github.actor }}
       - name: Install dependencies
         run: npm ci
+      - name: Check Astro and TypeScript
+        run: npm run check
+      - name: Check translations
+        run: npm run check:i18n
+      - name: Test Website scripts
+        run: npm run test:scripts
+      - name: Check lockfile integrity and dependency licenses
+        run: npm run check:deps
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=moderate
+      - name: Scan source for secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Build static site
         run: npm run build
+      - name: Check built-site links
+        run: node scripts/check-links.mjs --dist dist --base /Euro_Truck_Simulator_2_Auto_Pilot/
+      - name: Scan deploy artifact for secrets
+        run: |
+          test -f dist/index.html
+          symlink="$(find -P dist -type l -print -quit)"
+          if [ -n "$symlink" ]; then
+            printf '%s\n' 'Symbolic links are not allowed in the deploy artifact.' >&2
+            exit 1
+          fi
+          gitleaks dir --redact --exit-code=2 --no-banner dist
       - name: Configure GitHub Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: Upload site artifact

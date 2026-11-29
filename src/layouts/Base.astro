@@ -1,5 +1,7 @@
 ---
 // Edited by: OpenAI-Codex_Responsible: Website
+// Edited by: OpenAI-Codex_csp_review
+// Edited by: OpenAI-Codex_Website
 import Nav from "../components/Nav.astro";
 import Footer from "../components/Footer.astro";
 import AlternateLinks from "../components/AlternateLinks.astro";
@@ -21,6 +23,13 @@ const socialImage = new URL(`${baseUrl}social-preview.png`, siteOrigin).toString
 <html lang={htmlLang(locale)}>
   <head>
     <meta charset="UTF-8" />
+    {import.meta.env.PROD && (
+      <meta
+        http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+      />
+    )}
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content={description} />
     <meta name="theme-color" content="#07131d" />
@@ -47,7 +56,7 @@ const socialImage = new URL(`${baseUrl}social-preview.png`, siteOrigin).toString
         <Nav locale={locale} />
       </div>
     </header>
-    <main id="main-content" class="site-main">
+    <main id="main-content" class="site-main" tabindex="-1">
       <slot />
     </main>
     <Footer locale={locale} />

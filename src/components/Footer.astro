@@ -1,5 +1,6 @@
 ---
 // Edited by: OpenAI-Codex_Responsible: Website
+// Edited by: OpenAI-Codex_Website
 import { localePath, t, type Locale } from "../i18n";
 import { communityLinks } from "../config/links";
 
@@ -8,11 +9,12 @@ interface Props {
 }
 
 const { locale } = Astro.props;
+const codeLicenseHref = communityLinks.github + "/blob/Euro_Truck_Simulator_2_Auto_Pilot_Website/LICENSE-CODE.md";
 ---
 
 <footer class="site-footer">
   <p>
-    {t("footer.copyrightPrefix", locale)}<a href={t("footer.licenseHref", locale)}>{t("footer.licenseName", locale)}</a>
+    {t("footer.copyrightPrefix", locale)}<a href={t("footer.licenseHref", locale)}>{t("footer.licenseName", locale)}</a><a href={codeLicenseHref}>{t("footer.codeLicenseLabel", locale)}</a>
   </p>
   <p>{t("footer.notAffiliated", locale)}</p>
   <nav aria-label={t("footer.navLabel", locale)}>

@@ -1,5 +1,8 @@
 {
+  "$comment.releases": "Edited by: OpenAI-Codex_Website",
   "identicalAllowed": [
+    "docs.releasesLink",
+    "$comment.releases",
     "site.name",
     "site.fullName",
     "nav.wiki",

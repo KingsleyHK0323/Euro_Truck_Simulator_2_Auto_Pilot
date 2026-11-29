@@ -1,7 +1,9 @@
 ---
 // Edited by: OpenAI-Codex_Responsible: Website
+// Edited by: OpenAI-Codex_Website
 import Base from "../layouts/Base.astro";
 import { t, localePath, type Locale } from "../i18n";
+import { communityLinks } from "../config/links";
 
 interface Props {
   locale: Locale;
@@ -42,6 +44,7 @@ const sections = [
   <section class="content-section" aria-labelledby="docs-more-heading">
     <h2 class="section-heading" id="docs-more-heading">{t("docs.moreHeading", locale)}</h2>
     <ul class="outline-list">
+      <li><a href={communityLinks.releases}>{t("docs.releasesLink", locale)}</a></li>
       <li><a href={localePath(locale, "docs/architecture/")}>{t("docs.architectureLink", locale)}</a></li>
       <li><a href={localePath(locale, "docs/status/")}>{t("docs.statusLink", locale)}</a></li>
     </ul>

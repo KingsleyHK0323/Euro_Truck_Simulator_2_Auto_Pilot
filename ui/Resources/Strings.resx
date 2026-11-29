@@ -141,4 +141,5 @@
   <data name="ErrorInternalError" xml:space="preserve"><value>Service error occurred.</value></data>
   <!-- Edited by: OpenAI-Codex_resume_ui; Edited by: OpenAI-Codex_Responsible: Source_Code -->
   <data name="PerceptionFreshnessUnknown" xml:space="preserve"><value>Last reported values; freshness unknown.</value></data>
+  <data name="RequestDisengage" xml:space="preserve"><value>Request disengagement</value></data>
 </root>

@@ -703,6 +703,7 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                         pipe.send(message("status", request["id"], response,
                                           version=selected_version))
                     elif kind == "disengage" and request["payload"] == {}:
+                        driver_runtime.authorize(False)
                         if control_session is not None:
                             control_session.disengage()
                         response = status_payload(summary, revision, perception, control,

@@ -564,8 +564,15 @@ public partial class MainWindow : Window
         (status.NavigationTimeSampleTimestampNs is not ulong navigation || navigation == source) &&
         status.ErrorCode is not ("TELEMETRY_UNAVAILABLE" or "TELEMETRY_STALE" or "GAME_NOT_RUNNING");
 
+    private void RequestDisengage(object sender, RoutedEventArgs args)
+    {
+        if (!_isClosing && !_generationClosed && !_tokenFault)
+            _service?.RequestDisengage(_uiEpoch, _uiGeneration);
+    }
+
     private void ApplyStatus(UiStatus? status)
     {
+        DisengageButton.IsEnabled = status is not null && !_isClosing && !_generationClosed && !_tokenFault;
         if (status is not null && !IsStatusFresh(status))
         {
             _latestStatus = status;

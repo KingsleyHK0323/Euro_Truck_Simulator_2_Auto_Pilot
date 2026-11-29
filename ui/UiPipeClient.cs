@@ -72,6 +72,15 @@ internal sealed class UiPipeClient
     internal string? LastFailure { get; private set; }
     internal string? LastNotificationFailure { get; private set; }
 
+    // The pipe reader owns all writes. A click only queues work for its displayed connection.
+    private long _disengageGeneration;
+    internal void RequestDisengage(long epoch, long generation)
+    {
+        if (generation > 0 && IsCurrentEpoch(epoch) &&
+            Volatile.Read(ref _connectionGeneration) == generation)
+            Interlocked.Exchange(ref _disengageGeneration, generation);
+    }
+
     internal UiPipeClient(string trustedPythonImage)
     {
         _trustedPythonImage = CanonicalPath(trustedPythonImage);
@@ -101,6 +110,7 @@ internal sealed class UiPipeClient
                 byte[] ack = await ReadAsync(pipe, cancellation);
                 if (!IsCurrentEpoch(epoch)) continue;
                 string selectedVersion = UiStatusProtocol.ValidateHelloAck(ack, helloId);
+                long requestNumber = 1;
                 while (!cancellation.IsCancellationRequested)
                 {
                     byte[] data = await ReadAsync(pipe, cancellation);
@@ -112,6 +122,13 @@ internal sealed class UiPipeClient
                     {
                         UiStatus status = UiStatusProtocol.ParseStatus(data, selectedVersion);
                         if (!Publish(epoch, generation, PipeEventKind.Status, status)) break;
+                        if (Interlocked.CompareExchange(ref _disengageGeneration, 0, generation) == generation &&
+                            IsCurrentEpoch(epoch))
+                        {
+                            string id = FormattableString.Invariant($"u-{checked(++requestNumber)}");
+                            await SendAsync(pipe, new { type = "disengage", version = selectedVersion, id,
+                                timestamp = QpcNanoseconds(), payload = new { } }, cancellation);
+                        }
                     }
                     else if (type == "config") continue;
                     else if (type == "error") throw new InvalidDataException("UI service error.");

@@ -51,6 +51,7 @@ public static class Strings
     public static string Pending => Get(nameof(Pending));
     public static string Engage => Get(nameof(Engage));
     public static string EngageUnavailable => Get(nameof(EngageUnavailable));
+    public static string RequestDisengage => Get(nameof(RequestDisengage));
     public static string AssistReadiness => Get(nameof(AssistReadiness));
     public static string AssistReadinessDetail => Get(nameof(AssistReadinessDetail));
     public static string PerceptionFreshnessUnknown => Get(nameof(PerceptionFreshnessUnknown));

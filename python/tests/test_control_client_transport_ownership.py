@@ -37,6 +37,49 @@ class _SharedPipe:
 
 
 class ControlClientTransportOwnershipTests(unittest.TestCase):
+    def test_shared_pipe_stays_reserved_until_old_read_cleanup_returns(self):
+        entered = threading.Event()
+        release = threading.Event()
+        errors = []
+
+        class BlockedReader(_SharedPipe):
+            def read(self, size, timeout_ms):
+                entered.set()
+                if not release.wait(3):
+                    raise TimeoutError("test read was not released")
+                return b""
+
+        pipe = BlockedReader()
+        owner = ControlClient("synthetic-server", pipe=pipe, now_ns=lambda: 1)
+        other = ControlClient("synthetic-server", pipe=pipe, now_ns=lambda: 2)
+        owner.connect()
+
+        def read():
+            try:
+                owner.read_status()
+            except ControlClientError as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=read)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            owner.close()
+            with self.assertRaises(ControlClientError):
+                other.connect()
+        finally:
+            release.set()
+            worker.join(3)
+            owner.close()
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(pipe.close_calls, 1)
+        other.connect()
+        try:
+            self.assertTrue(pipe.is_open)
+        finally:
+            other.close()
+
     def test_unconnected_client_close_does_not_close_other_owner(self):
         pipe = _SharedPipe()
         ticks = iter((1, 2))

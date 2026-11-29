@@ -12,6 +12,7 @@ import struct
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from ctypes import wintypes
 from typing import Callable
 
@@ -87,6 +88,18 @@ class _PipeTransport:
 
 
 class _WindowsPipeTransport(_PipeTransport):
+    # Reserve space before submission so unresolved kernel operations stay alive.
+    _io_slots = threading.BoundedSemaphore(64)
+    _pending = {}
+    _pending_lock = threading.Lock()
+
+    def __new__(cls, *args, **kwargs):
+        transport = super().__new__(cls)
+        transport._handle_lock = threading.Lock()
+        transport._in_flight = 0
+        transport._closing = False
+        return transport
+
     def __init__(self, trusted_server_image: str, pipe_name: str = PIPE_NAME) -> None:
         if sys.platform != "win32":
             raise OSError("Control.v1 named pipes require Windows")
@@ -184,6 +197,13 @@ class _WindowsPipeTransport(_PipeTransport):
             self.kernel.CloseHandle(token)
 
     def connect(self, timeout_ms: int) -> None:
+        with self._handle_lock:
+            if self.handle is not None or self._in_flight:
+                raise OSError("control transport has an outstanding handle")
+            self._closing = False
+            self._open(timeout_ms)
+
+    def _open(self, timeout_ms: int) -> None:
         if timeout_ms < 1:
             raise ValueError("control pipe connection timeout must be positive")
         deadline = time.monotonic() + timeout_ms / 1000
@@ -250,44 +270,83 @@ class _WindowsPipeTransport(_PipeTransport):
         return buffer.raw[:received]
 
     def _overlapped_io(self, operation, buffer, size: int, timeout_ms: int) -> int:
-        if self.handle is None:
-            raise OSError("control pipe is not connected")
-        event = self.kernel.CreateEventW(None, True, False, None)
-        if not event:
-            raise ctypes.WinError(ctypes.get_last_error())
         overlapped = _Overlapped()
-        overlapped.event = event
         transferred = wintypes.DWORD()
+        with self._handle_lock:
+            handle = self.handle
+            if handle is None or self._closing:
+                raise OSError("control pipe is not connected")
+            if not self._io_slots.acquire(blocking=False):
+                raise OSError("native control I/O capacity exhausted")
+            self._in_flight += 1
+        event = None
+        unresolved = False
         try:
-            if operation(self.handle, buffer, size, ctypes.byref(transferred),
+            event = self.kernel.CreateEventW(None, True, False, None)
+            if not event:
+                raise ctypes.WinError(ctypes.get_last_error())
+            overlapped.event = event
+            unresolved = True
+            if operation(handle, buffer, size, ctypes.byref(transferred),
                          ctypes.byref(overlapped)):
+                unresolved = False
                 return transferred.value
             error = ctypes.get_last_error()
             if error != ERROR_IO_PENDING:
+                unresolved = False
                 raise ctypes.WinError(error)
             result = self.kernel.WaitForSingleObject(event, max(1, timeout_ms))
-            if result == WAIT_TIMEOUT:
-                self.kernel.CancelIoEx(self.handle, ctypes.byref(overlapped))
-                self.kernel.GetOverlappedResult(self.handle, ctypes.byref(overlapped),
-                                                 ctypes.byref(transferred), True)
-                raise TimeoutError("control pipe I/O exceeded its deadline")
             if result != WAIT_OBJECT_0:
-                raise ctypes.WinError(ctypes.get_last_error())
-            if not self.kernel.GetOverlappedResult(self.handle, ctypes.byref(overlapped),
+                wait_error = ctypes.get_last_error()
+                self.kernel.CancelIoEx(handle, ctypes.byref(overlapped))
+                completed = self.kernel.GetOverlappedResult(
+                    handle, ctypes.byref(overlapped), ctypes.byref(transferred), False)
+                unresolved = not completed and ctypes.get_last_error() != 995
+                if result == WAIT_TIMEOUT:
+                    raise TimeoutError("control pipe I/O exceeded its deadline")
+                raise ctypes.WinError(wait_error)
+            if not self.kernel.GetOverlappedResult(handle, ctypes.byref(overlapped),
                                                    ctypes.byref(transferred), False):
-                raise ctypes.WinError(ctypes.get_last_error())
+                error = ctypes.get_last_error()
+                unresolved = error != 995
+                raise ctypes.WinError(error)
+            unresolved = False
             return transferred.value
         finally:
-            self.kernel.CloseHandle(event)
+            if unresolved:
+                with self._pending_lock:
+                    self._pending[id(overlapped)] = (self, handle, buffer, overlapped, transferred)
+                with self._handle_lock:
+                    self._closing = True
+            else:
+                if event:
+                    self.kernel.CloseHandle(event)
+                with self._handle_lock:
+                    self._in_flight -= 1
+                    if self._closing and self._in_flight == 0:
+                        self._close_handle()
+                self._io_slots.release()
 
     def close(self) -> None:
+        with self._handle_lock:
+            self._closing = True
+            if not self._in_flight:
+                self._close_handle()
+
+    def _close_handle(self) -> None:
         if self.handle is not None:
-            self.kernel.CloseHandle(self.handle)
+            if not self.kernel.CloseHandle(self.handle):
+                raise ctypes.WinError(ctypes.get_last_error())
             self.handle = None
 
 
 class ControlClient:
     """Synchronous pipe client; callers must schedule sends independently of status reads."""
+
+    # A lease spans a whole frame, including its error cleanup. Edited by: OpenAI-Codex
+    _owners_lock = threading.Lock()
+    _owners = {}
+    _failed_closes = {}
 
     def __init__(self, trusted_server_image: str, *,
                  authorize_engage: Callable[[], bool] | None = None,
@@ -307,11 +366,42 @@ class ControlClient:
         self._send_lock = threading.Lock()
         self._sequence_lock = threading.Lock()
         self._read_lock = threading.Lock()
-        self._close_lock = threading.Lock()
+        self._calls = 0
+        self._retiring = False
+
+    @contextmanager
+    def _operation(self, *, connecting=False):
+        key = id(self._pipe)
+        with self._owners_lock:
+            owner = self._owners.get(key)
+            if connecting and owner is self and self._connected:
+                active = False
+            else:
+                if connecting:
+                    if owner is not None or key in self._failed_closes:
+                        raise ControlClientError("control transport is busy")
+                    self._owners[key] = self
+                    self._retiring = False
+                elif owner is not self or not self._connected:
+                    raise ControlClientError("control pipe is not connected")
+                self._calls += 1
+                active = True
+        try:
+            yield active
+        finally:
+            if active:
+                with self._owners_lock:
+                    self._calls -= 1
+                    close = self._retiring and self._calls == 0
+                if close:
+                    self._finish_close()
 
     def connect(self, timeout_ms: int = 1000) -> None:
-        if self._connected:
-            return
+        with self._operation(connecting=True) as start:
+            if start:
+                self._connect(timeout_ms)
+
+    def _connect(self, timeout_ms: int) -> None:
         with self._sequence_lock:
             self._status_snapshot = None
         self._sequence = 0
@@ -320,21 +410,27 @@ class ControlClient:
         self._status_capabilities = ControlCapabilities(0)
         try:
             self._pipe.connect(timeout_ms)
+            with self._owners_lock:
+                if self._retiring:
+                    raise ControlClientError("control connection was closed")
             if not self._pipe.verify_server():
                 raise ControlClientError("control server identity check failed")
             with self._send_lock:
                 self._send_locked(0.0, 0.0, 0.0, False)
-                self._connected = True
-        except Exception as error:
+                with self._owners_lock:
+                    if self._retiring:
+                        raise ControlClientError("control connection was closed")
+                    self._connected = True
+        except BaseException as error:
             self._close_transport()
-            if isinstance(error, ControlClientError):
+            if not isinstance(error, Exception) or isinstance(error, ControlClientError):
                 raise
             raise ControlClientError("control pipe connection failed") from error
 
     def send_command(self, steering: float, throttle: float, brake: float,
                      engage: bool = False,
                      safety_flags: SafetyFlags | int = 0) -> int:
-        with self._send_lock:
+        with self._operation(), self._send_lock:
             if not self._connected:
                 raise ControlClientError("control pipe is not connected")
             if engage:
@@ -342,7 +438,7 @@ class ControlClient:
                     raise ControlClientError("engagement has not been explicitly authorized")
                 if not self._status_capabilities & ControlCapabilities.SAFETY_FLAGS_V11:
                     raise ControlClientError("server does not advertise v1.1 safety-flag support")
-                if self._now_ns() - self._last_status_timestamp_ns > MAX_STATUS_AGE_NS:
+                if self._command_time() - self._last_status_timestamp_ns > MAX_STATUS_AGE_NS:
                     raise ControlClientError("server safety status is not fresh")
                 if (int(safety_flags) & REQUIRED_ENGAGE_FLAGS) != REQUIRED_ENGAGE_FLAGS:
                     raise ControlClientError("engagement is missing required safety claims")
@@ -350,10 +446,20 @@ class ControlClient:
                     raise ControlClientError("manual input is active")
             return self._send_locked(steering, throttle, brake, engage, safety_flags)
 
+    def _command_time(self) -> int:
+        try:
+            timestamp = self._now_ns()
+            if type(timestamp) is not int or not 0 < timestamp < (1 << 64):
+                raise ValueError("invalid timestamp")
+            return timestamp
+        except Exception as error:
+            self._close_transport()
+            raise ControlClientError("command clock is unavailable") from error
+
     def _send_locked(self, steering: float, throttle: float, brake: float,
                      engage: bool, safety_flags: SafetyFlags | int = 0) -> int:
         sequence = self._sequence + 1
-        timestamp_ns = self._now_ns()
+        timestamp_ns = self._command_time()
         # A status can expire or become future-dated after the earlier check.
         # Neutral commands must remain available even when status is untrusted.
         if engage:
@@ -394,7 +500,7 @@ class ControlClient:
         return sequence
 
     def read_status(self) -> ControlStatus:
-        with self._read_lock:
+        with self._operation(), self._read_lock:
             return self._read_status_locked()
 
     def _read_status_locked(self) -> ControlStatus:
@@ -456,13 +562,27 @@ class ControlClient:
         self._close_transport()
 
     def _close_transport(self) -> None:
-        with self._close_lock:
+        with self._owners_lock:
+            if self._owners.get(id(self._pipe)) is not self or self._retiring:
+                return
+            self._retiring = True
             # Prevent a concurrent reader from publishing while disconnected.
             with self._sequence_lock:
                 self._connected = False
                 self._status_snapshot = None
-            self._connected = False
-            try:
-                self._pipe.close()
-            except Exception:
-                pass
+            close = self._calls == 0
+        if close:
+            self._finish_close()
+
+    def _finish_close(self) -> None:
+        key = id(self._pipe)
+        try:
+            self._pipe.close()
+        except BaseException as error:
+            with self._owners_lock:
+                self._failed_closes[key] = self._pipe
+            if not isinstance(error, Exception):
+                raise
+        finally:
+            with self._owners_lock:
+                del self._owners[key]

@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Keep each Control.v1 transport reserved until its client's pending Python calls finish. Retain unresolved native I/O buffers and handles after cancellation or wait failure. (Edited by: OpenAI-Codex)
+
 ### Added
 - Close the UI pipe when service initialization, control-session startup, or control-session cleanup fails. (Edited by: OpenAI-Codex)
 - Clean up the control session when its neutral send raises, and skip the worker join when the worker closes its own session. (Edited by: OpenAI-Codex)

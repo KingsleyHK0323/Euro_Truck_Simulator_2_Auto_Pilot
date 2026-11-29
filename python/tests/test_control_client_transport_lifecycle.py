@@ -1,7 +1,7 @@
 """Synthetic Windows OVERLAPPED lifecycle regressions for Control.v1.
 
 These checks use a fake kernel surface and never open a real named pipe.
-Four lifecycle regression checks intentionally fail against the current transport.
+Edited by: OpenAI-Codex
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_Source_Code
@@ -11,6 +11,7 @@ import ctypes
 import sys
 import threading
 import unittest
+from unittest.mock import patch
 
 from ets2ap import control_client as client_module
 from ets2ap.control_client import ControlClient, ControlClientError
@@ -300,9 +301,11 @@ class ControlClientTransportLifecycleTests(unittest.TestCase):
         client = ControlClient(
             "synthetic-server",
             pipe=transport,
-            now_ns=lambda: 1,
+            now_ns=iter((1, 2)).__next__,
         )
-        client._connected = True
+        # Establish ownership through the public handshake before injecting a write failure.
+        with patch.object(transport, "connect"), patch.object(transport, "verify_server", return_value=True), patch.object(transport, "write"):
+            client.connect()
         send_errors = []
         connect_errors = []
         connect_started = threading.Event()
@@ -395,9 +398,11 @@ class ControlClientTransportLifecycleTests(unittest.TestCase):
         client = ControlClient(
             "synthetic-server",
             pipe=transport,
-            now_ns=lambda: 1,
+            now_ns=iter((1, 2)).__next__,
         )
-        client._connected = True
+        # Establish ownership through the public handshake before injecting a write failure.
+        with patch.object(transport, "connect"), patch.object(transport, "verify_server", return_value=True), patch.object(transport, "write"):
+            client.connect()
         send_errors = []
         connect_errors = []
         connect_started = threading.Event()

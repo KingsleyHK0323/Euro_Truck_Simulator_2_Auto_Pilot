@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Add an offline comparison of front-clear predictions against labelled game frames. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Send a desktop disengagement request while the next status read is pending. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Add a desktop action that requests disengagement on the current UI connection and revokes driver authorization on receipt. (Edited by: OpenAI-Codex_Responsible: Source_Code)

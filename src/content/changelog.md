@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Accept explicit UI v1.3 driving requests only for the advertised ready revision and native connection. Recheck telemetry, perception and authorization before forwarding commands, and revoke consent on loss of readiness. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Bind native driving authorization to fresh reports from the authenticated desktop connection and revoke it on loss. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Add an offline comparison of front-clear predictions against labelled game frames. (Edited by: OpenAI-Codex_Responsible: Source_Code)

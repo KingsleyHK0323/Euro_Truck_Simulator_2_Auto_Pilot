@@ -608,6 +608,7 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
             control_session.start()
         while True:
             pipe.connect()
+            negotiated = False
             try:
                 if not pipe.verify_client():
                     continue
@@ -624,6 +625,7 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                     continue
                 selected_version = next(version for version in SUPPORTED_VERSIONS
                                         if version in versions)
+                negotiated = True
                 pipe.send(message("hello_ack", hello["id"],
                                   {"selected_version": selected_version},
                                   version=selected_version))
@@ -724,7 +726,14 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
             except (EOFError, OSError, ValueError, TimeoutError):
                 pass
             finally:
-                pipe.kernel.DisconnectNamedPipe(pipe.handle)
+                # Edited by: OpenAI-Codex_driver_authorization
+                try:
+                    if negotiated:
+                        driver_runtime.authorize(False)
+                        if control_session is not None:
+                            control_session.disengage()
+                finally:
+                    pipe.kernel.DisconnectNamedPipe(pipe.handle)
     finally:
         try:
             if control_session is not None:

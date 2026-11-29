@@ -359,7 +359,9 @@ class StatusPerceptionFreshnessTests(unittest.TestCase):
     def test_slow_detector_clears_flags_before_neutral_disengage(self):
         _, control, ticks = self.run_session(native_state=ControlState.ENGAGED,
                                              detector_delay_ns=151 * MS)
-        self.assertEqual(len(control.flags), 1)
+        # Edited by: OpenAI-Codex_driver_authorization
+        self.assertEqual(len(control.flags), 2)
+        self.assertEqual(control.flags[-1], 0)
         self.assertEqual(control.flags[0] & POSITIVE, SafetyFlags(0))
         self.assertTrue(control.flags[0] & SafetyFlags.MANUAL_INPUT_ACTIVE)
         self.assertFalse(ticks[0].command.engage)

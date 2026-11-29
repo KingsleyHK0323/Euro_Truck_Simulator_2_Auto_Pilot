@@ -324,7 +324,9 @@ class UiStatusTests(unittest.TestCase):
                      and item["id"].startswith("u-")]
         self.assertEqual(len(events), 1)
         self.assertEqual(len(responses), 10)
-        self.assertEqual(pipe.control_session.disengage.call_count, 5)
+        # Five desktop requests plus neutralization on session exit.
+        # Edited by: OpenAI-Codex_driver_authorization
+        self.assertEqual(pipe.control_session.disengage.call_count, 6)
 
     def test_navigation_status_rechecks_after_slow_evaluation(self):
         pipe = self.run_navigation_session("1.3", fresh_updates=False,
@@ -346,7 +348,35 @@ class UiStatusTests(unittest.TestCase):
                      and item["id"].startswith("u-")]
         self.assertEqual(len(events), 1)
         self.assertEqual(len(responses), 10)
-        self.assertEqual(pipe.control_session.disengage.call_count, 5)
+        self.assertEqual(pipe.control_session.disengage.call_count, 6)
+
+    def test_closed_desktop_session_revokes_only_after_negotiation(self):
+        class StopService(Exception):
+            pass
+
+        hello = {"type": "hello", "version": "1.3", "id": "u-1",
+                 "payload": {"supported_versions": ["1.3"]}}
+        for trusted, supported in ((False, True), (True, False), (True, True)):
+            with self.subTest(trusted=trusted, supported=supported):
+                events = []
+                pipe = mock.Mock()
+                pipe.connect.side_effect = [None, StopService()]
+                pipe.verify_client.return_value = trusted
+                pipe.read_frame.return_value = hello if supported else None
+                pipe.send.side_effect = EOFError()
+                pipe.kernel.DisconnectNamedPipe.side_effect = lambda h: events.append("disconnect")
+                runtime, control = mock.Mock(), mock.Mock()
+                runtime.authorize.side_effect = lambda value: events.append(("authorize", value))
+                control.disengage.side_effect = lambda: events.append("neutral")
+                with mock.patch.object(ui_server, "WinPipe", return_value=pipe), \
+                     mock.patch.object(ui_server, "TelemetryReader"), \
+                     mock.patch.object(ui_server, "PerceptionReader"), \
+                     mock.patch.object(ui_server, "ControlSession", return_value=control), \
+                     mock.patch.object(ui_server, "DriverAssistRuntime", return_value=runtime):
+                    with self.assertRaises(StopService):
+                        ui_server.serve("trusted-ui", "trusted-game")
+                expected = [("authorize", False), "neutral"] if trusted and supported else []
+                self.assertEqual(events, expected + ["disconnect"])
 
     def test_navigation_legacy_error_responses_keep_negotiated_version(self):
         summary = parse_snapshot(self.navigation_snapshot(75.0), 1_100_000_000)

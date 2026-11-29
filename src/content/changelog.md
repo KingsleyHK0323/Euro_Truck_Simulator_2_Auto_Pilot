@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Skip the neutral handshake when the client observes closure after verifying the control server identity. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Keep each Control.v1 transport reserved until its client's pending Python calls finish. Retain unresolved native I/O buffers and handles after cancellation or wait failure. (Edited by: OpenAI-Codex)
 
 ### Added

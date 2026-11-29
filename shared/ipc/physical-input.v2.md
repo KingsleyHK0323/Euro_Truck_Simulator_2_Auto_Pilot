@@ -4,8 +4,12 @@
 
 Status: draft protocol and isolated native model only. No v2 pipe is created,
 no v2 client or server is connected, and this work does not authorize engagement.
-The existing [v1 protocol](physical-input.v1.md) remains unchanged and must not be
-used as a fallback that makes a v2 observation healthy.
+The existing [physical-input endpoint](physical-input.v1.md) has its own
+timestamped 32-byte consent frame on the v1 pipe name. This document describes
+the separate v2 pipe name and its isolated model. Legacy observations cannot
+establish timestamped consent.
+
+<!-- Edited by: OpenAI-Codex_native_readiness -->
 
 ## Peer identity and observation clock
 

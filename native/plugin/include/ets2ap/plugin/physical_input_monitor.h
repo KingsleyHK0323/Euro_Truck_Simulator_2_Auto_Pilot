@@ -10,6 +10,7 @@
 namespace ets2ap::plugin {
 
 inline constexpr std::size_t kKeyboardInputFrameSize = 24;
+inline constexpr std::size_t kTimestampedInputFrameSize = 32;
 inline constexpr auto kKeyboardInputReportTimeout = std::chrono::milliseconds{250};
 
 struct KeyboardInputReport {
@@ -17,6 +18,7 @@ struct KeyboardInputReport {
     bool raw_input_available{};
     bool manual_input_active{true};
     bool ui_authorized{}; // Edited by: OpenAI-Codex_native_readiness
+    std::uint64_t observed_qpc_ns{};
 };
 
 struct KeyboardInputObservation {
@@ -31,9 +33,10 @@ bool DecodeKeyboardInputFrame(std::span<const std::byte> frame,
 
 class KeyboardInputReportState {
 public:
-    void BeginConnection() noexcept;
+    void BeginConnection(std::uint64_t authenticated_qpc_ns = 0) noexcept;
     bool Update(const KeyboardInputReport& report,
-                std::chrono::steady_clock::time_point received_at) noexcept;
+                std::chrono::steady_clock::time_point received_at,
+                std::uint64_t received_qpc_ns = 0) noexcept;
     void Disconnect() noexcept;
     KeyboardInputObservation Snapshot(
         std::chrono::steady_clock::time_point now) const noexcept;
@@ -44,6 +47,9 @@ private:
     std::chrono::steady_clock::time_point received_at_{};
     bool connected_{};
     bool has_report_{};
+    std::uint64_t authenticated_qpc_ns_{};
+    std::uint64_t last_received_qpc_ns_{};
+    std::chrono::steady_clock::time_point observed_at_{};
 };
 
 KeyboardInputReportState& GlobalKeyboardInputReportState() noexcept;

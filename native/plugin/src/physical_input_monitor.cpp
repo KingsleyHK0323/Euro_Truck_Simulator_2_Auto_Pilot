@@ -104,15 +104,16 @@ bool ReadDeviceInventory(bool& unclassified_hid_present) noexcept {
 bool DecodeKeyboardInputFrame(std::span<const std::byte> frame,
                               std::uint64_t previous_sequence,
                               KeyboardInputReport& report) noexcept {
-    if (frame.size() != kKeyboardInputFrameSize ||
+    const bool timestamped = frame.size() == kTimestampedInputFrameSize;
+    if ((!timestamped && frame.size() != kKeyboardInputFrameSize) ||
         frame[0] != std::byte{'E'} || frame[1] != std::byte{'2'} ||
         frame[2] != std::byte{'P'} || frame[3] != std::byte{'I'} ||
-        ReadU16(frame.data() + 4) != 1 ||
-        ReadU32(frame.data() + 8) != kKeyboardInputFrameSize ||
-        ReadU32(frame.data() + 20) != 0) return false;
+        ReadU16(frame.data() + 4) != (timestamped ? 2 : 1) ||
+        ReadU32(frame.data() + 8) != frame.size() ||
+        ReadU32(frame.data() + (timestamped ? 28 : 20)) != 0) return false;
 
     const std::uint16_t flags = ReadU16(frame.data() + 6);
-    if ((flags & ~0x0007U) != 0) return false;
+    if ((flags & ~(timestamped ? 0x0007U : 0x0003U)) != 0) return false;
     const bool available = (flags & 0x0001U) != 0;
     const bool manual_input_active = (flags & 0x0002U) != 0;
     const bool authorized = (flags & 0x0004U) != 0;
@@ -121,16 +122,20 @@ bool DecodeKeyboardInputFrame(std::span<const std::byte> frame,
 
     const std::uint64_t sequence = ReadU64(frame.data() + 12);
     if (sequence == 0 || sequence <= previous_sequence) return false;
-    report = {sequence, available, manual_input_active, authorized};
+    const auto observed = timestamped ? ReadU64(frame.data() + 20) : 0;
+    if (timestamped && observed == 0) return false;
+    report = {sequence, available, manual_input_active, authorized, observed};
     return true;
 }
 
-void KeyboardInputReportState::BeginConnection() noexcept {
+void KeyboardInputReportState::BeginConnection(std::uint64_t authenticated_qpc_ns) noexcept {
     try {
         const std::lock_guard lock(mutex_);
         report_ = {};
         received_at_ = {};
         connected_ = true;
+        authenticated_qpc_ns_ = authenticated_qpc_ns;
+        last_received_qpc_ns_ = authenticated_qpc_ns;
         has_report_ = false;
     } catch (...) {
     }
@@ -138,7 +143,7 @@ void KeyboardInputReportState::BeginConnection() noexcept {
 
 bool KeyboardInputReportState::Update(
     const KeyboardInputReport& report,
-    std::chrono::steady_clock::time_point received_at) noexcept {
+    std::chrono::steady_clock::time_point received_at, std::uint64_t received_qpc_ns) noexcept {
     try {
         const std::lock_guard lock(mutex_);
         if (!connected_ || report.sequence == 0 ||
@@ -146,9 +151,33 @@ bool KeyboardInputReportState::Update(
             (!report.raw_input_available && !report.manual_input_active)) return false;
         // Edited by: OpenAI-Codex_native_readiness
         if (report.ui_authorized &&
-            (!report.raw_input_available || report.manual_input_active || !has_report_ ||
-             received_at < received_at_ || received_at - received_at_ >= kKeyboardInputReportTimeout))
+            (!report.observed_qpc_ns || !report.raw_input_available || report.manual_input_active ||
+             !has_report_ || received_at < received_at_ ||
+             received_at - observed_at_ >= kKeyboardInputReportTimeout))
             return false;
+        auto observed_at = received_at;
+        if (has_report_ && (report.observed_qpc_ns == 0) != (report_.observed_qpc_ns == 0))
+            return false;
+        if (report.observed_qpc_ns) {
+            if (authenticated_qpc_ns_ == 0 || received_qpc_ns < last_received_qpc_ns_ ||
+                report.observed_qpc_ns <= authenticated_qpc_ns_ ||
+                report.observed_qpc_ns > received_qpc_ns ||
+                report.observed_qpc_ns < report_.observed_qpc_ns) return false;
+            if (has_report_ && report.observed_qpc_ns == report_.observed_qpc_ns &&
+                (report.ui_authorized != report_.ui_authorized ||
+                 report.manual_input_active != report_.manual_input_active ||
+                 report.raw_input_available != report_.raw_input_available)) return false;
+            const auto age = received_qpc_ns - report.observed_qpc_ns;
+            constexpr auto max_age_ns =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(kKeyboardInputReportTimeout).count();
+            if (age >= static_cast<std::uint64_t>(max_age_ns)) return false;
+            observed_at -= std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::nanoseconds{static_cast<std::int64_t>(age)});
+            if (has_report_ && report.observed_qpc_ns == report_.observed_qpc_ns)
+                observed_at = std::min(observed_at, observed_at_);
+            last_received_qpc_ns_ = received_qpc_ns;
+        }
+        observed_at_ = observed_at;
         report_ = report;
         received_at_ = received_at;
         has_report_ = true;
@@ -174,7 +203,7 @@ KeyboardInputObservation KeyboardInputReportState::Snapshot(
     try {
         const std::lock_guard lock(mutex_);
         if (!connected_ || !has_report_ || !report_.raw_input_available ||
-            now < received_at_ || now - received_at_ >= kKeyboardInputReportTimeout) {
+            now < received_at_ || now - observed_at_ >= kKeyboardInputReportTimeout) {
             return {};
         }
         return {true, report_.manual_input_active, report_.ui_authorized};

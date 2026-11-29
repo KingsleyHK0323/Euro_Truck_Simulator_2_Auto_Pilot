@@ -633,7 +633,7 @@ void PhysicalInputPipeServer::Run(std::stop_token stop_token) noexcept {
         if (ConnectClient(pipe, stop_token, last_error_)) {
             DWORD verification_error = ERROR_ACCESS_DENIED;
             if (VerifyClient(pipe, canonical_client_image_, &verification_error)) {
-                state_.BeginConnection();
+                state_.BeginConnection(GlobalInputPlugin().NowNs().value_or(0));
                 (void)ServeClient(pipe, stop_token);
             } else {
                 last_error_.store(verification_error, std::memory_order_release);
@@ -655,14 +655,22 @@ bool PhysicalInputPipeServer::ServeClient(void* raw_pipe,
     HANDLE pipe = static_cast<HANDLE>(raw_pipe);
     std::uint64_t previous_sequence = 0;
     while (!stop_token.stop_requested()) {
-        std::array<std::byte, kKeyboardInputFrameSize> frame{};
+        std::array<std::byte, kTimestampedInputFrameSize> storage{};
+        std::span<std::byte> frame = storage;
         const auto deadline = std::chrono::steady_clock::now() +
                               std::chrono::milliseconds{kPhysicalInputFrameDeadlineMs};
-        if (ReadExact(pipe, frame, deadline, stop_token) != IoResult::Complete) return false;
+        constexpr std::size_t header_size = 12;
+        if (ReadExact(pipe, frame.first(header_size), deadline, stop_token) != IoResult::Complete)
+            return false;
+        const auto size = ReadU32(storage.data() + 8);
+        if (size != kKeyboardInputFrameSize && size != kTimestampedInputFrameSize) return false;
+        frame = frame.first(size);
+        if (ReadExact(pipe, frame.subspan(header_size), deadline, stop_token) != IoResult::Complete)
+            return false;
         KeyboardInputReport report{};
         if (!DecodeKeyboardInputFrame(frame, previous_sequence, report)) return false;
         const auto received_at = std::chrono::steady_clock::now();
-        if (!state_.Update(report, received_at)) return false;
+        if (!state_.Update(report, received_at, GlobalInputPlugin().NowNs().value_or(0))) return false;
         previous_sequence = report.sequence;
     }
     return false;

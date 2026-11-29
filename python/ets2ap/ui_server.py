@@ -616,9 +616,10 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
                 control.generation is control.session.generation and
                 _native_ready(control.status, now_ns) and
                 _candidate_ready(control.tick, summary, perception.frame, now_ns)):
-            if control.status.state == ControlState.DISENGAGED:
+            authorized = control.session.authorized is True
+            if control.status.state == ControlState.DISENGAGED and not authorized:
                 driving_state = "ready"
-            elif control.session.authorized is True:
+            elif control.status.state == ControlState.ENGAGED and authorized:
                 driving_state = "engaged"
     if isinstance(perception, _StatusPerception) or isinstance(control, _StatusControl):
         if now_ns is None:
@@ -816,7 +817,6 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                     elif kind == "disengage" and request["payload"] == {}:
                         opted_in = False
                         driver_runtime.authorize(False)
-                        driver_runtime.authorize(False)
                         if control_session is not None:
                             control_session.disengage()
                         response = status_payload(summary, revision, perception, control,
@@ -862,6 +862,8 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                                 revision += 1
                             last_state = response_state
                             response["state_revision"] = revision
+                            advertised_generation = response_state[2]
+                            advertised_revision, advertised_ns = revision, request_ns
                             pipe.send(message("status", request["id"], response, version=selected_version))
                         else:
                             driver_runtime.authorize(False)

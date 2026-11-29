@@ -102,7 +102,7 @@ class StatusPerceptionFreshnessTests(unittest.TestCase):
     def test_negotiated_engage_requires_advertised_current_revision(self):
         for scenario, expected in (("accept", None), ("revision", "STALE_STATUS"),
                                    ("reconnect", "STALE_STATUS"), ("version", "CONTROL_UNAVAILABLE"),
-                                   ("duplicate", None)):
+                                   ("duplicate", None), ("revoke", None)):
             with self.subTest(scenario=scenario):
                 pipe, client = mock.Mock(), mock.Mock()
                 control = ui_server.ControlSession("fake-game")
@@ -117,14 +117,17 @@ class StatusPerceptionFreshnessTests(unittest.TestCase):
                 hello = {"type":"hello", "id":"u-1", "version":"1.3", "payload":{"supported_versions":["1.3"]}}
                 request = {"type":"engage", "id":"u-2", "version":"1.2" if scenario=="version" else "1.3",
                            "payload":{"state_revision": 1 if scenario=="revision" else 0}}
-                frames = iter((hello, request, request))
+                revoke = {"type":"disengage", "id":"u-3", "version":"1.3", "payload":{}}
+                frames = iter((hello, request, revoke if scenario == "revoke" else request))
                 def read(timeout):
                     msg = next(frames)
                     if msg is request and scenario == "reconnect":
                         control._client = mock.Mock()
                     return msg
                 def send(msg):
-                    if msg["id"] == "u-2" and scenario != "duplicate":
+                    if msg["id"] == "u-2" and scenario == "revoke":
+                        control._status = replace(control._status, state=ControlState.ENGAGED)
+                    elif msg["id"] == "u-3" or (msg["id"] == "u-2" and scenario != "duplicate"):
                         raise EndSyntheticSession()
                 pipe.read_frame.side_effect = read
                 pipe.send.side_effect = send
@@ -142,6 +145,13 @@ class StatusPerceptionFreshnessTests(unittest.TestCase):
                 self.assertEqual(len(replies), 1)
                 if expected is None:
                     self.assertEqual(replies[0]["type"], "status")
+                    # A native report that still says disengaged cannot confirm an accepted opt-in.
+                    self.assertEqual(replies[0]["payload"]["state"], "fault")
+                    self.assertEqual(replies[0]["payload"]["state_revision"], 1)
+                    if scenario == "revoke":
+                        after = next(c.args[0]["payload"] for c in pipe.send.call_args_list if c.args[0]["id"] == "u-3")
+                        self.assertEqual((after["state"], after["control"]["state"]), ("fault", "engaged"))
+                        self.assertEqual(after["state_revision"], 3)
                     self.assertTrue(any(c.args[3] for c in client.send_command.call_args_list))
                     self.assertEqual(runtime.authorize.call_args_list.count(mock.call(True)), 1)
                 else:

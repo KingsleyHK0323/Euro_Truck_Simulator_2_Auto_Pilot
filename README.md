@@ -4,11 +4,11 @@ Autopilot and driver-assistance app for Euro Truck Simulator 2 (Windows 10/11).
 
 **Documentation, Change Log, Wiki and the interactive simulator are on the project website:**
 
-👉 https://spacesquare640.github.io/Euro_Truck_Simulator_2_Auto_Pilot/
+[Project website](https://kingsleyhk0323.github.io/Euro_Truck_Simulator_2_Auto_Pilot/)
 
 ## Windows release packages
 
-Each GitHub Release provides two assets:
+Download the published Windows app and its matching connector from [GitHub Releases](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases). Each release provides two assets:
 
 - `ETS2AP_DLL_V<version>.zip` — the game connector downloaded by the app from GitHub Releases.
 - `ETS2AP_V<version>_x64_en-US.msi` — the Windows Installer package.

@@ -212,10 +212,19 @@ jobs:
         with:
           name: release-notes
           path: release-notes
+      - name: Verify both versioned assets before publishing
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          test -s "release-assets/ETS2AP_V${VERSION}_x64_en-US.msi"
+          test -s "release-assets/ETS2AP_DLL_V${VERSION}.zip"
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: ${{ needs.prepare.outputs.tag }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
           body_path: release-notes/release-body.md
           files: release-assets/ETS2AP_*

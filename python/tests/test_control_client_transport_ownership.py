@@ -37,6 +37,21 @@ class _SharedPipe:
 
 
 class ControlClientTransportOwnershipTests(unittest.TestCase):
+    def test_close_during_identity_verification_skips_handshake(self):
+        pipe = _SharedPipe()
+        client = ControlClient("synthetic-server", pipe=pipe, now_ns=lambda: 1)
+
+        def verify_then_close():
+            client.close()
+            return True
+
+        pipe.verify_server = verify_then_close
+        with self.assertRaises(ControlClientError):
+            client.connect()
+        self.assertEqual(pipe.writes, [])
+        self.assertEqual(pipe.close_calls, 1)
+        self.assertFalse(pipe.is_open)
+
     def test_shared_pipe_stays_reserved_until_old_read_cleanup_returns(self):
         entered = threading.Event()
         release = threading.Event()

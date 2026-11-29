@@ -416,6 +416,9 @@ class ControlClient:
             if not self._pipe.verify_server():
                 raise ControlClientError("control server identity check failed")
             with self._send_lock:
+                with self._owners_lock:
+                    if self._retiring:
+                        raise ControlClientError("control connection was closed")
                 self._send_locked(0.0, 0.0, 0.0, False)
                 with self._owners_lock:
                     if self._retiring:

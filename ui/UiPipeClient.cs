@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex_desktop_review
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -9,13 +10,67 @@ using System.Text.Json;
 
 namespace ETS2AP.Ui;
 
+internal enum PipeEventKind { Starting, Status, Disconnected, TokenFault }
+internal sealed record PipeEvent(long Epoch, long Generation, long Sequence, PipeEventKind Kind, UiStatus? Status);
+
 internal sealed class UiPipeClient
 {
     private const string PipeName = "ETS2AP_UI_v1";
     private readonly string _trustedPythonImage;
 
-    internal event Action<UiStatus?>? StatusChanged;
+    private long _serviceEpoch = 1, _connectionGeneration, _sequence;
+    private int _tokenFaulted, _faultNotified;
+    internal event Action<PipeEvent>? StatusChanged;
+    internal long CurrentEpoch => Volatile.Read(ref _serviceEpoch);
+    internal bool IsTokenFaulted => Volatile.Read(ref _tokenFaulted) != 0;
+
+    private void Fault(bool notify)
+    {
+        Interlocked.Exchange(ref _tokenFaulted, 1);
+        if (notify && Interlocked.Exchange(ref _faultNotified, 1) == 0)
+        {
+            try { StatusChanged?.Invoke(new PipeEvent(0, 0, 0, PipeEventKind.TokenFault, null)); }
+            catch (Exception error) { LastNotificationFailure = error.GetType().Name; }
+        }
+    }
+
+    private bool TryNext(ref long counter, out long value, bool notifyFault = true)
+    {
+        value = 0;
+        while (!IsTokenFaulted)
+        {
+            long current = Volatile.Read(ref counter);
+            if (current < 0 || current == long.MaxValue) { Fault(notifyFault); return false; }
+            long next = current + 1;
+            if (Interlocked.CompareExchange(ref counter, next, current) == current)
+            {
+                if (IsTokenFaulted) return false;
+                value = next;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal bool TryAdvanceEpoch(out long next) => TryNext(ref _serviceEpoch, out next, false);
+    private bool IsCurrentEpoch(long epoch) => !IsTokenFaulted && CurrentEpoch == epoch;
+
+    private bool Publish(long epoch, long generation, PipeEventKind kind, UiStatus? status)
+    {
+        if (!IsCurrentEpoch(epoch)) return false;
+        if (!TryNext(ref _sequence, out long sequence)) return false;
+        if (!IsCurrentEpoch(epoch)) return false;
+        try { StatusChanged?.Invoke(new PipeEvent(epoch, generation, sequence, kind, status)); }
+        catch (Exception error)
+        {
+            LastNotificationFailure = error.GetType().Name;
+            Fault(false);
+            return false;
+        }
+        return true;
+    }
     internal string? LastFailure { get; private set; }
+    internal string? LastNotificationFailure { get; private set; }
 
     internal UiPipeClient(string trustedPythonImage)
     {
@@ -26,21 +81,38 @@ internal sealed class UiPipeClient
     {
         while (!cancellation.IsCancellationRequested)
         {
+            long epoch = CurrentEpoch;
+            if (!TryNext(ref _connectionGeneration, out long generation)) break;
+            if (!Publish(epoch, generation, PipeEventKind.Starting, null))
+            {
+                if (IsTokenFaulted) break;
+                continue;
+            }
             try
             {
                 using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut,
                     PipeOptions.Asynchronous);
                 await pipe.ConnectAsync(1000, cancellation);
+                if (!IsCurrentEpoch(epoch)) continue;
                 if (!VerifyServer(pipe)) throw new UnauthorizedAccessException("Untrusted UI pipe server.");
                 string helloId = "u-1";
                 await SendAsync(pipe, new { type = "hello", version = "1.3", id = helloId,
                     timestamp = QpcNanoseconds(), payload = new { supported_versions = new[] { "1.3", "1.2", "1.1", "1.0" } } }, cancellation);
-                UiStatusProtocol.ValidateHelloAck(await ReadAsync(pipe, cancellation), helloId);
+                byte[] ack = await ReadAsync(pipe, cancellation);
+                if (!IsCurrentEpoch(epoch)) continue;
+                string selectedVersion = UiStatusProtocol.ValidateHelloAck(ack, helloId);
                 while (!cancellation.IsCancellationRequested)
                 {
                     byte[] data = await ReadAsync(pipe, cancellation);
-                    string type = UiStatusProtocol.ReadType(data);
-                    if (type == "status") StatusChanged?.Invoke(UiStatusProtocol.ParseStatus(data));
+                    if (!IsCurrentEpoch(epoch)) break;
+                    string type = UiStatusProtocol.ReadType(data, out string messageVersion);
+                    if (!messageVersion.StartsWith("1.", StringComparison.Ordinal))
+                        throw new InvalidDataException("Unsupported UI protocol major version.");
+                    if (type == "status")
+                    {
+                        UiStatus status = UiStatusProtocol.ParseStatus(data, selectedVersion);
+                        if (!Publish(epoch, generation, PipeEventKind.Status, status)) break;
+                    }
                     else if (type == "config") continue;
                     else if (type == "error") throw new InvalidDataException("UI service error.");
                 }
@@ -50,13 +122,17 @@ internal sealed class UiPipeClient
                 KeyNotFoundException or FormatException or OverflowException)
             {
                 LastFailure = error.GetType().Name;
-                if (cancellation.IsCancellationRequested) break;
+                if (cancellation.IsCancellationRequested)
+                {
+                    Publish(epoch, generation, PipeEventKind.Disconnected, null);
+                    break;
+                }
             }
-            StatusChanged?.Invoke(null);
+            if (!Publish(epoch, generation, PipeEventKind.Disconnected, null) && IsTokenFaulted) break;
             try { await Task.Delay(1000, cancellation); }
             catch (OperationCanceledException) { break; }
         }
-        StatusChanged?.Invoke(null);
+
     }
 
     private bool VerifyServer(NamedPipeClientStream pipe)

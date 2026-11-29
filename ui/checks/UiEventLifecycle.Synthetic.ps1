@@ -1,0 +1,669 @@
+# Edited by: OpenAI-Codex_Responsible: Source_Code
+# Edited by: OpenAI-Codex_desktop_review
+# Edited by: OpenAI-Codex_ownership_review
+# In-memory checks extract production methods and replace only external dependencies with fakes.
+$ErrorActionPreference = 'Stop'
+$lf = [string][char]10
+$crlf = [string][char]13 + [char]10
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$protocol = [IO.File]::ReadAllText((Join-Path $root 'UiStatusProtocol.cs')).Replace($crlf, $lf)
+$client = [IO.File]::ReadAllText((Join-Path $root 'UiPipeClient.cs')).Replace($crlf, $lf)
+$window = [IO.File]::ReadAllText((Join-Path $root 'MainWindow.xaml.cs')).Replace($crlf, $lf)
+
+function Slice([string]$source, [string]$start, [string]$end) {
+    $i = $source.IndexOf($start, [StringComparison]::Ordinal)
+    if ($i -lt 0 -or $source.IndexOf($start, $i + $start.Length, [StringComparison]::Ordinal) -ge 0) {
+        throw "Production start marker is missing or repeated: $start"
+    }
+    $j = $source.IndexOf($end, [StringComparison]::Ordinal)
+    if ($j -lt ($i + $start.Length) -or $source.IndexOf($end, $j + $end.Length, [StringComparison]::Ordinal) -ge 0) {
+        throw "Production end marker is missing, repeated, or out of order: $end"
+    }
+    return $source.Substring($i, $j - $i)
+}
+function One([string]$source, [string]$old, [string]$new) {
+    if (($source.Length - $source.Replace($old, '').Length) / $old.Length -ne 1) {
+        throw "Production replacement marker is missing or repeated: $old"
+    }
+    return $source.Replace($old, $new)
+}
+
+$actualEvents = Slice $client 'internal enum PipeEventKind' 'internal sealed class UiPipeClient'
+$actualClientCore = Slice $client '    private long _serviceEpoch' '    internal UiPipeClient(string trustedPythonImage)'
+$actualGate = Slice $window '    private bool InvalidateServiceEpoch' '    private void StartServiceConnection'
+$actualGate = One $actualGate 'private void OnEvent(UiPipeClient sender' 'internal void OnEvent(UiPipeClientExtract sender'
+$run = Slice $client '    internal async Task RunAsync(CancellationToken cancellation)' '    private bool VerifyServer'
+$run = One $run 'await Task.Delay(1000, cancellation)' 'await FakeDelay(cancellation)'
+$copy = Slice $window '    private string BuildStatusSnapshot()' '    private bool InvalidateServiceEpoch'
+$apply = Slice $window '    private void ApplyStatus(UiStatus? status)' '    private void NavigationExpiryTimer_Tick'
+$navtimer = Slice $window '    private void NavigationExpiryTimer_Tick' '    private void StatusExpiryTimer_Tick'
+$fresh = Slice $window '    private bool IsStatusFresh(UiStatus status)' '    private void ApplyExpiredStatus()'
+$expired = Slice $window '    private void ApplyExpiredStatus()' '    private void RefreshNavigationTime()'
+$refresh = Slice $window '    private void RefreshNavigationTime()' '    private static string DescribeNativeControlStatus'
+$timer = Slice $window '    private void StatusExpiryTimer_Tick' '    private bool IsStatusFresh'
+$record = Slice $window '    private void RecordStatus(UiStatus? status, bool telemetryFresh)' '    private void AddActivity(string message)'
+$connect = Slice $window '    private void StartServiceConnection()' '    private void StartPythonService()'
+$connect = One $connect 'UiPipeClient client = new(' 'UiPipeClientExtract client = new('
+$connect = One $connect 'client.RunAsync(' 'client.RunTracked('
+$start = Slice $window '    private void StartPythonService()' '    private void RestartPythonService()'
+$start = One $start 'Process? process = null;' 'FakeProcess? process = null;'
+$start = One $start 'process = new Process' 'process = new FakeProcess'
+$restart = Slice $window '    private void RestartPythonService()' '    private string? TrustedControlServerImage()'
+$exit = Slice $window '    private void HandlePythonServiceExit(Process process)' '    private void StopPythonService()'
+$exit = One $exit 'HandlePythonServiceExit(Process process)' 'HandlePythonServiceExit(FakeProcess process)'
+$stop = Slice $window '    private void StopPythonService()' '    private void ApplyStatus(UiStatus? status)'
+$stop = One $stop 'Process? process = _pythonServiceProcess;' 'FakeProcess? process = _pythonServiceProcess;'
+$closing = Slice $window '    private void Window_Closed' '    private void Window_SourceInitialized'
+$processExited = Slice $window '    private void PythonServiceProcess_Exited' '    private void HandlePythonServiceExit'
+$processExited = One $processExited 'sender is not Process process' 'sender is not FakeProcess process'
+
+$head=@'
+internal enum PipeDirection { InOut }
+internal enum PipeOptions { Asynchronous }
+__EVENT_TYPES__
+internal sealed class Session
+{
+internal readonly Queue<Task<byte[]>> Frames=new();
+internal Session(params Task<byte[]>[] frames){foreach(var frame in frames)Frames.Enqueue(frame);}
+}
+internal static class FakeTransport
+{
+internal static readonly Queue<Session> Sessions=new();
+internal static CancellationTokenSource Cancel=new();
+internal static bool ConstructorThrows=false,StartFalse=false,StartThrows=false;
+internal static Action? OnStart=null;
+internal static Action? OnSetText=null;
+internal static FakeProcess? LastProcess=null;
+internal static int ReadersStarted,Constructed,ProcessStarts,DelayCalls;
+internal static readonly List<Task> Tasks=new();
+}
+internal sealed class NamedPipeClientStream: IDisposable
+{
+internal readonly Session Session;
+internal NamedPipeClientStream(string host,string name,PipeDirection direction,PipeOptions options)
+{
+if(FakeTransport.Sessions.Count==0){FakeTransport.Cancel.Cancel();throw new OperationCanceledException();}
+Session=FakeTransport.Sessions.Dequeue();
+}
+internal Task ConnectAsync(int timeout,CancellationToken cancellation)=>Task.CompletedTask;
+public void Dispose(){}
+}
+internal sealed class UiPipeClientExtract
+{
+private const string PipeName="fake";
+internal UiPipeClientExtract(){if(FakeTransport.ConstructorThrows)throw new IOException("fake constructor");FakeTransport.Constructed++;}
+internal UiPipeClientExtract(string path):this(){}
+internal Task RunTracked(CancellationToken cancellation)
+{FakeTransport.ReadersStarted++;Task task=RunAsync(cancellation);lock(FakeTransport.Tasks)FakeTransport.Tasks.Add(task);return task;}
+__CLIENT_CORE__
+private static bool VerifyServer(NamedPipeClientStream p)=>true;
+private static string QpcNanoseconds()=>"1200000000";
+private static Task SendAsync(NamedPipeClientStream p,object m,CancellationToken c)=>Task.CompletedTask;
+private static Task FakeDelay(CancellationToken c){FakeTransport.DelayCalls++;return Task.CompletedTask;}
+private static Task<byte[]> ReadAsync(NamedPipeClientStream p,CancellationToken c)
+{
+if(p.Session.Frames.Count==0)throw new IOException("end fake connection");
+return p.Session.Frames.Dequeue();
+}
+'@
+$middle=@'
+}
+internal sealed class FakeProcess:IDisposable
+{
+internal bool HasExited{get;set;}
+internal object? StartInfo{get;set;}
+internal bool EnableRaisingEvents{get;set;}
+internal bool Start(){FakeTransport.LastProcess=this;FakeTransport.ProcessStarts++;if(FakeTransport.StartThrows)throw new IOException("fake start");if(FakeTransport.StartFalse)return false;FakeTransport.OnStart?.Invoke();return true;}
+internal int Kills,Disposals;internal Action? OnKill=null;
+internal event EventHandler? Exited;
+internal void Kill(bool entireProcessTree){Kills++;OnKill?.Invoke();}
+internal bool WaitForExit(int ms)=>true;
+public void Dispose(){Disposals++;}
+internal void RaiseExited()=>Exited?.Invoke(this,EventArgs.Empty);
+}
+internal sealed class RestartPolicy{internal int Attempts;internal bool Allow=true;internal bool TryConsumeRestart(){Attempts++;return Allow;}}
+internal sealed class FakeDispatcher
+{
+internal bool HasShutdownStarted{get;set;}
+internal bool ThrowOnBegin{get;set;}
+internal readonly ConcurrentQueue<Action> Actions=new();
+internal object BeginInvoke(Action action){if(ThrowOnBegin)throw new InvalidOperationException("fake dispatcher");Actions.Enqueue(action);return action;}
+internal void Pump(){while(Actions.TryDequeue(out var action))action();}
+}
+internal static class PythonServiceLauncher
+{
+internal static bool IsAvailable(string root,string ui)=>true;
+internal static string RuntimePath(string root)=>"fake";
+internal static object CreateStartInfo(string root,string ui,string? game)=>new();
+}
+internal sealed class TextStub { string text=""; internal string Text { get=>text; set { FakeTransport.OnSetText?.Invoke(); text=value; } } }
+internal static class UiPipeClient
+{
+internal static ulong Clock=1_200_000_000UL;
+internal static bool ClockThrows=false;
+internal static int ClockCalls=0, ThrowOnClockCall=0;
+internal static readonly Queue<ulong> ClockSequence=new();
+internal static ulong QpcNanosecondsValue()
+{
+ClockCalls++;
+if(ClockThrows || (ThrowOnClockCall > 0 && ClockCalls == ThrowOnClockCall))
+    throw new InvalidOperationException("fake clock");
+return ClockSequence.Count > 0 ? ClockSequence.Dequeue() : Clock;
+}
+}
+internal static class Strings
+{
+internal static string NavigationTimeFormat="{0:0}:{1:00}:{2:00}",DistanceKmFormat="{0:N1} km";
+internal static string ProtocolUnverifiedReportFormat="Service reported state: {0}; issue: {1}. Protocol version unverified.",
+ActivityServiceConnected="connected",ActivityServiceDisconnected="disconnected",
+ActivityTelemetryAvailable="telemetry available",ActivityTelemetryUnavailable="telemetry unavailable",
+ActivityStateChangedFormat="Service state changed to {0}.",ActivityIssueFormat="Service reported: {0}";
+internal static string Unavailable="unavailable",Connection="connection",Status="status",
+AutomationState="automation",TelemetryAge="age",NotProvided="unknown",Speed="speed",Kmh="kmh",
+SpeedLimit="limit",DistanceRemaining="distance",PerceptionFreshnessUnknown="unknown perception",
+FrameCaptureLabel="frame",GameFocusLabel="focus",InputMonitoringLabel="input",ManualInputLabel="manual",
+LaneConfidenceLabel="lane",FrontObstacleLabel="front",TelemetryAgeFormat="{0:0.000}",OfflineState="offline",
+NotConnected="not connected",NotConnectedDetail="not connected",Pending="pending",Available="available",
+ServiceConnected="service connected",ErrorStaleStatus="stale status";
+}
+internal sealed class FakeTimer
+{
+internal event EventHandler? Tick { add{} remove{} }
+internal void Stop(){}
+}
+internal sealed class FakeCapture:IDisposable { public void Dispose(){} }
+internal static class SystemParameters { internal static event EventHandler? StaticPropertyChanged { add{} remove{} } }
+internal static class SystemEvents { internal static event EventHandler? UserPreferenceChanged { add{} remove{} } }
+internal sealed class MainWindowExtract
+{
+readonly FakeTimer _navigationExpiryTimer=new();
+FakeCapture? _perceptionCapture;
+void NavigationExpiryTimer_Tick(object? sender,EventArgs e)=>RefreshNavigationTime();
+void SystemParameters_StaticPropertyChanged(object? sender,EventArgs e){}
+void SystemEvents_UserPreferenceChanged(object? sender,EventArgs e){}
+internal void Close()=>Window_Closed(null,EventArgs.Empty);
+
+readonly NavigationTimeDisplay _navigationTime=new();
+internal UiStatus? RawLatest=>_latestStatus;
+UiPipeClientExtract? _service;
+UiStatus? _latestStatus;
+bool _statusExpired,_hasObservedServiceConnection,_serviceConnected,_restartInProgress;
+bool _isClosing=false,_generationClosed,_tokenFault,_serviceLaunchReady,_startInProgress;
+bool? _lastTelemetryFresh;string? _lastLoggedState,_lastLoggedErrorCode;
+long _uiEpoch=1,_uiGeneration,_uiSequence;
+string? _pythonInstallRoot="fake",_uiExecutable="fake";
+FakeProcess? _pythonServiceProcess;
+readonly RestartPolicy _serviceRestartPolicy=new();
+readonly TextStub EtaValue=new(), ConnectionTitle=new(), ConnectionDetail=new(), AutomationStateValue=new(),
+SpeedValue=new(), SpeedLimitValue=new(), DistanceValue=new(), FrameCaptureValue=new(), GameFocusValue=new(),
+InputMonitoringValue=new(), ManualInputValue=new(), LaneConfidenceValue=new(), FrontObstacleValue=new(),
+GameCheck=new(),ConnectorCheck=new(),ControlCheck=new();
+internal readonly List<string> Activity=new();
+internal MainWindowExtract(UiPipeClientExtract? service){_service=service;}
+internal UiPipeClientExtract? Service=>_service;
+readonly int _startsAtConstruction=FakeTransport.ProcessStarts;
+internal int Starts=>FakeTransport.ProcessStarts-_startsAtConstruction;
+internal void PrepareForEventProbe(){if(_service is null)throw new InvalidOperationException();_uiEpoch=_service.CurrentEpoch;_serviceLaunchReady=true;}
+internal bool Ready=>_serviceLaunchReady;
+internal int RestartAttempts=>_serviceRestartPolicy.Attempts;
+internal void DisableRestart()=>_serviceRestartPolicy.Allow=false;
+internal void StartDirect()=>StartPythonService();
+internal readonly FakeDispatcher Dispatcher=new();
+readonly CancellationTokenSource _serviceCancellation=FakeTransport.Cancel;
+private string? TrustedControlServerImage()=>null;
+internal void Connect()=>StartServiceConnection();
+internal void Pump()=>Dispatcher.Pump();
+internal long UiEpoch=>_uiEpoch;internal FakeProcess? Process=>_pythonServiceProcess;
+internal bool ClockFaulted=>_navigationTime.ClockFaulted;
+internal string Speed=>SpeedValue.Text;internal string Limit=>SpeedLimitValue.Text;internal string Distance=>DistanceValue.Text;internal string Eta=>EtaValue.Text;
+internal string Automation=>AutomationStateValue.Text;internal string Detail=>ConnectionDetail.Text;
+internal string Frame=>FrameCaptureValue.Text;internal string Control=>ControlCheck.Text;
+internal string Game=>GameCheck.Text;internal string Connector=>ConnectorCheck.Text;
+internal void SetEpochForProbe(long value)=>_uiEpoch=value;
+internal void SetProcess(FakeProcess p)=>_pythonServiceProcess=p;
+private static string StateDescription(string s)=>s;
+private static string ErrorDescription(string s)=>s;
+private static string DescribeNativeControlStatus(NativeControlStatus? s)=>s?.State??"unknown";
+private static string FormatKmh(double? v)=>v is double n?(n*3.6).ToString("N0",CultureInfo.CurrentCulture):"--";
+private void UpdateConnectionDetail(string s){ConnectionDetail.Text=s;}
+private void ApplyPerception(PerceptionStatus? p){FrameCaptureValue.Text=p is null?"unknown":"available";ManualInputValue.Text=p is null?"unknown":"inactive";}
+private void AddActivity(string message)=>Activity.Add(message);
+private void AnnounceActivityUpdate(){}
+
+internal void ExitCallback(FakeProcess p)=>PythonServiceProcess_Exited(p,EventArgs.Empty);
+__UI_GATE__
+internal void Restart()=>RestartPythonService();
+internal void Stop()=>StopPythonService();
+internal void Exit(FakeProcess p)=>HandlePythonServiceExit(p);
+internal string Copy()=>BuildStatusSnapshot();
+internal void StatusTick()=>StatusExpiryTimer_Tick(null,EventArgs.Empty);
+internal void NavigationTick()=>NavigationExpiryTimer_Tick(null,EventArgs.Empty);
+internal bool ProbeWithinAge(UiStatus s,ulong now)=>IsWithinLocalSourceAge(s,now);
+'@
+
+$head=$head.Replace('__EVENT_TYPES__',$actualEvents).Replace('__CLIENT_CORE__',$actualClientCore+@'
+internal void SetCountersForProbe(long epoch,long generation,long sequence)
+{_serviceEpoch=epoch;_connectionGeneration=generation;_sequence=sequence;}
+'@)
+$middle=$middle.Replace('__UI_GATE__',$actualGate)
+$middle=One $middle 'void NavigationExpiryTimer_Tick(object? sender,EventArgs e)=>RefreshNavigationTime();' $navtimer.Trim()
+$tail=@'
+public static class Probe
+{
+static int n;
+static void C(bool b,string name){n++;if(!b)throw new Exception($"case {n}: {name}");}
+static byte[] Bytes(string s)=>System.Text.Encoding.UTF8.GetBytes(s);
+static Task<byte[]> Now(string s)=>Task.FromResult(Bytes(s));
+static string Ack(string version)=>JsonSerializer.Serialize(new
+{type="hello_ack",version,id="u-1",timestamp="1000000000",payload=new{selected_version=version}});
+static string Status(string version,bool badOptional=false)
+{
+var telemetry=new Dictionary<string,object?> {["speed_mps"]=10.0,["speed_limit_mps"]=20.0,
+["navigation_distance_m"]=1250.0,["telemetry_age_s"]=0.1,
+["telemetry_snapshot_timestamp_ns"]="1000000000",["navigation_time_s"]=300.0,
+["navigation_time_sample_timestamp_ns"]="1000000000"};
+var payload=new Dictionary<string,object?> {["state"]="engaged",["error_code"]="CONTROL_UNAVAILABLE",
+["state_revision"]=0,["telemetry"]=telemetry,
+["perception"]=new{frame_valid=true,frame_age_s=.01,game_focused=true,input_monitor_healthy=true,
+manual_input_active=false,lane_confidence=.9,front_clear=true},
+["control"]=new{connection="connected",state="engaged",reason="none"}};
+if(version is "1.0" or "1.1" or "1.2")
+{
+telemetry.Remove("telemetry_snapshot_timestamp_ns");
+telemetry.Remove("navigation_time_s");
+telemetry.Remove("navigation_time_sample_timestamp_ns");
+}
+if(version=="1.0"){payload.Remove("perception");payload.Remove("control");}
+if(version=="1.1")payload.Remove("control");
+string json=JsonSerializer.Serialize(new{type="status",version,id="p-3",timestamp="1100000000",payload});
+return badOptional?json.Replace("\"frame_valid\":true","\"frame_valid\":\"bad\""):json;
+}
+static void Wait(Func<bool> predicate,string message)
+{if(!SpinWait.SpinUntil(predicate,TimeSpan.FromSeconds(3)))throw new Exception("timeout: "+message);}
+static void Pump(MainWindowExtract w,UiPipeClientExtract c,ConcurrentQueue<PipeEvent> q,List<PipeEvent> seen)
+{while(q.TryDequeue(out var e)){seen.Add(e);w.OnEvent(c,e);}}
+static bool CompletedSuccessfully(Task task)
+{
+try{return task.Wait(TimeSpan.FromSeconds(3))&&task.IsCompletedSuccessfully;}
+catch(AggregateException){return false;}
+}
+public static string Run()
+{
+CultureInfo.CurrentCulture=CultureInfo.InvariantCulture;
+UiPipeClient.Clock=1_200_000_000UL;UiPipeClient.ClockThrows=false;
+var report=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
+var mismatch=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.2");
+var c=new UiPipeClientExtract();var w=new MainWindowExtract(c);w.PrepareForEventProbe();
+w.OnEvent(c,new PipeEvent(1,1,1,PipeEventKind.Status,report));
+C(w.Speed=="36"&&w.Automation=="engaged","matching status displays");
+int beforeMismatch=w.Activity.Count;
+w.OnEvent(c,new PipeEvent(1,1,2,PipeEventKind.Status,mismatch));
+string engagedCopy=w.Copy();
+C(w.Speed=="--"&&w.Automation=="unknown"&&w.Control=="unknown"&&engagedCopy.Contains("age: unknown")&&
+  engagedCopy.Contains("automation: unknown")&&engagedCopy.Contains("Service reported state: engaged")&&
+  engagedCopy.Contains("Protocol version unverified."),"mismatched engaged report is labeled and withheld in Copy");
+C(!w.Activity.Skip(beforeMismatch).Any(x=>x.Contains("engaged")||x.Contains("CONTROL_UNAVAILABLE")),
+  "mismatch does not log raw state or issue");
+int beforeReady=w.Activity.Count;
+w.OnEvent(c,new PipeEvent(1,1,3,PipeEventKind.Status,mismatch with{State="ready"}));
+string readyCopy=w.Copy();
+C(w.Automation=="unknown"&&w.Control=="unknown"&&readyCopy.Contains("automation: unknown")&&
+  readyCopy.Contains("Service reported state: ready")&&readyCopy.Contains("Protocol version unverified."),
+  "mismatched ready report is labeled and withheld in Copy");
+C(!w.Activity.Skip(beforeReady).Any(x=>x.Contains("ready")),"mismatched ready is not logged as a verified state");
+w.OnEvent(c,new PipeEvent(1,2,4,PipeEventKind.Starting,null));
+w.OnEvent(c,new PipeEvent(1,2,5,PipeEventKind.Status,report));
+w.OnEvent(c,new PipeEvent(1,1,6,PipeEventKind.Status,report with{SpeedMps=20}));
+C(w.Speed=="36","older generation status rejected");
+w.OnEvent(c,new PipeEvent(1,1,7,PipeEventKind.Disconnected,null));
+C(w.Speed=="36","older generation disconnect rejected");
+w.OnEvent(c,new PipeEvent(1,2,8,PipeEventKind.Disconnected,null));
+w.OnEvent(c,new PipeEvent(1,2,9,PipeEventKind.Status,report));
+C(w.Speed=="--"&&w.Automation=="offline","closed generation cannot revive");
+w.OnEvent(c,new PipeEvent(1,3,10,PipeEventKind.Status,report));
+C(w.Speed=="36","new generation can recover");
+var process=new FakeProcess();w.SetProcess(process);FakeTransport.StartFalse=true;
+try
+{
+ w.Restart();
+ C(process.Kills==1&&process.Disposals==1&&!w.Ready&&w.Speed=="--","restart invalidates and attempts fake stop");
+ w.OnEvent(c,new PipeEvent(1,3,11,PipeEventKind.Status,report));
+ C(w.Speed=="--","restart rejects old epoch status");
+}
+finally{FakeTransport.StartFalse=false;FakeTransport.Cancel.Cancel();FakeTransport.Cancel.Dispose();}
+
+UiPipeClient.Clock=1_200_000_000UL;FakeTransport.Cancel=new CancellationTokenSource();
+var exitClient=new UiPipeClientExtract();var exitWindow=new MainWindowExtract(exitClient);
+exitWindow.PrepareForEventProbe();exitWindow.DisableRestart();var exiting=new FakeProcess();exitWindow.SetProcess(exiting);
+exitWindow.OnEvent(exitClient,new PipeEvent(1,1,1,PipeEventKind.Status,report));
+FakeTransport.StartFalse=true;
+try
+{
+ exitWindow.ExitCallback(exiting);
+ C(exitWindow.Dispatcher.Actions.Count==1&&exitWindow.UiEpoch==1&&exitWindow.Speed=="36",
+   "queued process exit has not yet revoked the UI epoch");
+ exitWindow.Pump();
+ C(exitWindow.UiEpoch>1&&!exitWindow.Ready&&exitWindow.Speed=="--"&&exiting.Disposals==1,
+   "handled process exit revokes the UI epoch");
+ exitWindow.OnEvent(exitClient,new PipeEvent(1,1,2,PipeEventKind.Status,report));
+ C(exitWindow.Speed=="--","handled process exit rejects old status");
+}
+finally{FakeTransport.StartFalse=false;FakeTransport.Cancel.Cancel();FakeTransport.Cancel.Dispose();}
+
+UiPipeClient.Clock=1_200_000_000UL;FakeTransport.Cancel=new CancellationTokenSource();
+var closeClient=new UiPipeClientExtract();var closeWindow=new MainWindowExtract(closeClient);
+closeWindow.PrepareForEventProbe();
+closeWindow.OnEvent(closeClient,new PipeEvent(1,1,1,PipeEventKind.Starting,null));
+_ = closeWindow.Dispatcher.BeginInvoke(new Action(()=>
+    closeWindow.OnEvent(closeClient,new PipeEvent(1,1,2,PipeEventKind.Status,report))));
+closeWindow.Close();closeWindow.Pump();
+C(closeWindow.Speed=="--"&&closeWindow.Automation=="offline","closed window ignores queued old status");
+
+UiPipeClient.Clock=1_200_000_000UL;FakeTransport.Cancel=new CancellationTokenSource();
+FakeTransport.Sessions.Clear();
+var heldMismatch=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+FakeTransport.Sessions.Enqueue(new Session(Now(Ack("1.2")),Now(Status("1.3")),heldMismatch.Task));
+var negotiatedClient=new UiPipeClientExtract();var negotiatedWindow=new MainWindowExtract(negotiatedClient);
+negotiatedWindow.PrepareForEventProbe();
+negotiatedClient.StatusChanged+=item=>negotiatedWindow.OnEvent(negotiatedClient,item);
+Task negotiatedWorker=negotiatedClient.RunAsync(FakeTransport.Cancel.Token);
+try
+{
+ C(!negotiatedWorker.IsCompleted&&negotiatedWindow.Speed=="--"&&negotiatedWindow.Automation=="unknown",
+   "RunAsync applies negotiated-version mismatch policy");
+ string negotiatedCopy=negotiatedWindow.Copy();
+ C(negotiatedWindow.Control=="unknown"&&negotiatedCopy.Contains("age: unknown")&&
+   negotiatedCopy.Contains("automation: unknown")&&negotiatedCopy.Contains("Service reported state: engaged")&&
+   negotiatedCopy.Contains("Protocol version unverified."),
+   "mismatched control and copied report remain labeled and unknown");
+}
+finally
+{
+ FakeTransport.Cancel.Cancel();heldMismatch.TrySetException(new OperationCanceledException());
+ try{if(!negotiatedWorker.Wait(TimeSpan.FromSeconds(3)))throw new Exception("negotiation worker did not retire");}
+ finally{FakeTransport.Cancel.Dispose();}
+}
+
+UiPipeClient.Clock=1_200_000_000UL;
+FakeTransport.Cancel=new CancellationTokenSource();FakeTransport.Sessions.Clear();FakeTransport.Tasks.Clear();
+FakeTransport.ReadersStarted=0;FakeTransport.StartFalse=true;
+var held=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+FakeTransport.Sessions.Enqueue(new Session(held.Task));
+var startup=new MainWindowExtract(null);
+try
+{
+ startup.Connect();startup.Pump();
+ C(startup.Service is not null&&!startup.Ready&&startup.Speed=="--"&&FakeTransport.ReadersStarted==1,"failed start does not admit status");
+ startup.OnEvent(startup.Service!,new PipeEvent(startup.UiEpoch,1,1,PipeEventKind.Status,report));
+ C(startup.Speed=="--","failed start ignores current-epoch status");
+ startup.Connect();C(FakeTransport.ReadersStarted==1,"failed start does not duplicate reader");
+}
+finally
+{
+ FakeTransport.StartFalse=false;FakeTransport.Cancel.Cancel();held.TrySetException(new OperationCanceledException());
+ try{foreach(Task task in FakeTransport.Tasks)if(!task.Wait(TimeSpan.FromSeconds(3)))throw new Exception("startup worker did not retire");}
+ finally{FakeTransport.Cancel.Dispose();}
+}
+
+foreach(PipeEventKind kind in new[]{PipeEventKind.Starting,PipeEventKind.Status,PipeEventKind.Disconnected,PipeEventKind.TokenFault})
+{
+ UiPipeClient.Clock=1_200_000_000UL;FakeTransport.Cancel=new CancellationTokenSource();
+ FakeTransport.Sessions.Clear();FakeTransport.DelayCalls=0;
+ if(kind is PipeEventKind.Status or PipeEventKind.Disconnected)
+     FakeTransport.Sessions.Enqueue(new Session(Now(Ack("1.3")),Now(Status("1.3"))));
+ var client=new UiPipeClientExtract();var window=new MainWindowExtract(client);window.PrepareForEventProbe();
+ var queuedWindow=new MainWindowExtract(client);queuedWindow.PrepareForEventProbe();
+ queuedWindow.OnEvent(client,new PipeEvent(1,1,1,PipeEventKind.Status,report));
+ if(kind is PipeEventKind.Starting or PipeEventKind.TokenFault)
+     window.OnEvent(client,new PipeEvent(1,1,1,PipeEventKind.Status,report));
+ if(kind==PipeEventKind.TokenFault)client.SetCountersForProbe(1,long.MaxValue,0);
+ int calls=0;
+ client.StatusChanged+=item=>
+ {
+  if(item.Kind==kind)
+  {
+   if(kind==PipeEventKind.Status)window.OnEvent(client,item);
+   calls++;throw new InvalidOperationException("fake notification");
+  }
+  window.OnEvent(client,item);
+ };
+ Task task=client.RunAsync(FakeTransport.Cancel.Token);
+ try
+ {
+  C(CompletedSuccessfully(task)&&calls==1&&client.IsTokenFaulted&&
+    client.LastNotificationFailure=="InvalidOperationException"&&FakeTransport.DelayCalls==0,"notification faults once and exits: "+kind);
+  C(kind==PipeEventKind.Disconnected ? client.LastFailure=="IOException" : client.LastFailure is null,"receive error is retained independently: "+kind);
+  queuedWindow.OnEvent(client,new PipeEvent(1,2,2,PipeEventKind.Status,report with{SpeedMps=20}));
+  C(queuedWindow.Speed=="--"&&queuedWindow.Automation=="offline","queued status is rejected after sender fault: "+kind);
+  window.NavigationTick();window.StatusTick();
+  C(window.Speed=="--"&&window.Automation=="offline","timer clears faulted status: "+kind);
+ }
+ finally
+ {
+  FakeTransport.Cancel.Cancel();
+  try{if(!task.Wait(TimeSpan.FromSeconds(3)))throw new Exception("notification worker did not retire");}
+  catch(AggregateException){}
+  finally{FakeTransport.Cancel.Dispose();}
+ }
+}
+
+{
+ string goodHello=Ack("1.3");
+ string missingTime=goodHello.Replace("\"timestamp\":\"1000000000\",","");
+ string invalidTime=goodHello.Replace("\"timestamp\":\"1000000000\"","\"timestamp\":\"01\"");
+ C(missingTime!=goodHello&&invalidTime!=goodHello,"invalid hello fixtures changed");
+ var cases=new[]{
+  (Name:"missing hello timestamp", Hello:missingTime, Status:Status("1.3")),
+  (Name:"invalid hello timestamp", Hello:invalidTime, Status:Status("1.3")),
+  (Name:"invalid status version", Hello:goodHello, Status:Status("1.x"))
+ };
+ foreach(var scenario in cases)
+ {
+  UiPipeClient.Clock=1_200_000_000UL;
+  FakeTransport.Cancel=new CancellationTokenSource();
+  FakeTransport.Sessions.Clear();
+  var heldEnvelope=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+  FakeTransport.Sessions.Enqueue(new Session(Now(scenario.Hello),Now(scenario.Status),heldEnvelope.Task));
+  var sessionClient=new UiPipeClientExtract();
+  var sessionWindow=new MainWindowExtract(sessionClient);
+  sessionWindow.PrepareForEventProbe();
+  int publishedStatuses=0;
+  var observed=new TaskCompletionSource<PipeEventKind>(TaskCreationOptions.RunContinuationsAsynchronously);
+  sessionClient.StatusChanged+=item=>{
+   if(item.Kind==PipeEventKind.Status)Interlocked.Increment(ref publishedStatuses);
+   sessionWindow.OnEvent(sessionClient,item);
+   if(item.Kind is PipeEventKind.Status or PipeEventKind.Disconnected)observed.TrySetResult(item.Kind);
+  };
+  Task worker=sessionClient.RunAsync(FakeTransport.Cancel.Token);
+  try
+  {
+   bool gotEvent=observed.Task.Wait(TimeSpan.FromSeconds(3));
+   bool disconnectedFirst=gotEvent&&observed.Task.Result==PipeEventKind.Disconnected;
+   bool retired=disconnectedFirst&&worker.Wait(TimeSpan.FromSeconds(3));
+   C(disconnectedFirst&&retired&&Volatile.Read(ref publishedStatuses)==0&&
+     sessionWindow.Speed=="--"&&sessionWindow.Automation=="offline",
+     scenario.Name+" disconnects before publishing a status");
+  }
+  finally
+  {
+   FakeTransport.Cancel.Cancel();
+   heldEnvelope.TrySetResult(Array.Empty<byte>());
+   try{if(!worker.Wait(TimeSpan.FromSeconds(3)))throw new Exception("invalid-envelope worker did not retire");}
+   finally{FakeTransport.Cancel.Dispose();}
+  }
+ }
+}
+
+
+{
+ UiPipeClient.Clock=1_200_000_000UL;
+ string firstMajorStatus=Status("1.3");
+ string nextMajorStatus=firstMajorStatus.Replace("\"speed_mps\":10","\"speed_mps\":20");
+ C(nextMajorStatus!=firstMajorStatus,"major probe second status fixture changed");
+ var majorCases=new[]{
+  (Name:"config 2.0", Type:"config", Version:"2.0", Continue:false),
+  (Name:"unknown 2.0", Type:"new_event", Version:"2.0", Continue:false),
+  (Name:"config 1.2", Type:"config", Version:"1.2", Continue:true),
+  (Name:"unknown 1.4", Type:"new_event", Version:"1.4", Continue:true)
+ };
+ foreach(var scenario in majorCases)
+ {
+  FakeTransport.Cancel=new CancellationTokenSource();
+  FakeTransport.Sessions.Clear();
+  var heldMajor=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+  string incoming=JsonSerializer.Serialize(new{type=scenario.Type,version=scenario.Version,id="p-99",
+   timestamp="1100000000",payload=new{config=new{target_speed_mps=0}}});
+  FakeTransport.Sessions.Enqueue(new Session(Now(Ack("1.3")),Now(firstMajorStatus),Now(incoming),
+   Now(nextMajorStatus),heldMajor.Task));
+  var majorClient=new UiPipeClientExtract();
+  var majorWindow=new MainWindowExtract(majorClient);
+  majorWindow.PrepareForEventProbe();
+  var observedMajor=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+  int publishedMajor=0;
+  string firstSpeed="";
+  majorClient.StatusChanged+=item=>{
+   majorWindow.OnEvent(majorClient,item);
+   if(item.Kind==PipeEventKind.Status)
+   {
+    int count=Interlocked.Increment(ref publishedMajor);
+    if(count==1)firstSpeed=majorWindow.Speed;
+    else if(count==2)observedMajor.TrySetResult("second-status");
+   }
+   if(item.Kind==PipeEventKind.Disconnected)observedMajor.TrySetResult("disconnected");
+  };
+  Task majorWorker=majorClient.RunAsync(FakeTransport.Cancel.Token);
+  try
+  {
+   bool observed=observedMajor.Task.Wait(TimeSpan.FromSeconds(3));
+   string outcome=observed?observedMajor.Task.Result:"timeout";
+   bool retired=scenario.Continue||(outcome=="disconnected"&&majorWorker.Wait(TimeSpan.FromSeconds(3)));
+   bool continued=outcome=="second-status"&&Volatile.Read(ref publishedMajor)==2&&majorWindow.Speed=="72";
+   bool disconnected=outcome=="disconnected"&&Volatile.Read(ref publishedMajor)==1&&
+    majorWindow.Speed=="--"&&majorWindow.Automation=="offline";
+   C(retired&&firstSpeed=="36"&&(scenario.Continue?continued:disconnected),
+    "incompatible event major disconnects or compatible 1.x continues: "+scenario.Name);
+  }
+  finally
+  {
+   FakeTransport.Cancel.Cancel();
+   heldMajor.TrySetResult(Array.Empty<byte>());
+   try{if(!majorWorker.Wait(TimeSpan.FromSeconds(3)))throw new Exception("major worker did not retire");}
+   finally{FakeTransport.Cancel.Dispose();}
+  }
+ }
+}
+
+UiPipeClient.Clock=1_200_000_000UL;FakeTransport.Cancel=new CancellationTokenSource();
+try
+{
+ foreach(string code in new[]{"TELEMETRY_STALE","CONTROL_UNAVAILABLE"})
+ {
+  UiPipeClient.Clock=1_200_000_000UL;
+  var etaClient=new UiPipeClientExtract();var etaWindow=new MainWindowExtract(etaClient);
+  etaWindow.PrepareForEventProbe();
+  etaWindow.OnEvent(etaClient,new PipeEvent(1,1,1,PipeEventKind.Status,report with{ErrorCode=code}));
+  string expected=code=="TELEMETRY_STALE"?"unavailable":"0:05:00";
+  C(etaWindow.Eta==expected,"applied report uses navigation error veto: "+code);
+  etaWindow.NavigationTick();
+  C(etaWindow.Eta==expected,"navigation timer preserves error veto: "+code);
+  if(code=="CONTROL_UNAVAILABLE")
+  {
+   UiPipeClient.Clock=1_250_000_001UL;
+   etaWindow.NavigationTick();
+   C(etaWindow.Eta=="unavailable","navigation timer expires formerly fresh control-unavailable ETA");
+  }
+ }
+}
+finally{FakeTransport.Cancel.Cancel();FakeTransport.Cancel.Dispose();}
+
+
+{
+ UiPipeClient.Clock=1_200_000_000UL;UiPipeClient.ClockThrows=false;UiPipeClient.ThrowOnClockCall=0;
+ FakeTransport.Cancel=new CancellationTokenSource();
+ var rejectedClient=new UiPipeClientExtract();var rejectedWindow=new MainWindowExtract(rejectedClient);rejectedWindow.PrepareForEventProbe();
+ UiStatus b=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
+ UiStatus low=b with{TimestampNs=1_150_000_000UL,TelemetrySnapshotTimestampNs=1_100_000_000UL,
+  NavigationTimeSampleTimestampNs=1_100_000_000UL,AgeS=.05,SpeedMps=10};
+ UiStatus future=b with{TimestampNs=1_230_000_000UL,TelemetrySnapshotTimestampNs=1_220_000_000UL,
+  NavigationTimeSampleTimestampNs=1_220_000_000UL,AgeS=.01,SpeedMps=20,NavigationTimeS=600,
+  State="manual_override",ErrorCode="MANUAL_OVERRIDE"};
+ UiStatus recovery=b with{TimestampNs=1_230_000_000UL,TelemetrySnapshotTimestampNs=1_150_000_000UL,
+  NavigationTimeSampleTimestampNs=1_150_000_000UL,AgeS=.08,SpeedMps=15};
+ bool transientEta=false,copyTaken=false;
+ string copyDuring="";
+ try{
+  rejectedWindow.OnEvent(rejectedClient,new PipeEvent(1,1,1,PipeEventKind.Status,low));
+  C(rejectedWindow.Speed=="36"&&rejectedWindow.Eta=="0:05:00","future probe initial valid display");
+  UiPipeClient.ClockSequence.Enqueue(1_200_000_000UL);UiPipeClient.ClockSequence.Enqueue(1_240_000_000UL);
+  UiPipeClient.Clock=1_240_000_000UL;
+  Action? hook=null;
+  hook=()=>{
+   FakeTransport.OnSetText=null;
+   try{
+    if(!copyTaken){copyTaken=true;copyDuring=rejectedWindow.Copy();}
+    if(rejectedWindow.Eta=="0:10:00")transientEta=true;
+   }finally{FakeTransport.OnSetText=hook;}
+  };
+  FakeTransport.OnSetText=hook;
+  rejectedWindow.OnEvent(rejectedClient,new PipeEvent(1,1,2,PipeEventKind.Status,future));
+  FakeTransport.OnSetText=null;
+  C(ReferenceEquals(rejectedWindow.RawLatest,future)&&rejectedWindow.Speed=="--"&&rejectedWindow.Eta=="unavailable",
+   "rejected raw status retained but final display expired");
+  Console.WriteLine($"FUTURE_REENTRY transientEta={transientEta} copyOldSpeed={copyDuring.Contains("speed: 36")} copyNewAge={copyDuring.Contains("age: 0.010")} copyUnknown={copyDuring.Contains("speed: --")&&copyDuring.Contains("age: unknown")}");
+  C(copyTaken&&!transientEta&&copyDuring.Contains("speed: --")&&copyDuring.Contains("age: unknown"),
+   "rejected future status never renders temporary ETA or mixed Copy values");
+  rejectedWindow.OnEvent(rejectedClient,new PipeEvent(1,1,3,PipeEventKind.Status,recovery));
+  C(rejectedWindow.Speed=="54"&&rejectedWindow.Eta=="0:05:00"&&rejectedWindow.Copy().Contains("speed: 54"),
+   "later valid status restores normal presentation");
+ }
+ finally{FakeTransport.OnSetText=null;UiPipeClient.ClockSequence.Clear();FakeTransport.Cancel.Cancel();FakeTransport.Cancel.Dispose();}
+}
+foreach(bool throwSecond in new[]{false,true})
+{
+ UiPipeClient.Clock=1_200_000_000UL;UiPipeClient.ClockThrows=false;UiPipeClient.ThrowOnClockCall=0;
+ FakeTransport.Cancel=new CancellationTokenSource();
+ var faultClient=new UiPipeClientExtract();var faultWindow=new MainWindowExtract(faultClient);faultWindow.PrepareForEventProbe();
+ UiStatus b=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
+ UiStatus low=b with{TimestampNs=1_150_000_000UL,TelemetrySnapshotTimestampNs=1_100_000_000UL,
+  NavigationTimeSampleTimestampNs=1_100_000_000UL,AgeS=.05,SpeedMps=10};
+ UiStatus future=b with{TimestampNs=1_230_000_000UL,TelemetrySnapshotTimestampNs=1_220_000_000UL,
+  NavigationTimeSampleTimestampNs=1_220_000_000UL,AgeS=.01,SpeedMps=20};
+ try{
+  faultWindow.OnEvent(faultClient,new PipeEvent(1,1,1,PipeEventKind.Status,low));
+  int previousCalls=UiPipeClient.ClockCalls;
+  UiPipeClient.ClockSequence.Enqueue(1_200_000_000UL);
+  if(throwSecond)UiPipeClient.ThrowOnClockCall=previousCalls+2;
+  else UiPipeClient.ClockSequence.Enqueue(0);
+  UiPipeClient.Clock=1_240_000_000UL;
+  faultWindow.OnEvent(faultClient,new PipeEvent(1,1,2,PipeEventKind.Status,future));
+  C(UiPipeClient.ClockCalls==previousCalls+2&&faultWindow.ClockFaulted&&ReferenceEquals(faultWindow.RawLatest,future)&&
+   faultWindow.Speed=="--"&&faultWindow.Eta=="unavailable"&&faultWindow.Copy().Contains("age: unknown"),
+   "second sample remains observed and fault-latched "+throwSecond);
+  UiPipeClient.ThrowOnClockCall=0;
+  UiStatus later=low with{TimestampNs=1_230_000_000UL,TelemetrySnapshotTimestampNs=1_150_000_000UL,
+   NavigationTimeSampleTimestampNs=1_150_000_000UL,AgeS=.08,SpeedMps=15};
+  faultWindow.OnEvent(faultClient,new PipeEvent(1,1,3,PipeEventKind.Status,later));
+  C(faultWindow.ClockFaulted&&faultWindow.Speed=="--"&&faultWindow.Eta=="unavailable",
+   "latched clock fault survives later valid status "+throwSecond);
+  var resetClient=new UiPipeClientExtract();var resetWindow=new MainWindowExtract(resetClient);resetWindow.PrepareForEventProbe();
+  resetWindow.OnEvent(resetClient,new PipeEvent(1,1,1,PipeEventKind.Status,later));
+  C(!resetWindow.ClockFaulted&&resetWindow.Speed=="54"&&resetWindow.Eta=="0:05:00",
+   "new window recovers after a prior clock fault "+throwSecond);
+ }
+ finally{UiPipeClient.ThrowOnClockCall=0;UiPipeClient.ClockSequence.Clear();FakeTransport.Cancel.Cancel();FakeTransport.Cancel.Dispose();}
+}
+
+return $"PASS {n} focused event lifecycle assertions; production methods extracted, fake external dependencies";
+}
+}
+'@
+
+$prefix='#nullable enable'+[char]10+'using System; using System.Linq; using System.Collections.Generic; using System.Collections.Concurrent; using System.Threading; using System.Threading.Tasks;'+[char]10
+$candidate=$prefix+$protocol+[char]10+$head+[char]10+$run+$middle+[char]10+$copy+$apply+$fresh+$expired+$refresh+$timer+$record+$connect+$start+$restart+$exit+$stop+$closing+$processExited+[char]10+'}'
+$compiled=$candidate+[char]10+$tail
+$hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($candidate)))
+$compiledHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($compiled)))
+Write-Output "SOURCE_AND_FAKE_SHA256=$hash"
+Write-Output "COMPILED_SOURCE_SHA256=$compiledHash"
+Add-Type -TypeDefinition $compiled -ErrorAction Stop
+[ETS2AP.Ui.Probe]::Run()

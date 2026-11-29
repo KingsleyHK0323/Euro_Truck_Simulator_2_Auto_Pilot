@@ -1,7 +1,9 @@
 """Development UI status server for the Windows UI v1 named pipe.
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
+Edited by: OpenAI-Codex_resume_ui
 Edited by: OpenAI-Codex_Source_Code
+Edited by: OpenAI-Codex_guard_review
 """
 
 from __future__ import annotations
@@ -15,11 +17,14 @@ import struct
 import sys
 import threading
 import time
+from dataclasses import replace
 from ctypes import wintypes
 
 from .control_client import ControlClient, ControlClientError, MAX_STATUS_AGE_NS
 from .control_protocol import ControlReason, ControlState, SafetyFlags, ControlStatus
+from .driver_control import DriverCommand, MAX_TELEMETRY_AGE_S
 from .driver_runtime import DriverAssistRuntime
+from .driver_runtime import DriverTick
 from .telemetry import TelemetryReader, TelemetrySummary
 from .perception_protocol import MAX_FRAME_AGE_NS, PerceptionFrame
 from .perception import PerceptionReader
@@ -280,20 +285,33 @@ class ControlSession:
         self._lock = threading.Lock()
         self._client: ControlClient | None = None
         self._status: ControlStatus | None = None
+        self._status_revoked = False
         self._thread: threading.Thread | None = None
+        # Edited by: OpenAI-Codex_resume_ui
+        self._thread_start_lock = threading.Lock()
 
     @property
     def status(self) -> ControlStatus | None:
+        if self._stop.is_set():
+            return None
         with self._lock:
+            if self._stop.is_set():
+                return None
             return self._status
 
     def start(self) -> None:
         if self._thread is not None:
             return
-        self._thread = threading.Thread(target=self._run, name="ETS2AP-Control-Status", daemon=True)
-        self._thread.start()
+        thread = threading.Thread(target=self._run, name="ETS2AP-Control-Status", daemon=True)
+        with self._thread_start_lock:
+            if self._thread is not None:
+                return
+            self._thread = thread
+        thread.start()
 
     def disengage(self, safety_flags: SafetyFlags | int = 0) -> None:
+        # Neutral commands must not carry positive claims delayed by a lock or send.
+        safety_flags = int(safety_flags) & int(SafetyFlags.MANUAL_INPUT_ACTIVE)
         with self._lock:
             client = self._client
         if client is None:
@@ -301,13 +319,28 @@ class ControlSession:
         try:
             client.send_command(0.0, 0.0, 0.0, False, safety_flags=safety_flags)
         except ControlClientError:
+            self._revoke_status(client)
             pass
+
+    # Edited by: OpenAI-Codex
+    def _revoke_status(self, client: ControlClient) -> None:
+        with self._lock:
+            if self._client is client:
+                self._status_revoked = True
+                self._status = None
 
     def close(self) -> None:
         self._stop.set()
-        self.disengage()
-        thread = self._thread
-        if thread is not None:
+        try:
+            self.disengage()
+        finally:
+            self._close_worker_and_client()
+
+    # Edited by: OpenAI-Codex
+    def _close_worker_and_client(self) -> None:
+        with self._thread_start_lock:
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread() and thread.is_alive():
             thread.join(timeout=1.0)
         with self._lock:
             client = self._client
@@ -328,7 +361,10 @@ class ControlSession:
                 )
                 client.connect(timeout_ms=250)
                 with self._lock:
+                    if self._stop.is_set():
+                        break
                     self._client = client
+                    self._status_revoked = False
                     self._status = None
                 heartbeat_stop = threading.Event()
                 heartbeat_thread = threading.Thread(
@@ -341,10 +377,17 @@ class ControlSession:
                 while not self._stop.is_set():
                     status = client.read_status()
                     with self._lock:
-                        self._status = status
+                        if not self._stop.is_set() and self._client is client:
+                            if self._status_revoked:
+                                break
+                            self._status = status
             except (ControlClientError, OSError, ValueError):
                 pass
             finally:
+                with self._lock:
+                    if self._client is client:
+                        self._client = None
+                        self._status = None
                 if heartbeat_stop is not None:
                     heartbeat_stop.set()
                 if heartbeat_thread is not None:
@@ -352,7 +395,7 @@ class ControlSession:
                 with self._lock:
                     if self._client is client:
                         self._client = None
-                    self._status = None
+                        self._status = None
                 if client is not None:
                     client.close()
             self._stop.wait(0.5)
@@ -364,12 +407,69 @@ class ControlSession:
                 # Keep the 100 ms native watchdog alive independently of status updates.
                 client.send_command(0.0, 0.0, 0.0, False)
             except (ControlClientError, OSError, ValueError):
+                self._revoke_status(client)
                 return
+
+
+# Edited by: OpenAI-Codex_Source_Code
+def _frame_time_is_fresh(frame: PerceptionFrame | None, now_ns: int) -> bool:
+    if frame is None or type(frame.timestamp_ns) is not int or type(now_ns) is not int:
+        return False
+    return (0 < frame.timestamp_ns <= now_ns <= (1 << 64) - 1 and
+            now_ns - frame.timestamp_ns <= MAX_FRAME_AGE_NS)
+
+
+def _telemetry_time_is_fresh(summary: TelemetrySummary | None, now_ns: int) -> bool:
+    if summary is None or type(now_ns) is not int:
+        return False
+    sample_ns = summary.snapshot_timestamp_ns
+    recorded_age = summary.telemetry_age_s
+    try:
+        valid_age = (type(recorded_age) in (int, float) and
+                     math.isfinite(recorded_age) and recorded_age >= 0)
+    except OverflowError:
+        valid_age = False
+    valid_clock = (type(sample_ns) is int and 0 < sample_ns <= now_ns <= (1 << 64) - 1)
+    return bool(valid_age and valid_clock and
+                max(recorded_age, (now_ns - sample_ns) / 1_000_000_000) <= MAX_TELEMETRY_AGE_S)
+
+
+def _revalidate_driver_tick(tick: DriverTick, summary: TelemetrySummary | None,
+                            frame: PerceptionFrame | None, now_ns: int) -> DriverTick:
+    manual = bool(frame and frame.manual_input_active)
+    if not _frame_time_is_fresh(frame, now_ns):
+        flags = SafetyFlags.MANUAL_INPUT_ACTIVE if manual else SafetyFlags(0)
+        reason = "MANUAL_OVERRIDE" if manual else "PERCEPTION_UNAVAILABLE"
+        return DriverTick(DriverCommand(reason=reason), flags, 0.0, None)
+    if not frame.frame_valid:
+        flags = tick.safety_flags & ~(SafetyFlags.PERCEPTION_READY | SafetyFlags.FRONT_CLEAR)
+        reason = "MANUAL_OVERRIDE" if manual else "PERCEPTION_UNAVAILABLE"
+        return DriverTick(DriverCommand(reason=reason), flags, 0.0, None)
+    if not _telemetry_time_is_fresh(summary, now_ns):
+        reason = "MANUAL_OVERRIDE" if manual else "TELEMETRY_STALE"
+        return DriverTick(DriverCommand(reason=reason), tick.safety_flags,
+                          tick.lane_confidence, tick.front_clear)
+    return tick
 
 
 def perception_payload(frame: PerceptionFrame | None, now_ns: int,
                        lane_confidence: float | None = None,
                        front_clear: bool | None = None) -> dict:
+    if not _frame_time_is_fresh(frame, now_ns):
+        timestamp_ns = frame.timestamp_ns if frame is not None else None
+        valid_age = (type(timestamp_ns) is int and type(now_ns) is int and
+                     0 < timestamp_ns <= now_ns <= (1 << 64) - 1)
+        return {
+            "frame_valid": False,
+            "frame_age_s": (now_ns - timestamp_ns) / 1_000_000_000 if valid_age else None,
+            "game_focused": False,
+            "input_monitor_healthy": False,
+            "manual_input_active": bool(frame and frame.manual_input_active),
+            "lane_confidence": None,
+            "front_clear": None,
+        }
+    if not frame.frame_valid:
+        front_clear = None
     age_ns = None if frame is None or frame.timestamp_ns > now_ns else now_ns - frame.timestamp_ns
     age_s = age_ns / 1_000_000_000 if age_ns is not None else None
     fresh = age_ns is not None and age_ns <= MAX_FRAME_AGE_NS
@@ -390,6 +490,9 @@ def perception_payload(frame: PerceptionFrame | None, now_ns: int,
 def control_payload(status: ControlStatus | None, *, configured: bool, now_ns: int) -> dict:
     if not configured:
         return {"connection": "not_configured", "state": None, "reason": None}
+    if status is not None and (type(status.timestamp_ns) is not int or type(now_ns) is not int or
+            not 0 < status.timestamp_ns <= now_ns <= (1 << 64) - 1):
+        return {"connection": "disconnected", "state": None, "reason": None}
     if (status is None or not isinstance(status.state, ControlState) or
             not isinstance(status.reason, ControlReason) or
             status.timestamp_ns > now_ns or now_ns - status.timestamp_ns > MAX_STATUS_AGE_NS):
@@ -401,10 +504,54 @@ def control_payload(status: ControlStatus | None, *, configured: bool, now_ns: i
     }
 
 
+class _StatusPerception(dict):
+    def __init__(self, initial: dict, frame: PerceptionFrame | None,
+                 lane_confidence: float | None, front_clear: bool | None) -> None:
+        super().__init__(initial)
+        self.frame = frame
+        self.lane_confidence = lane_confidence
+        self.front_clear = front_clear
+
+
+class _StatusControl(dict):
+    def __init__(self, initial: dict, status: ControlStatus | None, configured: bool) -> None:
+        super().__init__(initial)
+        self.status = status
+        self.configured = configured
+
+
 def status_payload(summary: TelemetrySummary | None, revision: int,
                    perception: dict | None = None,
                    control: dict | None = None, *,
                    version: str = VERSION, now_ns: int | None = None) -> dict:
+    if isinstance(control, _StatusControl) and hasattr(control, "session"):
+        control.status = control.session.status if control.session is not None else None
+        # The status property can wait for a lock; sample the clock afterward.
+        now_ns = time.perf_counter_ns()
+    if isinstance(perception, _StatusPerception) or isinstance(control, _StatusControl):
+        if now_ns is None:
+            now_ns = time.perf_counter_ns()
+        if isinstance(perception, _StatusPerception):
+            perception = perception_payload(perception.frame, now_ns,
+                                            perception.lane_confidence, perception.front_clear)
+        if isinstance(control, _StatusControl):
+            control = control_payload(control.status, configured=control.configured, now_ns=now_ns)
+    # Edited by: OpenAI-Codex_service_app
+    if summary is not None:
+        if now_ns is None:
+            now_ns = time.perf_counter_ns()
+        sample_ns = summary.snapshot_timestamp_ns
+        recorded_age = summary.telemetry_age_s
+        try:
+            valid_age = (type(recorded_age) in (int, float) and
+                         math.isfinite(recorded_age) and recorded_age >= 0)
+        except OverflowError:
+            valid_age = False
+        valid_clock = (type(sample_ns) is int and type(now_ns) is int and
+                       0 < sample_ns <= now_ns <= (1 << 64) - 1)
+        age = (max(recorded_age, (now_ns - sample_ns) / 1_000_000_000)
+               if valid_age and valid_clock else None)
+        summary = replace(summary, telemetry_age_s=age)
     if summary is None or summary.speed_mps is None or summary.paused is None:
         error = "TELEMETRY_UNAVAILABLE"
     elif summary.telemetry_age_s is None or summary.telemetry_age_s > 0.25:
@@ -424,6 +571,14 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
         navigation_time = summary.navigation_time_s if summary else None
         sample_ns = summary.snapshot_timestamp_ns if summary else None
         current_ns = time.perf_counter_ns() if now_ns is None else now_ns
+        snapshot_clock_valid = (
+            summary is not None and summary.telemetry_age_s is not None and
+            type(sample_ns) is int and type(current_ns) is int and
+            0 < sample_ns <= current_ns <= (1 << 64) - 1
+        )
+        payload["telemetry"]["telemetry_snapshot_timestamp_ns"] = (
+            str(sample_ns) if snapshot_clock_valid else None
+        )
         try:
             valid_time = (isinstance(navigation_time, (int, float)) and
                           not isinstance(navigation_time, bool) and
@@ -441,14 +596,16 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
 
 def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None) -> None:
     pipe = WinPipe(trusted_ui_image)
-    reader = TelemetryReader()
-    perception_reader = PerceptionReader()
-    driver_runtime = DriverAssistRuntime(front_detector_validated=False)
-    control_session = (ControlSession(trusted_control_server_image)
-                       if trusted_control_server_image else None)
-    if control_session is not None:
-        control_session.start()
+    # Edited by: OpenAI-Codex
+    control_session = None
     try:
+        reader = TelemetryReader()
+        perception_reader = PerceptionReader()
+        driver_runtime = DriverAssistRuntime(front_detector_validated=False)
+        control_session = (ControlSession(trusted_control_server_image)
+                           if trusted_control_server_image else None)
+        if control_session is not None:
+            control_session.start()
         while True:
             pipe.connect()
             try:
@@ -486,8 +643,12 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                     now_ns = time.perf_counter_ns()
                     driver_tick = driver_runtime.evaluate(summary, latest_frame, now_ns)
                     native_status = control_session.status if control_session is not None else None
+                    driver_tick = _revalidate_driver_tick(
+                        driver_tick, summary, latest_frame, time.perf_counter_ns())
                     if native_status is not None and native_status.state is ControlState.ENGAGED:
                         control_session.disengage(driver_tick.safety_flags)
+                    driver_tick = _revalidate_driver_tick(
+                        driver_tick, summary, latest_frame, time.perf_counter_ns())
                     perception = (perception_payload(
                         latest_frame, now_ns, driver_tick.lane_confidence, driver_tick.front_clear)
                         if selected_version in ("1.1", "1.2", "1.3") else None)
@@ -496,9 +657,17 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                         configured=control_session is not None,
                         now_ns=now_ns,
                     ) if selected_version in ("1.2", "1.3") else None
+                    if perception is not None:
+                        perception = _StatusPerception(perception, latest_frame,
+                                                       driver_tick.lane_confidence, driver_tick.front_clear)
+                    if control is not None:
+                        control = _StatusControl(control, native_status, control_session is not None)
+                        control.session = control_session
                     candidate_now_ns = time.perf_counter_ns()
                     candidate = status_payload(summary, revision, perception, control,
                                                version=selected_version, now_ns=candidate_now_ns)
+                    # Status construction can wait on the native-status lock.
+                    candidate_now_ns = time.perf_counter_ns()
                     state_key = (candidate["state"], candidate["error_code"])
                     if last_state is not None and state_key != last_state:
                         revision += 1
@@ -524,6 +693,11 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                     if kind == "get_status" and request["payload"] == {}:
                         response = status_payload(summary, revision, perception, control,
                                                   version=selected_version, now_ns=time.perf_counter_ns())
+                        response_state = (response["state"], response["error_code"])
+                        if last_state is not None and response_state != last_state:
+                            revision += 1
+                        response["state_revision"] = revision
+                        last_state = response_state
                         pipe.send(message("status", request["id"], response,
                                           version=selected_version))
                     elif kind == "disengage" and request["payload"] == {}:
@@ -531,6 +705,11 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                             control_session.disengage()
                         response = status_payload(summary, revision, perception, control,
                                                   version=selected_version, now_ns=time.perf_counter_ns())
+                        response_state = (response["state"], response["error_code"])
+                        if last_state is not None and response_state != last_state:
+                            revision += 1
+                        response["state_revision"] = revision
+                        last_state = response_state
                         pipe.send(message("status", request["id"], response,
                                           version=selected_version))
                     elif kind == "engage":
@@ -547,9 +726,11 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
             finally:
                 pipe.kernel.DisconnectNamedPipe(pipe.handle)
     finally:
-        if control_session is not None:
-            control_session.close()
-        pipe.close()
+        try:
+            if control_session is not None:
+                control_session.close()
+        finally:
+            pipe.close()
 
 
 def main() -> None:

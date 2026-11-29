@@ -88,3 +88,15 @@ jobs:
       - run: dotnet build -c Release -m:1
       - run: dotnet test -c Release --no-build -m:1
       - run: dotnet run --project checks/ETS2AP.Ui.Checks.csproj -c Release --no-build
+      # Edited by: OpenAI-Codex_Source_Code
+      - name: Check synthetic frame freshness
+        shell: pwsh
+        run: ./checks/FrameFreshness.Synthetic.ps1
+      # Edited by: OpenAI-Codex_Source_Code
+      - name: Check synthetic perception presentation
+        shell: pwsh
+        run: ./checks/PerceptionPresentation.Synthetic.ps1
+      # Edited by: OpenAI-Codex_desktop_review
+      - name: Check synthetic UI event lifecycle
+        shell: pwsh
+        run: ./checks/UiEventLifecycle.Synthetic.ps1

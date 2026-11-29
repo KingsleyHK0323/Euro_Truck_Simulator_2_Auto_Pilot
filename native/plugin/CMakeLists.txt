@@ -13,3 +13,6 @@ set_target_properties(ets2ap_plugin PROPERTIES OUTPUT_NAME ets2ap_plugin)
 add_executable(ets2ap_plugin_tests tests/plugin_tests.cpp tests/control_host_tests.cpp src/exports.cpp)
 target_link_libraries(ets2ap_plugin_tests PRIVATE ets2ap_plugin_glue ets2ap_test_support)
 add_test(NAME plugin_tests COMMAND ets2ap_plugin_tests)
+
+# Edited by: OpenAI-Codex_native_safety
+target_sources(ets2ap_plugin_tests PRIVATE tests/physical_input_v2_compile_tests.cpp)

@@ -1,4 +1,6 @@
+// Edited by: OpenAI-Codex_guard_review
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
 using System.Globalization;
 using System.IO;
@@ -9,7 +11,16 @@ namespace ETS2AP.Ui;
 internal sealed record UiStatus(string State, string? ErrorCode, long Revision,
     double? SpeedMps, double? SpeedLimitMps, double? DistanceM, double? AgeS,
     PerceptionStatus? Perception, NativeControlStatus? Control,
-    ulong TimestampNs, double? NavigationTimeS, ulong? NavigationTimeSampleTimestampNs);
+    ulong TimestampNs, double? NavigationTimeS, ulong? NavigationTimeSampleTimestampNs)
+{
+    // Edited by: OpenAI-Codex_resume_ui
+    internal ulong? TelemetrySnapshotTimestampNs { get; init; }
+    internal string? MessageVersion { get; init; }
+    internal string? NegotiatedVersion { get; init; }
+    internal bool HasAgreedVersion =>
+        NegotiatedVersion is "1.0" or "1.1" or "1.2" or "1.3" &&
+        string.Equals(MessageVersion, NegotiatedVersion, StringComparison.Ordinal);
+}
 
 internal sealed record PerceptionStatus(bool FrameValid, double? FrameAgeS,
     bool GameFocused, bool InputMonitorHealthy, bool ManualInputActive,
@@ -21,7 +32,17 @@ internal static class UiStatusProtocol
 {
     internal const int MaxFrameBytes = 65_536;
 
-    internal static string ReadType(ReadOnlySpan<byte> json)
+    private static bool IsVersionSyntaxValid(string version)
+    {
+        int dot = version.IndexOf('.');
+        return version.Length <= 16 && dot > 0 && dot < version.Length - 1 &&
+            version.Take(dot).All(char.IsAsciiDigit) &&
+            version.Skip(dot + 1).All(char.IsAsciiDigit);
+    }
+
+    internal static string ReadType(ReadOnlySpan<byte> json) => ReadType(json, out _);
+
+    internal static string ReadType(ReadOnlySpan<byte> json, out string version)
     {
         if (json.Length is < 1 or > MaxFrameBytes) throw new InvalidDataException("Invalid UI frame length.");
         using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
@@ -29,10 +50,10 @@ internal static class UiStatusProtocol
         CheckObjects(root);
         if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid UI envelope.");
         string type = RequiredString(root, "type");
-        string version = RequiredString(root, "version");
+        version = RequiredString(root, "version");
         string id = RequiredString(root, "id");
         string timestamp = RequiredString(root, "timestamp");
-        if (type.Length > 64 || version.Length > 16 || !version.Contains('.') ||
+        if (type.Length > 64 || !IsVersionSyntaxValid(version) ||
             id.Length is < 1 or > 64 || !id.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-') ||
             !(id.StartsWith("u-", StringComparison.Ordinal) || id.StartsWith("p-", StringComparison.Ordinal)) ||
             !ulong.TryParse(timestamp, System.Globalization.NumberStyles.None,
@@ -43,13 +64,16 @@ internal static class UiStatusProtocol
         return type;
     }
 
-    internal static UiStatus ParseStatus(ReadOnlySpan<byte> json)
+    internal static UiStatus ParseStatus(ReadOnlySpan<byte> json) => ParseStatus(json, null);
+
+    internal static UiStatus ParseStatus(ReadOnlySpan<byte> json, string? negotiatedVersion)
     {
         if (json.Length is < 1 or > MaxFrameBytes) throw new InvalidDataException("Invalid UI frame length.");
         using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
         CheckObjects(document.RootElement);
         JsonElement root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object || RequiredString(root, "type") != "status" ||
+            !IsVersionSyntaxValid(RequiredString(root, "version")) ||
             !RequiredString(root, "version").StartsWith("1.", StringComparison.Ordinal) ||
             !RequiredString(root, "id").StartsWith("p-", StringComparison.Ordinal))
             throw new InvalidDataException("Invalid status envelope.");
@@ -67,9 +91,11 @@ internal static class UiStatusProtocol
         long revision = payload.GetProperty("state_revision").GetInt64();
         if (revision < 0) throw new InvalidDataException("Invalid state revision.");
         JsonElement telemetry = payload.GetProperty("telemetry");
+        bool parseOptional = negotiatedVersion is null ||
+            string.Equals(negotiatedVersion, RequiredString(root, "version"), StringComparison.Ordinal);
         PerceptionStatus? perception = null;
         NativeControlStatus? control = null;
-        if (payload.TryGetProperty("perception", out JsonElement perceptionElement))
+        if (parseOptional && payload.TryGetProperty("perception", out JsonElement perceptionElement))
         {
             bool frameValid = RequiredBoolean(perceptionElement, "frame_valid");
             double? frameAge = OptionalNullableNonnegative(perceptionElement, "frame_age_s");
@@ -83,7 +109,7 @@ internal static class UiStatusProtocol
             perception = new PerceptionStatus(frameValid, frameAge, gameFocused,
                 monitorHealthy, manualInput, confidence, frontClear);
         }
-        if (payload.TryGetProperty("control", out JsonElement controlElement))
+        if (parseOptional && payload.TryGetProperty("control", out JsonElement controlElement))
         {
             if (controlElement.ValueKind != JsonValueKind.Object)
                 throw new InvalidDataException("Invalid native control status.");
@@ -101,18 +127,34 @@ internal static class UiStatusProtocol
                 throw new InvalidDataException("Invalid native control status.");
             control = new NativeControlStatus(connection, nativeState, reason);
         }
+        ulong? navigationTimestamp = OptionalNavigationTimestamp(telemetry);
+        ulong? telemetryTimestamp = RequiredString(root, "version") == "1.3"
+            ? OptionalTelemetrySnapshotTimestamp(telemetry) : null;
+        if (navigationTimestamp is ulong navigationSample &&
+            telemetryTimestamp is ulong telemetrySample &&
+            navigationSample != telemetrySample)
+        {
+            navigationTimestamp = null;
+            telemetryTimestamp = null;
+        }
+        if (telemetryTimestamp is ulong sourceTimestamp &&
+            (timestampNs == 0 || sourceTimestamp > timestampNs))
+            telemetryTimestamp = null;
+
         return new UiStatus(state, code, revision,
             OptionalNonnegative(telemetry, "speed_mps"),
             OptionalNonnegative(telemetry, "speed_limit_mps"),
             OptionalNonnegative(telemetry, "navigation_distance_m"),
             OptionalNonnegative(telemetry, "telemetry_age_s"), perception, control,
             timestampNs, OptionalNavigationTime(telemetry),
-            OptionalNavigationTimestamp(telemetry));
+            navigationTimestamp) { TelemetrySnapshotTimestampNs = telemetryTimestamp,
+                MessageVersion = RequiredString(root, "version"), NegotiatedVersion = negotiatedVersion };
     }
 
-    internal static void ValidateHelloAck(ReadOnlySpan<byte> json, string requestId)
+    internal static string ValidateHelloAck(ReadOnlySpan<byte> json, string requestId)
     {
         if (json.Length is < 1 or > MaxFrameBytes) throw new InvalidDataException("Invalid UI frame length.");
+        _ = ReadType(json);
         using var document = JsonDocument.Parse(json.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
         CheckObjects(document.RootElement);
         JsonElement root = document.RootElement;
@@ -120,6 +162,24 @@ internal static class UiStatusProtocol
             RequiredString(root, "version") != RequiredString(root.GetProperty("payload"), "selected_version") ||
             RequiredString(root.GetProperty("payload"), "selected_version") is not ("1.0" or "1.1" or "1.2" or "1.3"))
             throw new InvalidDataException("Invalid UI handshake.");
+        return RequiredString(root.GetProperty("payload"), "selected_version");
+    }
+
+    // Edited by: OpenAI-Codex_resume_ui
+    private static ulong? OptionalTelemetrySnapshotTimestamp(JsonElement telemetry)
+    {
+        if (!telemetry.TryGetProperty("telemetry_snapshot_timestamp_ns", out JsonElement field) ||
+            field.ValueKind != JsonValueKind.String)
+            return null;
+        string? text = field.GetString();
+        if (string.IsNullOrEmpty(text) || text.Length > 20 || (text.Length > 1 && text[0] == '0'))
+            return null;
+        foreach (char character in text)
+            if (character < '0' || character > '9') return null;
+        if (!ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out ulong timestamp) ||
+            timestamp == 0)
+            return null;
+        return timestamp;
     }
 
     private static double? OptionalNavigationTime(JsonElement telemetry)
@@ -223,16 +283,53 @@ internal sealed class NavigationTimeDisplay
     private const ulong MaximumSampleAgeNs = 250_000_000;
     private const int MaximumDisplayCharacters = 32;
     private UiStatus? _status;
+    private ulong _lastObservedNowNs;
+    private bool _clockFaulted;
+    private bool _observedSinceStatus;
 
-    internal void SetStatus(UiStatus? status) => _status = status;
+    internal void SetStatus(UiStatus? status)
+    {
+        _status = status;
+        _observedSinceStatus = false;
+    }
+
+    internal bool TryGetObservedNow(out ulong nowNs)
+    {
+        nowNs = 0;
+        if (_clockFaulted || _status is null || !_observedSinceStatus) return false;
+        nowNs = _lastObservedNowNs;
+        return nowNs != 0;
+    }
+
+    internal bool ClockFaulted => _clockFaulted;
+
+    internal bool ObserveClock(ulong nowNs)
+    {
+        if (_clockFaulted || nowNs == 0 ||
+            (_lastObservedNowNs != 0 && nowNs < _lastObservedNowNs))
+        {
+            _clockFaulted = true;
+            return false;
+        }
+        _lastObservedNowNs = nowNs;
+        if (_status is not null) _observedSinceStatus = true;
+        return true;
+    }
+
+    internal void LatchClockFault() => _clockFaulted = true;
 
     internal string? Render(ulong nowNs, string format, CultureInfo culture)
     {
+        if (!ObserveClock(nowNs)) return null;
         UiStatus? status = _status;
+        // Edited by: OpenAI-Codex_ownership_review
+        if (status?.ErrorCode is "TELEMETRY_UNAVAILABLE" or "TELEMETRY_STALE" or "GAME_NOT_RUNNING")
+            return null;
         if (status is null || status.NavigationTimeS is not double seconds ||
             !double.IsFinite(seconds) || seconds < 0 ||
             status.AgeS is not double age || !double.IsFinite(age) || age < 0 || age > 0.25 ||
             status.NavigationTimeSampleTimestampNs is not ulong sampleNs || sampleNs == 0 ||
+            status.TelemetrySnapshotTimestampNs is not ulong snapshotNs || snapshotNs != sampleNs ||
             status.TimestampNs == 0 || status.TimestampNs > nowNs || sampleNs > status.TimestampNs ||
             nowNs - sampleNs > MaximumSampleAgeNs)
             return null;

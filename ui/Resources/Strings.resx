@@ -2,6 +2,7 @@
 <root>
   <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
   <!-- Edited by: OpenAI-Codex_Source_Code -->
+  <!-- Edited by: OpenAI-Codex_desktop_review -->
   <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
   <resheader name="version"><value>2.0</value></resheader>
   <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
@@ -123,6 +124,7 @@
   <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
   <data name="ServiceConnected" xml:space="preserve"><value>Service connected</value></data>
   <data name="ServiceStatusUnknown" xml:space="preserve"><value>Waiting for a valid service status.</value></data>
+  <data name="ProtocolUnverifiedReportFormat" xml:space="preserve"><value>Service reported state: {0}; issue: {1}. Protocol version unverified.</value></data>
   <data name="Available" xml:space="preserve"><value>Available</value></data>
   <data name="Unavailable" xml:space="preserve"><value>Unavailable</value></data>
   <data name="DistanceKmFormat" xml:space="preserve"><value>{0:N1} km</value></data>
@@ -137,4 +139,6 @@
   <data name="ErrorMalformedMessage" xml:space="preserve"><value>Service message is invalid.</value></data>
   <data name="ErrorStaleStatus" xml:space="preserve"><value>Service status is out of date.</value></data>
   <data name="ErrorInternalError" xml:space="preserve"><value>Service error occurred.</value></data>
+  <!-- Edited by: OpenAI-Codex_resume_ui; Edited by: OpenAI-Codex_Responsible: Source_Code -->
+  <data name="PerceptionFreshnessUnknown" xml:space="preserve"><value>Last reported values; freshness unknown.</value></data>
 </root>

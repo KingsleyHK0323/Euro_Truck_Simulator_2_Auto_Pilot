@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_Source_Code
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -85,6 +86,9 @@ internal sealed class PerceptionCaptureService : IDisposable
         byte[] rgb = new byte[Rgb24Bytes];
         bool frameValid = focused && gameWindow != 0 &&
             (_gameFrameReader.TryRead(rgb, now) || TryCapture(gameWindow, rgb));
+        // A failed read clears this value; an unfocused tick must not reuse an earlier one.
+        ulong? nativeSourceTimestamp = focused && gameWindow != 0 && frameValid
+            ? _gameFrameReader.LastSourceTimestampNs : null;
         bool xinputActive = focused && PollXInput(now);
         bool manual = focused && (_pressedKeys.IsActive || _mouseButtons.IsActive ||
                       now < _manualUntilNs || xinputActive);
@@ -97,6 +101,7 @@ internal sealed class PerceptionCaptureService : IDisposable
         if (manual) flags |= PerceptionFrameFlags.ManualInputActive;
         if (frameValid) flags |= PerceptionFrameFlags.FrameValid;
         _inputPipe.Publish(_rawInputHealthy, manual);
+        if (nativeSourceTimestamp is ulong sourceTimestamp) now = sourceTimestamp;
         try { _publisher.Publish(rgb, now, flags); }
         catch (Exception error) when (error is IOException or ObjectDisposedException or
             UnauthorizedAccessException or ArgumentException or OverflowException)

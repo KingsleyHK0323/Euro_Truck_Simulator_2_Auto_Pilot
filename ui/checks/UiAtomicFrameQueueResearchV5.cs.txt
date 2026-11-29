@@ -1,0 +1,1150 @@
+// Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_lock_review
+// Research candidate V5 only: .cs.txt prevents automatic inclusion in the checks project.
+using System;
+using System.Collections.Generic;
+
+namespace ETS2AP.Ui.Checks.Research.V5;
+
+internal enum FrameEventKind { Starting, Status, Disconnected, Refresh }
+// Expired means a connected report is unavailable; it does not prove the peer is alive.
+internal enum FrameKind { Offline, Current, ReportedOnly, Expired, Faulted, Closed }
+internal enum FrameFault { None, Clock, QueueOverflow, RevisionExhausted, InvalidInput, Token,
+    FutureQuarantineOverflow, RenderAbandoned, UntrustedStaleEvidence, StateRevisionConflict }
+internal enum FrameOffer { Queued, Rejected, Faulted, Closed }
+
+internal sealed record FrameControl(string Connection, string? State, string? Reason);
+internal sealed record FramePerception(bool FrameValid, double? FrameAgeS, bool GameFocused,
+    bool InputMonitorHealthy, bool ManualInputActive, double? LaneConfidence, bool? FrontClear);
+internal sealed record FramePerceptionView(bool FrameValid, bool GameFocused,
+    bool InputMonitorHealthy, bool? ManualInputActive, double? LaneConfidence, bool? FrontClear);
+
+// Input is expected to have passed the existing UI protocol parser. The candidate does not
+// parse messages, prove peer identity, or establish freshness of individual channels.
+// NegotiatedVersion is supplied on each report; this candidate does not bind it to an
+// independently stored per-generation handshake. A trusted adapter must supply the actual
+// selected version and must not accept a matching pair claimed by each individual message.
+// It does not format km/h or navigation time; existing overflow and display-length guards
+// are still required before displaying its numeric fields.
+internal sealed record FrameReport(string MessageVersion, string? NegotiatedVersion,
+    string State, string? ErrorCode, ulong StatusTimestampNs, ulong? SnapshotTimestampNs,
+    ulong? NavigationTimestampNs, double? AgeS, double? SpeedMps, double? SpeedLimitMps,
+    double? DistanceM, double? NavigationTimeS, FramePerception? Perception, FrameControl? Control,
+    long StateRevision);
+
+internal sealed record FrameEvent(FrameEventKind Kind, long Epoch, long Generation,
+    long Sequence, FrameReport? Report = null);
+
+// Unknown checklist values use null. State/error strings must still be mapped through the
+// existing localized presentation; a ReportedOnly state is explicitly unverified.
+// CopyAgeS is the service-reported age, not a recalculated age at clipboard time.
+internal sealed record PresentationFrame(FrameKind Kind, long Epoch, long Generation, long Sequence,
+    string? ReportedState, string? ReportedError, string? EffectiveError,
+    bool? GameAvailable, bool? ConnectorAvailable, double? SpeedMps, double? SpeedLimitMps,
+    double? DistanceM, double? CopyAgeS, double? NavigationTimeS,
+    FramePerceptionView? Perception, FrameControl? Control);
+
+// A lease belongs to exactly one coordinator instance as well as one revision.
+internal readonly record struct FrameLease(object? Owner, long Revision);
+internal readonly record struct CopyLease(object? Owner, long Revision, long Nonce);
+
+// Single-owner data model: every method must be called on the same UI owner thread.
+// No method reads a clock, raises an event, writes the UI, or accesses the clipboard.
+// Callers provide QPC samples in observation order; null denotes an observation failure.
+// Offer time is the time of the caller's observation, not the pipe receive time. Offer
+// and copy preparation consume their clock sample even when an event is rejected or a copy
+// is deferred. TryBegin consumes a sample only when idle and queued work exists.
+// Consumed null, zero, or decreasing readings latch a fault until a new instance is created.
+// Equal readings are accepted. Disconnect and epoch changes do not reset clock history.
+//
+// Offer queues status/lifecycle events with a finite item bound. Copy and refresh coalesce
+// in a separate bounded flag. Overflow permanently fails closed. Every observed clock value
+// can invalidate an in-flight frame when its visible decisions change. IsLive and Complete
+// require a new caller-supplied clock observation. A caller must invoke Complete or Abandon
+// in a finally block even after IsLive returns false; otherwise no later update can start.
+// Abandoning a still-current frame fails closed, since a partial WPF render cannot be trusted.
+// A caller can track whether Complete succeeded and invoke Abandon in finally when it did
+// not. Abandon is harmless after Complete has already released that lease.
+// TryPrepareCopy returns an immutable frame and one-time lease. Build any clipboard text
+// first, then TryConsumeCopy must resample the clock immediately before starting the OS
+// clipboard call; no external callback should be made in between. A consumed lease cannot
+// be reused. Copy preparation requests a coalesced refresh if busy, pending, or changed.
+// A false result must not be copied. All clock checks are observations, not deadlines.
+// Close, token fault, or epoch advance invalidate old leases immediately. A lease cannot
+// retract a WPF setter or clipboard operation already in progress; integration and actual
+// WPF/UI Automation atomicity remain unproven. A caller must apply its own unavailable
+// display on fault or close. The item bound is not a hard RSS bound.
+// Accepted status/source and expired-source watermarks, and the bounded exact set of
+// rejected future status timestamps, and unknown-source stale barriers survive disconnect
+// and epoch changes. They reset only with a new instance; this assumes a common same-boot
+// monotonic clock domain. State revision ordering is scoped to each connection generation;
+// a new generation resets it because this candidate cannot establish process identity.
+// Equal accepted revisions in the same generation must have identical state and error,
+// even when a well-formed, clock-ordered old event is rejected by sequence or age.
+// Only the latest accepted revision is bound; contradictions in older revisions are
+// not detectable without retaining additional bounded history or failing closed.
+// Such replay can intentionally cause permanent denial of availability. Future or
+// quarantined timestamps and other epochs/generations do not establish a conflict.
+// Conflicts latch a fault; telemetry-only updates may keep the same revision.
+// Old-token or rollback reports can advance a stale watermark or exhaust quarantine and
+// deny availability. Version-mismatched reports do not establish a trusted stale barrier.
+internal sealed class UiAtomicFrameQueueResearchV5
+{
+    private const ulong MaximumStatusAgeNs = 1_000_000_000UL;
+    private const ulong MaximumSnapshotAgeNs = 250_000_000UL;
+    private const ulong MaximumPerceptionAgeNs = 150_000_000UL;
+    private const int MaximumCapacity = 128;
+    private const int MaximumFutureTimestamps = 128;
+    private const int MaximumStringLength = 65_536;
+
+    private sealed record Pending(FrameEvent Event, bool RejectedAtArrival,
+        bool SourceRejectedAtArrival, ulong ObservedAtOfferNs);
+    private readonly object _leaseOwner = new();
+    private readonly Queue<Pending> _pending = new();
+    private readonly HashSet<ulong> _rejectedFutureTimestamps = new();
+    private readonly int _capacity;
+    private long _epoch, _generation, _sequence, _revision, _offeredGeneration, _offeredSequence,
+        _copyNonce, _acceptedStateRevision;
+    private ulong _lastObservedNow, _reportObservedAtOffer, _expiredSourceHighWater,
+        _acceptedStatusHighWater, _acceptedSourceHighWater, _unidentifiedStaleBarrier;
+    private bool _generationClosed, _closed, _inFlight, _rejectedAtArrival,
+        _sourceRejectedAtArrival, _refreshRequested, _offeredGenerationClosed,
+        _copyPending, _hasAcceptedStateRevision;
+    private FrameFault _fault;
+    private string? _acceptedState, _acceptedError;
+    private FrameReport? _report;
+    private FrameLease _activeLease;
+    private CopyLease _activeCopy;
+    private PresentationFrame _committed;
+    private PresentationFrame? _prepared;
+
+    internal UiAtomicFrameQueueResearchV5(int capacity, long initialEpoch = 1)
+    {
+        if (capacity is < 1 or > MaximumCapacity)
+            throw new ArgumentOutOfRangeException(nameof(capacity));
+        if (initialEpoch < 1) throw new ArgumentOutOfRangeException(nameof(initialEpoch));
+        _capacity = capacity;
+        _epoch = initialEpoch;
+        _committed = Blank(FrameKind.Offline);
+    }
+
+    internal FrameFault Fault => _fault;
+    internal int PendingCount => _pending.Count;
+    internal bool RefreshPending => _refreshRequested;
+
+    internal FrameOffer Offer(FrameEvent input, ulong? observedNowNs)
+    {
+        if (_closed) return FrameOffer.Closed;
+        if (_fault != FrameFault.None) return FrameOffer.Faulted;
+        if (input is null || !IsWellFormed(input))
+        {
+            Trip(FrameFault.InvalidInput);
+            return FrameOffer.Faulted;
+        }
+        if (!Observe(observedNowNs)) return FrameOffer.Faulted;
+        // Quarantine every observed future status timestamp, including stale event tokens.
+        // This may be used to deny availability; exhaustion deliberately fails closed.
+        if (input.Report is FrameReport future && future.StatusTimestampNs > observedNowNs!.Value &&
+            !_rejectedFutureTimestamps.Contains(future.StatusTimestampNs))
+        {
+            if (_rejectedFutureTimestamps.Count >= MaximumFutureTimestamps)
+            {
+                Trip(FrameFault.FutureQuarantineOverflow);
+                return FrameOffer.Faulted;
+            }
+            _rejectedFutureTimestamps.Add(future.StatusTimestampNs);
+        }
+        // Observe stale evidence before rejecting an old token or timestamp rollback.
+        // This trusts a common clock/version domain and can be used to deny availability.
+        if (input.Report is FrameReport stale && HasAgreedVersion(stale) &&
+            HasTelemetryStaleEvidence(stale, observedNowNs!.Value))
+        {
+            if (stale.StatusTimestampNs == 0 || stale.StatusTimestampNs > observedNowNs.Value ||
+                _rejectedFutureTimestamps.Contains(stale.StatusTimestampNs))
+            {
+                Trip(FrameFault.UntrustedStaleEvidence);
+                return FrameOffer.Faulted;
+            }
+            if (HasOrderedSource(stale)) RecordExpiredSource(stale, observedNowNs.Value, observedNowNs.Value);
+            else _unidentifiedStaleBarrier = Math.Max(_unidentifiedStaleBarrier, stale.StatusTimestampNs);
+            if (!RequestRefreshIfChanged(observedNowNs.Value)) return FrameOffer.Faulted;
+        }
+        FrameReport? report = input.Report;
+        bool orderedStatus = report is not null && HasAgreedVersion(report) &&
+            report.StatusTimestampNs != 0 && report.StatusTimestampNs <= observedNowNs!.Value &&
+            !_rejectedFutureTimestamps.Contains(report.StatusTimestampNs);
+        bool acceptedGeneration = input.Epoch == _epoch && input.Generation == _offeredGeneration &&
+            _hasAcceptedStateRevision;
+        bool revisionConflict = orderedStatus && acceptedGeneration &&
+            report!.StateRevision == _acceptedStateRevision &&
+            (!string.Equals(report.State, _acceptedState, StringComparison.Ordinal) ||
+             !string.Equals(report.ErrorCode, _acceptedError, StringComparison.Ordinal));
+        if (revisionConflict)
+        {
+            Trip(FrameFault.StateRevisionConflict);
+            return FrameOffer.Faulted;
+        }
+        if (input.Epoch != _epoch || (input.Kind != FrameEventKind.Refresh &&
+            (input.Generation < _generation ||
+             (input.Generation == _generation && input.Sequence <= _sequence) ||
+             input.Generation < _offeredGeneration ||
+             (input.Generation == _offeredGeneration && input.Sequence <= _offeredSequence) ||
+             (input.Generation == _offeredGeneration && _offeredGenerationClosed && input.Kind == FrameEventKind.Status) ||
+             (input.Generation == _generation && _generationClosed && input.Kind == FrameEventKind.Status))))
+            return FrameOffer.Rejected;
+        if (input.Kind == FrameEventKind.Refresh)
+            return RequestRefresh() ? FrameOffer.Queued : FrameOffer.Faulted;
+
+        bool trustedStatus = orderedStatus && StatusFresh(report!, observedNowNs!.Value);
+        bool statusRollback = trustedStatus && report!.StatusTimestampNs < _acceptedStatusHighWater;
+        bool newGeneration = input.Generation > _offeredGeneration;
+        bool revisionRollback = trustedStatus && !newGeneration && _hasAcceptedStateRevision &&
+            report!.StateRevision < _acceptedStateRevision;
+        bool trustedSource = trustedStatus && !statusRollback && !revisionRollback && HasOrderedSource(report!);
+        bool sourceRollback = trustedSource && report!.SnapshotTimestampNs!.Value < _acceptedSourceHighWater;
+        bool rejected = report is not null &&
+            (!StatusFresh(report, observedNowNs!.Value) || _rejectedFutureTimestamps.Contains(report.StatusTimestampNs) ||
+             statusRollback || revisionRollback);
+        FrameOffer result = Enqueue(new Pending(input, rejected, sourceRollback, observedNowNs!.Value));
+        if (result != FrameOffer.Queued) return result;
+        if (newGeneration)
+        {
+            _offeredGenerationClosed = false;
+            _hasAcceptedStateRevision = false;
+            _acceptedStateRevision = 0;
+            _acceptedState = _acceptedError = null;
+        }
+        _offeredGeneration = input.Generation;
+        _offeredSequence = input.Sequence;
+        if (input.Kind == FrameEventKind.Disconnected) _offeredGenerationClosed = true;
+        if (trustedStatus && !statusRollback && !revisionRollback && report is not null)
+        {
+            _acceptedStateRevision = _hasAcceptedStateRevision
+                ? Math.Max(_acceptedStateRevision, report.StateRevision) : report.StateRevision;
+            _hasAcceptedStateRevision = true;
+            _acceptedState = report.State;
+            _acceptedError = report.ErrorCode;
+            _acceptedStatusHighWater = Math.Max(_acceptedStatusHighWater, report.StatusTimestampNs);
+            if (trustedSource && !sourceRollback)
+                _acceptedSourceHighWater = Math.Max(_acceptedSourceHighWater, report.SnapshotTimestampNs!.Value);
+        }
+        if (trustedStatus && !statusRollback && !revisionRollback && !sourceRollback && report is not null)
+            RecordExpiredSource(report, observedNowNs.Value, observedNowNs.Value);
+        return result;
+    }
+
+    // Returns a candidate only after all currently queued inputs are reduced. The input
+    // freshness check is based on arrival time, then rechecked using this later sample.
+    internal bool TryBegin(ulong? observedNowNs, out FrameLease lease, out PresentationFrame frame)
+    {
+        lease = default;
+        frame = Blank(_closed ? FrameKind.Closed : FrameKind.Faulted);
+        if (_closed || _fault != FrameFault.None || _inFlight ||
+            (_pending.Count == 0 && !_refreshRequested)) return false;
+        if (!Observe(observedNowNs)) return false;
+        while (_pending.Count != 0) Apply(_pending.Dequeue(), observedNowNs!.Value);
+        _refreshRequested = false;
+        _prepared = BuildFrame(observedNowNs!.Value);
+        _activeLease = new FrameLease(_leaseOwner, _revision);
+        _inFlight = true;
+        lease = _activeLease;
+        frame = _prepared;
+        return true;
+    }
+
+    internal bool IsLive(FrameLease lease, ulong? observedNowNs) =>
+        !_closed && _fault == FrameFault.None && Observe(observedNowNs) && IsCurrent(lease);
+
+    internal bool Complete(FrameLease lease, ulong? observedNowNs)
+    {
+        if (!_inFlight || lease != _activeLease) return false;
+        bool publish = !_closed && _fault == FrameFault.None && Observe(observedNowNs) &&
+            IsCurrent(lease) && _prepared is not null;
+        if (publish) _committed = _prepared!;
+        _prepared = null;
+        _inFlight = false;
+        return publish;
+    }
+
+    internal bool Abandon(FrameLease lease)
+    {
+        if (!_inFlight || lease != _activeLease) return false;
+        bool wasCurrent = IsCurrent(lease);
+        _prepared = null;
+        _inFlight = false;
+        if (wasCurrent) Trip(FrameFault.RenderAbandoned);
+        return true;
+    }
+
+    private bool IsCurrent(FrameLease lease) => !_closed && _fault == FrameFault.None &&
+        _inFlight && lease == _activeLease && lease.Revision == _revision &&
+        _pending.Count == 0 && !_refreshRequested;
+
+    // Prepare text from this frame, then consume the lease immediately before the OS call.
+    // Another prepare invalidates the older copy lease without consuming an event slot.
+    internal bool TryPrepareCopy(ulong? observedNowNs, out CopyLease lease, out PresentationFrame frame)
+    {
+        lease = default;
+        frame = Blank(_closed ? FrameKind.Closed : FrameKind.Faulted);
+        if (_closed || _fault != FrameFault.None || !Observe(observedNowNs)) return false;
+        if (_inFlight || _pending.Count != 0 || _refreshRequested ||
+            BuildFrame(observedNowNs!.Value) != _committed)
+        {
+            RequestRefresh();
+            return false;
+        }
+        if (_copyNonce == long.MaxValue)
+        {
+            Trip(FrameFault.RevisionExhausted);
+            return false;
+        }
+        _activeCopy = new CopyLease(_leaseOwner, _revision, ++_copyNonce);
+        _copyPending = true;
+        lease = _activeCopy;
+        frame = _committed;
+        return true;
+    }
+
+    internal bool TryConsumeCopy(CopyLease lease, ulong? observedNowNs, out PresentationFrame frame)
+    {
+        frame = Blank(_closed ? FrameKind.Closed : FrameKind.Faulted);
+        if (!_copyPending || lease != _activeCopy) return false;
+        _copyPending = false;
+        if (_closed || _fault != FrameFault.None || !Observe(observedNowNs) || _inFlight ||
+            _pending.Count != 0 || _refreshRequested || lease.Revision != _revision) return false;
+        if (BuildFrame(observedNowNs!.Value) != _committed)
+        {
+            RequestRefresh();
+            return false;
+        }
+        frame = _committed;
+        return true;
+    }
+
+    internal bool CancelCopy(CopyLease lease)
+    {
+        if (!_copyPending || lease != _activeCopy) return false;
+        _copyPending = false;
+        return true;
+    }
+
+    internal bool AdvanceEpoch(long nextEpoch)
+    {
+        if (_closed || _fault != FrameFault.None || nextEpoch <= _epoch) return false;
+        if (!BumpRevision()) return false;
+        _epoch = nextEpoch;
+        _generation = _sequence = _offeredGeneration = _offeredSequence = 0;
+        _generationClosed = false;
+        _offeredGenerationClosed = false;
+        _hasAcceptedStateRevision = false;
+        _acceptedStateRevision = 0;
+        _acceptedState = _acceptedError = null;
+        _report = null;
+        _reportObservedAtOffer = 0;
+        _rejectedAtArrival = false;
+        _sourceRejectedAtArrival = false;
+        _pending.Clear();
+        _committed = Blank(FrameKind.Offline);
+        _refreshRequested = true;
+        return true;
+    }
+
+    internal void TokenFault() => Trip(FrameFault.Token);
+
+    internal void Close()
+    {
+        _closed = true;
+        _pending.Clear();
+        _refreshRequested = false;
+        _copyPending = false;
+        _report = null;
+        _prepared = null;
+        _committed = Blank(FrameKind.Closed);
+    }
+
+    private FrameOffer Enqueue(Pending pending)
+    {
+        if (_pending.Count >= _capacity)
+        {
+            Trip(FrameFault.QueueOverflow);
+            return FrameOffer.Faulted;
+        }
+        if (!BumpRevision()) return FrameOffer.Faulted;
+        _pending.Enqueue(pending);
+        return FrameOffer.Queued;
+    }
+
+    private bool RequestRefresh()
+    {
+        if (_refreshRequested) return true;
+        if (!BumpRevision()) return false;
+        _refreshRequested = true;
+        return true;
+    }
+
+    private bool Observe(ulong? now)
+    {
+        if (now is not ulong value || value == 0 || (_lastObservedNow != 0 && value < _lastObservedNow))
+        {
+            Trip(FrameFault.Clock);
+            return false;
+        }
+        _lastObservedNow = value;
+        if (_report is not null && !_rejectedAtArrival && !_sourceRejectedAtArrival)
+            RecordExpiredSource(_report, _reportObservedAtOffer, value);
+        return RequestRefreshIfChanged(value);
+    }
+
+    private bool RequestRefreshIfChanged(ulong now)
+    {
+        PresentationFrame? lastVisible = _inFlight ? _prepared : _committed;
+        return lastVisible is null || BuildFrame(now) == lastVisible || RequestRefresh();
+    }
+
+    private bool BumpRevision()
+    {
+        if (_revision == long.MaxValue)
+        {
+            Trip(FrameFault.RevisionExhausted);
+            return false;
+        }
+        _revision++;
+        _copyPending = false;
+        return true;
+    }
+
+    private void Trip(FrameFault reason)
+    {
+        if (_closed || _fault != FrameFault.None) return;
+        _fault = reason;
+        _pending.Clear();
+        _refreshRequested = false;
+        _copyPending = false;
+        _prepared = null;
+        _committed = Blank(FrameKind.Faulted);
+    }
+
+    private void Apply(Pending pending, ulong now)
+    {
+        FrameEvent input = pending.Event;
+        if (input.Epoch != _epoch || input.Kind == FrameEventKind.Refresh) return;
+        if (input.Generation < _generation ||
+            (input.Generation == _generation && input.Sequence <= _sequence)) return;
+        if (input.Generation > _generation)
+        {
+            _generation = input.Generation;
+            _sequence = 0;
+            _generationClosed = false;
+            _report = null;
+            _reportObservedAtOffer = 0;
+            _rejectedAtArrival = false;
+            _sourceRejectedAtArrival = false;
+        }
+        if (_generationClosed && input.Kind == FrameEventKind.Status) return;
+        _sequence = input.Sequence;
+        if (input.Kind == FrameEventKind.Disconnected)
+        {
+            _generationClosed = true;
+            _report = null;
+            _reportObservedAtOffer = 0;
+            _rejectedAtArrival = false;
+            _sourceRejectedAtArrival = false;
+        }
+        else if (input.Kind == FrameEventKind.Status)
+        {
+            _report = input.Report;
+            _rejectedAtArrival = pending.RejectedAtArrival;
+            _sourceRejectedAtArrival = pending.SourceRejectedAtArrival;
+            _reportObservedAtOffer = pending.ObservedAtOfferNs;
+            if (_report is not null && !_rejectedAtArrival && !_sourceRejectedAtArrival)
+                RecordExpiredSource(_report, _reportObservedAtOffer, now);
+        }
+    }
+
+    private PresentationFrame BuildFrame(ulong now)
+    {
+        FrameReport? report = _report;
+        if (report is null) return Blank(FrameKind.Offline);
+        if (_rejectedAtArrival || !StatusFresh(report, now)) return Blank(FrameKind.Expired);
+        bool agreed = HasAgreedVersion(report);
+        if (!agreed)
+            return Blank(FrameKind.ReportedOnly) with
+            { ReportedState = report.State, ReportedError = report.ErrorCode };
+
+        bool sourceAccepted = report.SnapshotTimestampNs is ulong source && source != 0 &&
+            source <= report.StatusTimestampNs &&
+            (report.NavigationTimestampNs is not ulong nav || nav == source) &&
+            report.ErrorCode is not ("TELEMETRY_UNAVAILABLE" or "TELEMETRY_STALE" or "GAME_NOT_RUNNING");
+        bool ageValid = Nonnegative(report.AgeS);
+        bool ageWithinBound = WithinReportedAgeBound(report.AgeS, report.StatusTimestampNs, now, MaximumSnapshotAgeNs);
+        bool sourceFresh = sourceAccepted && !_sourceRejectedAtArrival && report.SnapshotTimestampNs is ulong timestamp &&
+            timestamp > _expiredSourceHighWater && timestamp > _unidentifiedStaleBarrier &&
+            timestamp <= now && now - timestamp <= MaximumSnapshotAgeNs && ageWithinBound;
+        bool fresh = sourceFresh && Nonnegative(report.SpeedMps);
+        bool navFresh = sourceFresh &&
+            report.NavigationTimestampNs == report.SnapshotTimestampNs && Nonnegative(report.NavigationTimeS);
+        string? effective = report.ErrorCode ?? (fresh ? null :
+            !sourceAccepted || !ageValid || report.SpeedMps is null ? "TELEMETRY_UNAVAILABLE" : "TELEMETRY_STALE");
+        bool? game = report.ErrorCode == "GAME_NOT_RUNNING" ? false : fresh ? true : (bool?)null;
+        bool? connector = fresh ? true : report.ErrorCode is "TELEMETRY_UNAVAILABLE" or "TELEMETRY_STALE" ? false : (bool?)null;
+        return new PresentationFrame(FrameKind.Current, _epoch, _generation, _sequence,
+            report.State, report.ErrorCode, effective, game, connector,
+            fresh ? report.SpeedMps : null, fresh ? report.SpeedLimitMps : null,
+            fresh ? report.DistanceM : null, sourceFresh && ageValid ? report.AgeS : null,
+            navFresh ? report.NavigationTimeS : null,
+            FilterPerception(report.Perception, report.StatusTimestampNs, now), report.Control);
+    }
+
+    // The watermark is retained across disconnect and epoch changes within this instance.
+    // Only an agreed-version source ordered no later than the observed status envelope
+    // can advance it. A forged but ordered stale source can still deny availability.
+    private void RecordExpiredSource(FrameReport report, ulong observedAtOffer, ulong now)
+    {
+        if (!HasAgreedVersion(report) || _rejectedFutureTimestamps.Contains(report.StatusTimestampNs) ||
+            report.StatusTimestampNs == 0 || report.StatusTimestampNs > observedAtOffer || observedAtOffer > now ||
+            report.SnapshotTimestampNs is not ulong source || source == 0 || source > report.StatusTimestampNs ||
+            (report.NavigationTimestampNs is ulong navigation && navigation != source)) return;
+        bool stale = report.ErrorCode is "TELEMETRY_UNAVAILABLE" or "TELEMETRY_STALE" or "GAME_NOT_RUNNING" ||
+            report.AgeS is double && !WithinReportedAgeBound(report.AgeS, report.StatusTimestampNs, now, MaximumSnapshotAgeNs) ||
+            now - source > MaximumSnapshotAgeNs;
+        if (stale && source > _expiredSourceHighWater) _expiredSourceHighWater = source;
+    }
+
+    private static bool HasAgreedVersion(FrameReport report) =>
+        report.NegotiatedVersion is "1.0" or "1.1" or "1.2" or "1.3" &&
+        string.Equals(report.MessageVersion, report.NegotiatedVersion, StringComparison.Ordinal);
+
+    private static bool HasOrderedSource(FrameReport report) =>
+        report.SnapshotTimestampNs is ulong source && source != 0 && source <= report.StatusTimestampNs &&
+        (report.NavigationTimestampNs is not ulong navigation || navigation == source);
+
+    private static bool HasTelemetryStaleEvidence(FrameReport report, ulong now)
+    {
+        if (report.ErrorCode is "TELEMETRY_UNAVAILABLE" or "TELEMETRY_STALE" or "GAME_NOT_RUNNING") return true;
+        if (report.AgeS is not double age) return false;
+        if (age > MaximumSnapshotAgeNs / 1_000_000_000.0) return true;
+        return report.StatusTimestampNs != 0 && report.StatusTimestampNs <= now &&
+            !WithinReportedAgeBound(age, report.StatusTimestampNs, now, MaximumSnapshotAgeNs);
+    }
+
+    // The reported age is assumed measured no later than the envelope timestamp in the
+    // same clock domain. Passing this lower-bound check is not proof of channel freshness.
+    private static bool WithinReportedAgeBound(double? age, ulong statusNs, ulong now, ulong maximumNs)
+    {
+        if (!Nonnegative(age) || statusNs == 0 || statusNs > now) return false;
+        ulong elapsed = now - statusNs;
+        if (elapsed > maximumNs) return false;
+        ulong remainingNs = maximumNs - elapsed;
+        double remainingSeconds = remainingNs / 1_000_000_000.0;
+        return age <= remainingSeconds;
+    }
+
+    private PresentationFrame Blank(FrameKind kind) => new(kind, _epoch, _generation, _sequence,
+        null, null, null, null, null, null, null, null, null, null, null, null);
+
+    // Assuming the reported age was measured no later than the status envelope in the
+    // same clock domain, reported age plus elapsed envelope time is an age lower bound.
+    // A bound over 150 ms is stale; floating-point rounding limits exact-boundary precision.
+    // A bound within 150 ms does not prove freshness: pre-envelope delay and source truth
+    // remain unknown, as does freshness of any other individual channel.
+    private static FramePerceptionView? FilterPerception(FramePerception? value, ulong statusNs, ulong now)
+    {
+        if (value is null || !WithinReportedAgeBound(value.FrameAgeS, statusNs, now, MaximumPerceptionAgeNs)) return null;
+        bool? manual = !value.ManualInputActive && (!value.InputMonitorHealthy || !value.GameFocused)
+            ? (bool?)null : value.ManualInputActive;
+        return new FramePerceptionView(value.FrameValid, value.GameFocused, value.InputMonitorHealthy,
+            manual, value.FrameValid ? value.LaneConfidence : null, value.FrameValid ? value.FrontClear : null);
+    }
+
+    private static bool StatusFresh(FrameReport report, ulong now) => report.StatusTimestampNs != 0 &&
+        report.StatusTimestampNs <= now && now - report.StatusTimestampNs <= MaximumStatusAgeNs;
+    private static bool Nonnegative(double? value) => value is double number && double.IsFinite(number) && number >= 0;
+    private static bool OptionalNonnegative(double? value) => value is null || Nonnegative(value);
+    private static bool Bounded(string? value) => value is null || value.Length <= MaximumStringLength;
+
+    private static bool IsWellFormed(FrameEvent input)
+    {
+        if (input.Epoch < 1) return false;
+        if (input.Kind == FrameEventKind.Refresh)
+            return input.Generation == 0 && input.Sequence == 0 && input.Report is null;
+        if (input.Kind is not (FrameEventKind.Starting or FrameEventKind.Status or FrameEventKind.Disconnected) ||
+            input.Generation < 1 || input.Sequence < 1) return false;
+        if (input.Kind != FrameEventKind.Status) return input.Report is null;
+        FrameReport? value = input.Report;
+        if (value is null || string.IsNullOrWhiteSpace(value.MessageVersion) || value.MessageVersion.Length > 16 ||
+            value.NegotiatedVersion is { Length: > 16 } || value.StateRevision < 0 || string.IsNullOrWhiteSpace(value.State) ||
+            !Bounded(value.State) || !Bounded(value.ErrorCode) || !OptionalNonnegative(value.AgeS) ||
+            !OptionalNonnegative(value.SpeedMps) || !OptionalNonnegative(value.SpeedLimitMps) ||
+            !OptionalNonnegative(value.DistanceM) || !OptionalNonnegative(value.NavigationTimeS)) return false;
+        if (value.Control is FrameControl control &&
+            (!Bounded(control.Connection) || !Bounded(control.State) || !Bounded(control.Reason))) return false;
+        return value.Perception is not FramePerception p ||
+            (OptionalNonnegative(p.FrameAgeS) && OptionalNonnegative(p.LaneConfidence) && p.LaneConfidence is not > 1.0);
+    }
+}
+
+// Direct-call research probes; not invoked automatically and not registered in a runner.
+internal static class UiAtomicFrameQueueResearchV5Probes
+{
+    private const ulong Now = 1_200_000_000UL;
+
+    internal static void Verify()
+    {
+        FrameReport report = new("1.3", "1.3", "ready", null, 1_100_000_000UL,
+            1_000_000_000UL, 1_000_000_000UL, 0.1, 10, 20, 5000, 300,
+            new FramePerception(true, 0.05, true, true, false, 0.8, true),
+            new FrameControl("connected", "disengaged", "none"), 0);
+
+        var current = new UiAtomicFrameQueueResearchV5(4);
+        PresentationFrame first = Publish(current, Status(1, 1, 1, report), Now);
+        Check(first.Kind == FrameKind.Current && first.SpeedMps == 10 &&
+            first.NavigationTimeS == 300 && first.GameAvailable == true, "fresh frame");
+        Check(Copy(current, Now, out PresentationFrame copied) && copied == first, "copy uses committed frame");
+
+        var copyOnce = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(copyOnce, Status(1, 1, 1, report), Now);
+        Check(copyOnce.TryPrepareCopy(Now, out CopyLease onceLease, out PresentationFrame onceFrame),
+            "prepare immutable copy frame");
+        Check(copyOnce.TryConsumeCopy(onceLease, Now, out PresentationFrame consumed) && consumed == onceFrame &&
+            !copyOnce.TryConsumeCopy(onceLease, Now, out _), "copy lease is consumed only once");
+
+        var copyReentry = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(copyReentry, Status(1, 1, 1, report), Now);
+        Check(copyReentry.TryPrepareCopy(Now, out CopyLease oldCopy, out _), "prepare old copy");
+        Check(copyReentry.Offer(Status(1, 1, 2, report with { SpeedMps = 20 }), Now) == FrameOffer.Queued &&
+            !copyReentry.TryConsumeCopy(oldCopy, Now, out _) &&
+            copyReentry.TryBegin(Now, out FrameLease copyUpdate, out PresentationFrame newCopyFrame) &&
+            newCopyFrame.SpeedMps == 20 && copyReentry.Complete(copyUpdate, Now) &&
+            Copy(copyReentry, Now, out PresentationFrame newCopy) && newCopy == newCopyFrame,
+            "reentrant update revokes an old copy before the OS call");
+
+        var copyAging = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(copyAging, Status(1, 1, 1, report), Now);
+        Check(copyAging.TryPrepareCopy(Now, out CopyLease agingCopy, out _), "prepare copy before expiry");
+        Check(!copyAging.TryConsumeCopy(agingCopy, 1_250_000_001UL, out _) &&
+            copyAging.TryBegin(1_250_000_001UL, out FrameLease agingRender, out PresentationFrame agingFrame) &&
+            agingFrame.SpeedMps is null && copyAging.Complete(agingRender, 1_250_000_001UL),
+            "copy samples clock again and defers stale values");
+
+        var copyOwnerA = new UiAtomicFrameQueueResearchV5(2);
+        var copyOwnerB = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(copyOwnerA, Status(1, 1, 1, report), Now);
+        _ = Publish(copyOwnerB, Status(1, 1, 1, report), Now);
+        Check(copyOwnerA.TryPrepareCopy(Now, out CopyLease copyLeaseA, out _), "prepare first owner's copy");
+        Check(copyOwnerB.TryPrepareCopy(Now, out CopyLease copyLeaseB, out _), "prepare second owner's copy");
+        Check(!copyOwnerA.TryConsumeCopy(copyLeaseB, Now, out _) &&
+            copyOwnerA.TryConsumeCopy(copyLeaseA, Now, out _), "copy leases cannot cross owners");
+        Check(copyOwnerB.TryPrepareCopy(Now, out CopyLease replacementCopy, out _) &&
+            !copyOwnerB.TryConsumeCopy(copyLeaseB, Now, out _) &&
+            copyOwnerB.TryConsumeCopy(replacementCopy, Now, out _), "new preparation revokes old copy lease");
+
+        var copyEpoch = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(copyEpoch, Status(1, 1, 1, report), Now);
+        Check(copyEpoch.TryPrepareCopy(Now, out CopyLease priorEpochCopy, out _), "prepare epoch copy");
+        Check(copyEpoch.AdvanceEpoch(2) && !copyEpoch.TryConsumeCopy(priorEpochCopy, Now, out _),
+            "epoch advance revokes copy lease");
+
+        var reentry = new UiAtomicFrameQueueResearchV5(4);
+        Check(reentry.Offer(Status(1, 1, 1, report), Now) == FrameOffer.Queued, "queue first");
+        Check(reentry.TryBegin(Now, out FrameLease stale, out _), "begin first");
+        Check(reentry.Offer(Status(1, 2, 2, report with { SpeedMps = 20 }), Now) == FrameOffer.Queued,
+            "queue newer generation");
+        Check(!reentry.IsLive(stale, Now) && !Copy(reentry, Now, out _) && !reentry.Complete(stale, Now),
+            "reentry revokes lease and defers copy");
+        Check(reentry.TryBegin(Now, out FrameLease latest, out PresentationFrame newer) &&
+            newer.Generation == 2 && newer.SpeedMps == 20 && reentry.Complete(latest, Now), "publish newer generation");
+        Check(Copy(reentry, Now, out PresentationFrame latestCopy) && latestCopy == newer, "copy newest frame");
+
+        var lowerBound = new UiAtomicFrameQueueResearchV5(2);
+        FrameReport ageAlreadyOld = report with { AgeS = 0.24 };
+        PresentationFrame agedAtArrival = Publish(lowerBound, Status(1, 1, 1, ageAlreadyOld), 1_120_000_000UL);
+        Check(agedAtArrival.Kind == FrameKind.Current && agedAtArrival.SpeedMps is null &&
+            agedAtArrival.NavigationTimeS is null && agedAtArrival.CopyAgeS is null &&
+            agedAtArrival.EffectiveError == "TELEMETRY_STALE", "reported age plus elapsed status time exceeds 250 ms");
+        Check(Publish(lowerBound, Status(1, 1, 2, report with { AgeS = 0.01 }), 1_120_000_000UL).SpeedMps is null,
+            "a source rejected by the age lower bound cannot revive with a smaller reported age");
+        FrameReport sourceAfterAge = report with { StatusTimestampNs = 1_120_000_000UL,
+            SnapshotTimestampNs = 1_110_000_000UL, NavigationTimestampNs = 1_110_000_000UL, AgeS = 0.01 };
+        Check(Publish(lowerBound, Status(1, 1, 3, sourceAfterAge), 1_130_000_000UL).SpeedMps == 10,
+            "a newer source can recover after age-bound expiry");
+
+        var unidentifiedStale = new UiAtomicFrameQueueResearchV5(2);
+        FrameReport noSource = report with { ErrorCode = "TELEMETRY_STALE", SnapshotTimestampNs = null,
+            NavigationTimestampNs = null };
+        _ = Publish(unidentifiedStale, Status(1, 1, 1, noSource), 1_120_000_000UL);
+        Check(unidentifiedStale.AdvanceEpoch(2), "advance epoch with retained stale barrier");
+        FrameReport beforeBarrier = report with { StatusTimestampNs = 1_130_000_000UL, AgeS = 0.01 };
+        Check(Publish(unidentifiedStale, Status(2, 1, 1, beforeBarrier), 1_140_000_000UL).SpeedMps is null,
+            "a previously unidentified stale source cannot reappear across an epoch");
+        FrameReport afterBarrier = report with { StatusTimestampNs = 1_150_000_000UL,
+            SnapshotTimestampNs = 1_110_000_000UL, NavigationTimestampNs = 1_110_000_000UL, AgeS = 0.01 };
+        Check(Publish(unidentifiedStale, Status(2, 1, 2, afterBarrier), 1_160_000_000UL).SpeedMps == 10,
+            "a source newer than the unidentified stale barrier can recover");
+
+        foreach (string unavailableCode in new[] { "TELEMETRY_STALE", "TELEMETRY_UNAVAILABLE", "GAME_NOT_RUNNING" })
+        {
+            var noSourceByCode = new UiAtomicFrameQueueResearchV5(2);
+            FrameReport missingSource = report with { ErrorCode = unavailableCode, SnapshotTimestampNs = null,
+                NavigationTimestampNs = null };
+            _ = Publish(noSourceByCode, Status(1, 1, 1, missingSource), 1_120_000_000UL);
+            FrameReport olderSource = report with { StatusTimestampNs = 1_130_000_000UL, AgeS = 0.01, StateRevision = 1 };
+            Check(Publish(noSourceByCode, Status(1, 1, 2, olderSource), 1_140_000_000UL).SpeedMps is null,
+                "missing-source unavailable evidence retains barrier " + unavailableCode);
+            FrameReport newerSource = report with { StatusTimestampNs = 1_150_000_000UL,
+                SnapshotTimestampNs = 1_110_000_000UL, NavigationTimestampNs = 1_110_000_000UL,
+                AgeS = 0.01, StateRevision = 1 };
+            Check(Publish(noSourceByCode, Status(1, 1, 3, newerSource), 1_160_000_000UL).SpeedMps == 10,
+                "a newer source recovers after missing-source evidence " + unavailableCode);
+        }
+
+        var missingSourceAge = new UiAtomicFrameQueueResearchV5(2);
+        FrameReport missingAgedSource = report with { SnapshotTimestampNs = null,
+            NavigationTimestampNs = null, AgeS = 0.24 };
+        _ = Publish(missingSourceAge, Status(1, 1, 1, missingAgedSource), 1_120_000_000UL);
+        Check(Publish(missingSourceAge, Status(1, 1, 2, beforeBarrier), 1_140_000_000UL).SpeedMps is null,
+            "missing-source age lower bound establishes a barrier even without an error code");
+        Check(Publish(missingSourceAge, Status(1, 1, 3, afterBarrier), 1_160_000_000UL).SpeedMps == 10,
+            "strictly newer source recovers after missing-source age evidence");
+
+        var untrustedStale = new UiAtomicFrameQueueResearchV5(2);
+        Check(untrustedStale.Offer(Status(1, 1, 1, noSource with { StatusTimestampNs = 1_230_000_000UL }), Now) ==
+            FrameOffer.Faulted && untrustedStale.Fault == FrameFault.UntrustedStaleEvidence,
+            "future unidentified stale evidence fails closed rather than poisoning a barrier");
+        var untrustedKnownStale = new UiAtomicFrameQueueResearchV5(2);
+        Check(untrustedKnownStale.Offer(Status(1, 1, 1, report with { StatusTimestampNs = 1_230_000_000UL,
+            ErrorCode = "TELEMETRY_STALE" }), Now) == FrameOffer.Faulted &&
+            untrustedKnownStale.Fault == FrameFault.UntrustedStaleEvidence,
+            "future known-source stale evidence also fails closed");
+        var untrustedMissingAge = new UiAtomicFrameQueueResearchV5(2);
+        Check(untrustedMissingAge.Offer(Status(1, 1, 1, missingAgedSource with
+            { StatusTimestampNs = 0, AgeS = 0.26 }), Now) == FrameOffer.Faulted &&
+            untrustedMissingAge.Fault == FrameFault.UntrustedStaleEvidence,
+            "missing-source stale age with a zero envelope fails closed");
+
+        var staleBarrierReentry = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(staleBarrierReentry, Status(1, 1, 1, report), Now);
+        Check(staleBarrierReentry.TryPrepareCopy(Now, out CopyLease beforeStale, out _), "prepare copy before stale evidence");
+        Check(staleBarrierReentry.Offer(Status(1, 1, 1, noSource with { StatusTimestampNs = 1_150_000_000UL,
+            StateRevision = 1 }), Now) ==
+            FrameOffer.Rejected && !staleBarrierReentry.TryConsumeCopy(beforeStale, Now, out _) &&
+            staleBarrierReentry.TryBegin(Now, out FrameLease staleRefresh, out PresentationFrame staleFrame) &&
+            staleFrame.SpeedMps is null && staleBarrierReentry.Complete(staleRefresh, Now),
+            "unidentified stale evidence with an old token revokes an existing copy and requests refresh");
+
+        foreach (string unavailableCode in new[] { "TELEMETRY_UNAVAILABLE", "GAME_NOT_RUNNING" })
+        {
+            var oldMissingCode = new UiAtomicFrameQueueResearchV5(2);
+            _ = Publish(oldMissingCode, Status(1, 1, 1, report), Now);
+            FrameReport oldMissing = report with { ErrorCode = unavailableCode, StatusTimestampNs = 1_150_000_000UL,
+                SnapshotTimestampNs = null, NavigationTimestampNs = null, StateRevision = 1 };
+            Check(oldMissingCode.Offer(Status(1, 1, 1, oldMissing), Now) == FrameOffer.Rejected &&
+                oldMissingCode.TryBegin(Now, out FrameLease oldMissingRefresh, out PresentationFrame oldMissingFrame) &&
+                oldMissingFrame.SpeedMps is null && oldMissingCode.Complete(oldMissingRefresh, Now),
+                "old-sequence missing-source evidence retains barrier " + unavailableCode);
+        }
+        var oldMissingAge = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(oldMissingAge, Status(1, 1, 1, report), Now);
+        Check(oldMissingAge.Offer(Status(1, 1, 1, missingAgedSource), Now) == FrameOffer.Rejected &&
+            oldMissingAge.TryBegin(Now, out FrameLease oldAgeRefresh, out PresentationFrame oldAgeFrame) &&
+            oldAgeFrame.SpeedMps is null && oldMissingAge.Complete(oldAgeRefresh, Now),
+            "old-sequence missing-source age evidence also retains a barrier");
+
+        var knownStaleOldSequence = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(knownStaleOldSequence, Status(1, 1, 1, report), Now);
+        Check(knownStaleOldSequence.TryPrepareCopy(Now, out CopyLease beforeKnownStale, out _),
+            "prepare copy before old-sequence known-source stale evidence");
+        FrameReport knownStale = report with { ErrorCode = "TELEMETRY_STALE", StateRevision = 1 };
+        Check(knownStaleOldSequence.Offer(Status(1, 1, 1, knownStale), Now) == FrameOffer.Rejected &&
+            !knownStaleOldSequence.TryConsumeCopy(beforeKnownStale, Now, out _) &&
+            knownStaleOldSequence.TryBegin(Now, out FrameLease knownRefresh, out PresentationFrame knownFrame) &&
+            knownFrame.SpeedMps is null && knownStaleOldSequence.Complete(knownRefresh, Now),
+            "old-sequence known-source stale evidence revokes a copy and refreshes the frame");
+        FrameReport knownSameSource = report with { StatusTimestampNs = 1_110_000_000UL, StateRevision = 2 };
+        Check(Publish(knownStaleOldSequence, Status(1, 1, 2, knownSameSource), Now).SpeedMps is null,
+            "known stale source cannot revive in a later sequence");
+
+        var knownStaleRender = new UiAtomicFrameQueueResearchV5(2);
+        Check(knownStaleRender.Offer(Status(1, 1, 1, report), Now) == FrameOffer.Queued &&
+            knownStaleRender.TryBegin(Now, out FrameLease beforeKnownRender, out _) &&
+            knownStaleRender.Offer(Status(1, 1, 1, knownStale), Now) == FrameOffer.Rejected &&
+            !knownStaleRender.IsLive(beforeKnownRender, Now) && !knownStaleRender.Complete(beforeKnownRender, Now) &&
+            knownStaleRender.TryBegin(Now, out FrameLease knownRenderRefresh, out PresentationFrame knownRenderFrame) &&
+            knownRenderFrame.SpeedMps is null && knownStaleRender.Complete(knownRenderRefresh, Now),
+            "old-sequence known-source stale evidence revokes an in-flight render lease");
+
+        var staleRollback = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(staleRollback, Status(1, 1, 1, report), Now);
+        FrameReport olderEnvelopeStale = report with { StatusTimestampNs = 1_090_000_000UL,
+            ErrorCode = "TELEMETRY_STALE", StateRevision = 1 };
+        Check(Publish(staleRollback, Status(1, 1, 2, olderEnvelopeStale), Now).Kind == FrameKind.Expired,
+            "stale evidence with a rolled-back envelope is not presented");
+        Check(Publish(staleRollback, Status(1, 1, 3, knownSameSource), Now).SpeedMps is null,
+            "rolled-back stale envelope still prevents same-source revival");
+
+        var mismatch = new UiAtomicFrameQueueResearchV5(2);
+        PresentationFrame unverified = Publish(mismatch,
+            Status(1, 1, 1, report with { NegotiatedVersion = "1.2" }), Now);
+        Check(unverified.Kind == FrameKind.ReportedOnly && unverified.ReportedState == "ready" &&
+            unverified.SpeedMps is null && unverified.Control is null && unverified.Perception is null,
+            "version mismatch withholds observations");
+
+        foreach (string code in new[] { "TELEMETRY_UNAVAILABLE", "TELEMETRY_STALE", "GAME_NOT_RUNNING" })
+        {
+            var veto = new UiAtomicFrameQueueResearchV5(2);
+            PresentationFrame unavailable = Publish(veto, Status(1, 1, 1, report with { ErrorCode = code }), Now);
+            Check(unavailable.ReportedError == code && unavailable.SpeedMps is null &&
+                unavailable.NavigationTimeS is null, "reported telemetry veto " + code);
+        }
+        var otherError = new UiAtomicFrameQueueResearchV5(2);
+        PresentationFrame controlIssue = Publish(otherError,
+            Status(1, 1, 1, report with { ErrorCode = "CONTROL_UNAVAILABLE" }), Now);
+        Check(controlIssue.SpeedMps == 10 && controlIssue.NavigationTimeS == 300,
+            "control unavailability alone does not veto telemetry");
+
+        var future = new UiAtomicFrameQueueResearchV5(2);
+        FrameReport ahead = report with { StatusTimestampNs = 1_230_000_000UL };
+        Check(future.Offer(Status(1, 1, 1, ahead), Now) == FrameOffer.Queued, "queue future report");
+        Check(future.TryBegin(1_240_000_000UL, out FrameLease futureLease, out PresentationFrame rejected) &&
+            rejected.Kind == FrameKind.Expired && rejected.SpeedMps is null && future.Complete(futureLease, 1_240_000_000UL),
+            "future report does not revive when clock catches up");
+
+        var boundary = new UiAtomicFrameQueueResearchV5(4);
+        _ = Publish(boundary, Status(1, 1, 1, report), 1_250_000_000UL);
+        Check(Copy(boundary, 1_250_000_000UL, out PresentationFrame exact) && exact.SpeedMps == 10,
+            "250 ms inclusive");
+        Check(!Copy(boundary, 1_250_000_001UL, out _) &&
+            boundary.TryBegin(1_250_000_001UL, out FrameLease expiredLease, out PresentationFrame expired) &&
+            expired.SpeedMps is null && expired.NavigationTimeS is null && boundary.Complete(expiredLease, 1_250_000_001UL),
+            "copy defers and refreshes after 250 ms");
+
+        var single = new UiAtomicFrameQueueResearchV5(1);
+        Check(single.Offer(Status(1, 1, 1, report), Now) == FrameOffer.Queued, "queue one-slot status");
+        Check(single.TryBegin(Now, out FrameLease singleLease, out _), "one-slot in-flight status");
+        for (int i = 0; i < 8; i++) Check(!Copy(single, Now, out _), "in-flight copy defers");
+        Check(single.Fault == FrameFault.None && single.PendingCount == 0 && single.RefreshPending &&
+            !single.Complete(singleLease, Now), "copies coalesce without consuming the slot");
+        Check(single.TryBegin(Now, out FrameLease singleRefresh, out PresentationFrame singleFrame) &&
+            singleFrame.SpeedMps == 10 && single.Complete(singleRefresh, Now), "coalesced refresh completes");
+
+        var full = new UiAtomicFrameQueueResearchV5(1);
+        Check(full.Offer(Status(1, 1, 1, report), Now) == FrameOffer.Queued, "fill one status slot");
+        for (int i = 0; i < 8; i++) Check(!Copy(full, Now, out _), "full-queue copy defers");
+        Check(full.Fault == FrameFault.None && full.PendingCount == 1 && full.RefreshPending &&
+            full.TryBegin(Now, out FrameLease fullLease, out PresentationFrame fullFrame) &&
+            fullFrame.SpeedMps == 10 && full.Complete(fullLease, Now), "copy does not overflow a full queue");
+
+        var epochSlot = new UiAtomicFrameQueueResearchV5(1);
+        Check(epochSlot.AdvanceEpoch(2) && epochSlot.RefreshPending && epochSlot.PendingCount == 0 &&
+            epochSlot.Offer(Status(2, 1, 1, report), Now) == FrameOffer.Queued &&
+            epochSlot.Fault == FrameFault.None && epochSlot.TryBegin(Now, out FrameLease epochSlotLease,
+                out PresentationFrame epochSlotFrame) && epochSlotFrame.SpeedMps == 10 &&
+            epochSlot.Complete(epochSlotLease, Now), "epoch refresh leaves one status slot available");
+
+        var rejectedClock = new UiAtomicFrameQueueResearchV5(2);
+        FrameEvent firstEvent = Status(1, 1, 1, report);
+        Check(rejectedClock.Offer(firstEvent, Now) == FrameOffer.Queued, "queue late-stale-event probe");
+        Check(rejectedClock.TryBegin(Now, out FrameLease timeLease, out _), "start lease before late stale event");
+        Check(rejectedClock.Offer(firstEvent, 1_300_000_000UL) == FrameOffer.Rejected &&
+            !rejectedClock.IsLive(timeLease, 1_300_000_000UL) &&
+            !rejectedClock.Complete(timeLease, 1_300_000_000UL) &&
+            rejectedClock.TryBegin(1_300_000_000UL, out FrameLease timeRefresh, out PresentationFrame timeFrame) &&
+            timeFrame.SpeedMps is null && rejectedClock.Complete(timeRefresh, 1_300_000_000UL),
+            "rejected old sequence still revokes frame expired at the observed time");
+
+        var completionClock = new UiAtomicFrameQueueResearchV5(2);
+        Check(completionClock.Offer(firstEvent, Now) == FrameOffer.Queued, "queue completion-time probe");
+        Check(completionClock.TryBegin(Now, out FrameLease lateLease, out _), "start completion-time clock probe");
+        Check(!completionClock.Complete(lateLease, 1_300_000_000UL) && completionClock.RefreshPending &&
+            completionClock.TryBegin(1_300_000_000UL, out FrameLease lateRefresh, out PresentationFrame lateFrame) &&
+            lateFrame.SpeedMps is null && completionClock.Complete(lateRefresh, 1_300_000_000UL),
+            "completion samples clock and cannot publish an expired candidate");
+
+        var staleReplay = new UiAtomicFrameQueueResearchV5(4);
+        _ = Publish(staleReplay, Status(1, 1, 1, report with { ErrorCode = "TELEMETRY_STALE" }), Now);
+        PresentationFrame sameSource = Publish(staleReplay, Status(1, 1, 2, report with { StateRevision = 1 }), Now);
+        Check(sameSource.SpeedMps is null && sameSource.NavigationTimeS is null && sameSource.CopyAgeS is null,
+            "a source previously reported stale cannot revive");
+        FrameReport advancedSource = report with { StatusTimestampNs = 1_120_000_000UL,
+            SnapshotTimestampNs = 1_050_000_000UL, NavigationTimestampNs = 1_050_000_000UL, StateRevision = 1 };
+        Check(Publish(staleReplay, Status(1, 1, 3, advancedSource), Now).SpeedMps == 10,
+            "a newer ordered source can recover");
+
+        var ordering = new UiAtomicFrameQueueResearchV5(4);
+        _ = Publish(ordering, Status(1, 1, 1, advancedSource), Now);
+        FrameReport olderStatus = report with { StatusTimestampNs = 1_090_000_000UL };
+        Check(Publish(ordering, Status(1, 1, 2, olderStatus), Now).Kind == FrameKind.Expired,
+            "newer sequence cannot revive an older status timestamp");
+        FrameReport newerStatusOlderSource = report with { StatusTimestampNs = 1_130_000_000UL, StateRevision = 1 };
+        PresentationFrame replayedSource = Publish(ordering, Status(1, 1, 3, newerStatusOlderSource), Now);
+        Check(replayedSource.Kind == FrameKind.Current && replayedSource.SpeedMps is null &&
+            replayedSource.NavigationTimeS is null, "newer status cannot revive an older source timestamp");
+        Check(ordering.AdvanceEpoch(2) && ordering.Offer(Status(2, 1, 1, olderStatus), Now) == FrameOffer.Queued &&
+            ordering.TryBegin(Now, out FrameLease orderedEpochLease, out PresentationFrame orderedEpochFrame) &&
+            orderedEpochFrame.Kind == FrameKind.Expired && ordering.Complete(orderedEpochLease, Now),
+            "status watermark survives epoch advance");
+
+        var pendingDisconnect = new UiAtomicFrameQueueResearchV5(4);
+        FrameReport invalidAfterClose = report with { StatusTimestampNs = Now,
+            SnapshotTimestampNs = 1_190_000_000UL, NavigationTimestampNs = 1_190_000_000UL };
+        Check(pendingDisconnect.Offer(Status(1, 1, 1, report), Now) == FrameOffer.Queued &&
+            pendingDisconnect.Offer(new FrameEvent(FrameEventKind.Disconnected, 1, 1, 2), Now) == FrameOffer.Queued &&
+            pendingDisconnect.Offer(Status(1, 1, 3, invalidAfterClose), Now) == FrameOffer.Rejected &&
+            pendingDisconnect.Offer(Status(1, 2, 4, report), Now) == FrameOffer.Queued &&
+            pendingDisconnect.TryBegin(Now, out FrameLease disconnectLease, out PresentationFrame afterDisconnect) &&
+            afterDisconnect.Generation == 2 && afterDisconnect.SpeedMps == 10 &&
+            pendingDisconnect.Complete(disconnectLease, Now),
+            "status behind a pending disconnect cannot poison the next generation watermark");
+
+        var repeatedFuture = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(repeatedFuture, Status(1, 1, 1, ahead), Now);
+        PresentationFrame caughtUp = Publish(repeatedFuture, Status(1, 1, 2, ahead), 1_240_000_000UL);
+        Check(caughtUp.Kind == FrameKind.Expired && caughtUp.SpeedMps is null,
+            "a resent rejected future status stays rejected");
+        Check(repeatedFuture.AdvanceEpoch(2) &&
+            repeatedFuture.Offer(Status(2, 1, 1, ahead), 1_250_000_000UL) == FrameOffer.Queued &&
+            repeatedFuture.TryBegin(1_250_000_000UL, out FrameLease replayEpoch, out PresentationFrame replayEpochFrame) &&
+            replayEpochFrame.Kind == FrameKind.Expired && repeatedFuture.Complete(replayEpoch, 1_250_000_000UL),
+            "future timestamp quarantine survives epoch advance");
+
+        var futureOldToken = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(futureOldToken, Status(1, 1, 1, report), Now);
+        Check(futureOldToken.Offer(Status(1, 1, 1, ahead), Now) == FrameOffer.Rejected,
+            "old sequence with future timestamp is rejected");
+        Check(Publish(futureOldToken, Status(1, 1, 2, ahead), 1_240_000_000UL).Kind == FrameKind.Expired,
+            "a future timestamp observed on an old token remains quarantined after clock catch-up");
+
+        var revisions = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(revisions, Status(1, 1, 1, report with { StateRevision = 2 }), Now);
+        FrameReport regressedRevision = report with { StatusTimestampNs = 1_110_000_000UL, StateRevision = 1 };
+        Check(Publish(revisions, Status(1, 1, 2, regressedRevision), Now).Kind == FrameKind.Expired,
+            "a higher receive sequence cannot roll back the state revision in one generation");
+        FrameReport recoveredRevision = report with { StatusTimestampNs = 1_120_000_000UL, StateRevision = 2 };
+        Check(Publish(revisions, Status(1, 1, 3, recoveredRevision), Now).Kind == FrameKind.Current,
+            "the accepted state revision can recover within its generation");
+        FrameReport nextGeneration = report with { StatusTimestampNs = 1_130_000_000UL, StateRevision = 0 };
+        Check(Publish(revisions, Status(1, 2, 1, nextGeneration), Now).Kind == FrameKind.Current,
+            "state revision resets for a new generation with unknown process identity");
+
+        FrameReport revisionSevenFault = report with { State = "fault", ErrorCode = "CONTROL_UNAVAILABLE",
+            StateRevision = 7 };
+        FrameReport revisionSevenReady = report with { StatusTimestampNs = 1_110_000_000UL, StateRevision = 7 };
+
+        var oldSequenceConflict = new UiAtomicFrameQueueResearchV5(2);
+        Check(oldSequenceConflict.Offer(Status(1, 1, 2, revisionSevenReady), Now) == FrameOffer.Queued,
+            "queue ready frame before old-sequence contradiction");
+        Check(oldSequenceConflict.TryBegin(Now, out FrameLease oldConflictLease, out PresentationFrame beforeConflict),
+            "start ready frame before old-sequence contradiction");
+        Check(beforeConflict.ReportedState == "ready" && beforeConflict.SpeedMps == 10,
+            "ready frame contains the previously accepted values");
+        FrameReport olderConflict = revisionSevenFault with { StatusTimestampNs = 1_090_000_000UL };
+        Check(oldSequenceConflict.Offer(Status(1, 1, 1, olderConflict), Now) == FrameOffer.Faulted &&
+            oldSequenceConflict.Fault == FrameFault.StateRevisionConflict &&
+            !oldSequenceConflict.IsLive(oldConflictLease, Now) && !oldSequenceConflict.Complete(oldConflictLease, Now),
+            "old sequence with contradictory equal revision revokes the in-flight frame");
+
+        var oldSequenceCopy = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(oldSequenceCopy, Status(1, 1, 2, revisionSevenReady), Now);
+        Check(oldSequenceCopy.TryPrepareCopy(Now, out CopyLease oldConflictCopy, out _),
+            "prepare copy before old-sequence contradiction");
+        Check(oldSequenceCopy.Offer(Status(1, 1, 1, olderConflict), Now) == FrameOffer.Faulted &&
+            !oldSequenceCopy.TryConsumeCopy(oldConflictCopy, Now, out _),
+            "old-sequence contradiction revokes the copy lease");
+
+        var duplicateSequenceConflict = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(duplicateSequenceConflict, Status(1, 1, 2, revisionSevenReady), Now);
+        Check(duplicateSequenceConflict.Offer(Status(1, 1, 2, olderConflict), Now) == FrameOffer.Faulted &&
+            duplicateSequenceConflict.Fault == FrameFault.StateRevisionConflict,
+            "contradiction with the same event sequence also fails closed");
+
+        var oldExpiredConflict = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(oldExpiredConflict, Status(1, 1, 2, revisionSevenReady), Now);
+        FrameReport expiredConflict = revisionSevenFault with { StatusTimestampNs = 1UL,
+            SnapshotTimestampNs = null, NavigationTimestampNs = null, AgeS = null };
+        Check(oldExpiredConflict.Offer(Status(1, 1, 1, expiredConflict), Now) == FrameOffer.Faulted &&
+            oldExpiredConflict.Fault == FrameFault.StateRevisionConflict,
+            "old but clock-ordered contradiction still faults after status expiry");
+
+        var oldConsistent = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(oldConsistent, Status(1, 1, 2, revisionSevenReady), Now);
+        Check(oldConsistent.Offer(Status(1, 1, 1, revisionSevenReady), Now) == FrameOffer.Rejected &&
+            oldConsistent.Fault == FrameFault.None && Copy(oldConsistent, Now, out _),
+            "old equal revision with the same state and error remains a harmless rejection");
+        Check(oldConsistent.Offer(Status(1, 1, 1, olderConflict with { StateRevision = 6 }), Now) ==
+            FrameOffer.Rejected && oldConsistent.Fault == FrameFault.None && Copy(oldConsistent, Now, out _),
+            "old different revision is rejected without binding it to the newer revision");
+
+        var oldEpochConflict = new UiAtomicFrameQueueResearchV5(2);
+        Check(oldEpochConflict.AdvanceEpoch(2), "advance epoch before conflict isolation probe");
+        _ = Publish(oldEpochConflict, Status(2, 1, 2, revisionSevenReady), Now);
+        Check(oldEpochConflict.Offer(Status(1, 1, 1, olderConflict), Now) == FrameOffer.Rejected &&
+            oldEpochConflict.Fault == FrameFault.None && Copy(oldEpochConflict, Now, out _),
+            "another epoch cannot assert the current generation's revision binding");
+
+        var oldGenerationConflict = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(oldGenerationConflict, Status(1, 2, 2, revisionSevenReady), Now);
+        Check(oldGenerationConflict.Offer(Status(1, 1, 1, olderConflict), Now) == FrameOffer.Rejected &&
+            oldGenerationConflict.Fault == FrameFault.None && Copy(oldGenerationConflict, Now, out _),
+            "another generation cannot assert the current generation's revision binding");
+
+        var futureRevisionConflict = new UiAtomicFrameQueueResearchV5(2);
+        Check(futureRevisionConflict.Offer(Status(1, 1, 2, revisionSevenReady), Now) == FrameOffer.Queued,
+            "queue frame before future-timestamp contradiction");
+        Check(futureRevisionConflict.TryBegin(Now, out FrameLease beforeFutureConflict, out _),
+            "prepare frame before future-timestamp contradiction");
+        FrameReport futureConflict = revisionSevenFault with { StatusTimestampNs = 1_230_000_000UL };
+        Check(futureRevisionConflict.Offer(Status(1, 1, 1, futureConflict), Now) == FrameOffer.Rejected &&
+            futureRevisionConflict.Fault == FrameFault.None && futureRevisionConflict.IsLive(beforeFutureConflict, Now) &&
+            futureRevisionConflict.Complete(beforeFutureConflict, Now),
+            "future-timestamp contradiction is quarantined instead of asserted as revision evidence");
+        Check(Publish(futureRevisionConflict, Status(1, 1, 3, futureConflict), 1_240_000_000UL).Kind == FrameKind.Expired &&
+            futureRevisionConflict.Fault == FrameFault.None,
+            "quarantined future timestamp cannot revive after the clock catches up");
+
+        var revisionConflict = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(revisionConflict, Status(1, 1, 1, revisionSevenFault), Now);
+        Check(revisionConflict.Offer(Status(1, 1, 2, revisionSevenReady), Now) == FrameOffer.Faulted &&
+            revisionConflict.Fault == FrameFault.StateRevisionConflict && !Copy(revisionConflict, Now, out _) &&
+            !revisionConflict.AdvanceEpoch(2), "equal revision with different state and error permanently fails closed");
+
+        var stateOnlyConflict = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(stateOnlyConflict, Status(1, 1, 1, revisionSevenFault), Now);
+        Check(stateOnlyConflict.Offer(Status(1, 1, 2, revisionSevenFault with { State = "ready" }), Now) ==
+            FrameOffer.Faulted && stateOnlyConflict.Fault == FrameFault.StateRevisionConflict,
+            "equal revision with changed state alone fails closed");
+
+        var errorOnlyConflict = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(errorOnlyConflict, Status(1, 1, 1, revisionSevenFault), Now);
+        Check(errorOnlyConflict.Offer(Status(1, 1, 2, revisionSevenFault with { ErrorCode = null }), Now) ==
+            FrameOffer.Faulted && errorOnlyConflict.Fault == FrameFault.StateRevisionConflict,
+            "equal revision with changed error alone fails closed");
+
+        var revisionSameState = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(revisionSameState, Status(1, 1, 1, revisionSevenFault), Now);
+        Check(Publish(revisionSameState, Status(1, 1, 2, revisionSevenFault with { SpeedMps = 20 }), Now).SpeedMps == 20,
+            "equal revision permits a telemetry-only update");
+        Check(Publish(revisionSameState, Status(1, 1, 3, revisionSevenReady with { StateRevision = 8 }), Now).Kind ==
+            FrameKind.Current, "new revision permits a state and error change");
+
+        var revisionNewGeneration = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(revisionNewGeneration, Status(1, 1, 1, revisionSevenFault), Now);
+        Check(Publish(revisionNewGeneration, Status(1, 2, 1, revisionSevenReady), Now).Kind == FrameKind.Current,
+            "equal revision state binding does not cross connection generations");
+
+        var revisionInFlight = new UiAtomicFrameQueueResearchV5(2);
+        Check(revisionInFlight.Offer(Status(1, 1, 1, revisionSevenFault), Now) == FrameOffer.Queued &&
+            revisionInFlight.TryBegin(Now, out FrameLease conflictingRender, out _) &&
+            revisionInFlight.Offer(Status(1, 1, 2, revisionSevenReady), Now) == FrameOffer.Faulted &&
+            !revisionInFlight.IsLive(conflictingRender, Now) && !revisionInFlight.Complete(conflictingRender, Now) &&
+            revisionInFlight.Fault == FrameFault.StateRevisionConflict,
+            "equal revision conflict revokes the in-flight render");
+
+        var revisionRollbackConflict = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(revisionRollbackConflict, Status(1, 1, 1, revisionSevenFault), Now);
+        Check(revisionRollbackConflict.Offer(Status(1, 1, 2, revisionSevenReady with
+            { StatusTimestampNs = 1_090_000_000UL }), Now) == FrameOffer.Faulted &&
+            revisionRollbackConflict.Fault == FrameFault.StateRevisionConflict,
+            "a rolled-back envelope does not bypass equal-revision conflict detection");
+
+        var futurePoison = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(futurePoison, Status(1, 1, 1, report with { StatusTimestampNs = ulong.MaxValue }), Now);
+        Check(Publish(futurePoison, Status(1, 1, 2, report), Now).SpeedMps == 10,
+            "an untrusted extreme future timestamp does not poison ordered watermarks");
+
+        var quarantine = new UiAtomicFrameQueueResearchV5(1);
+        for (int i = 1; i <= 128; i++)
+            _ = Publish(quarantine, Status(1, 1, i, report with { StatusTimestampNs = Now + (ulong)i }), Now);
+        Check(quarantine.Offer(Status(1, 1, 129, report with { StatusTimestampNs = Now + 129 }), Now) == FrameOffer.Faulted &&
+            quarantine.Fault == FrameFault.FutureQuarantineOverflow, "future quarantine is bounded and fails closed");
+
+        var perceptionAge = new UiAtomicFrameQueueResearchV5(2);
+        FrameReport perceived = report with { Perception = report.Perception! with { FrameAgeS = 0.04 } };
+        PresentationFrame perceivedNow = Publish(perceptionAge, Status(1, 1, 1, perceived), Now);
+        Check(perceivedNow.Perception is not null && perceivedNow.SpeedMps == 10, "perception lower bound within limit");
+        Check(!Copy(perceptionAge, 1_210_000_001UL, out _) &&
+            perceptionAge.TryBegin(1_210_000_001UL, out FrameLease perceptionLease, out PresentationFrame agedPerception) &&
+            agedPerception.Perception is null && agedPerception.SpeedMps == 10 &&
+            perceptionAge.Complete(perceptionLease, 1_210_000_001UL),
+            "perception may expire while the telemetry snapshot remains within its separate limit");
+
+        var abandoned = new UiAtomicFrameQueueResearchV5(1);
+        Check(abandoned.Offer(firstEvent, Now) == FrameOffer.Queued &&
+            abandoned.TryBegin(Now, out FrameLease abandonedLease, out _) && abandoned.Abandon(abandonedLease) &&
+            abandoned.Fault == FrameFault.RenderAbandoned && !Copy(abandoned, Now, out _),
+            "abandoning a current partial render fails closed");
+
+        var staleAbandon = new UiAtomicFrameQueueResearchV5(1);
+        Check(staleAbandon.Offer(firstEvent, Now) == FrameOffer.Queued &&
+            staleAbandon.TryBegin(Now, out FrameLease abandonedStale, out _) &&
+            staleAbandon.Offer(Status(1, 2, 2, report), Now) == FrameOffer.Queued &&
+            staleAbandon.Abandon(abandonedStale) && staleAbandon.Fault == FrameFault.None &&
+            staleAbandon.TryBegin(Now, out FrameLease afterAbandon, out PresentationFrame afterAbandonFrame) &&
+            afterAbandonFrame.Generation == 2 && staleAbandon.Complete(afterAbandon, Now),
+            "finally can abandon stale lease and allow queued work to continue");
+
+        var overflow = new UiAtomicFrameQueueResearchV5(2);
+        var refresh = new FrameEvent(FrameEventKind.Refresh, 1, 0, 0);
+        Check(overflow.Offer(new FrameEvent(FrameEventKind.Starting, 1, 1, 1), Now) == FrameOffer.Queued &&
+            overflow.Offer(new FrameEvent(FrameEventKind.Starting, 1, 1, 2), Now) == FrameOffer.Queued &&
+            overflow.Offer(new FrameEvent(FrameEventKind.Starting, 1, 1, 3), Now) == FrameOffer.Faulted &&
+            overflow.Fault == FrameFault.QueueOverflow &&
+            !Copy(overflow, Now, out _), "queue overflow fails closed");
+
+        var clock = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(clock, Status(1, 1, 1, report), Now);
+        Check(!Copy(clock, Now - 1, out _) && clock.Fault == FrameFault.Clock && !clock.AdvanceEpoch(2),
+            "decreasing clock stays latched");
+
+        var lifecycle = new UiAtomicFrameQueueResearchV5(4);
+        _ = Publish(lifecycle, Status(1, 1, 1, report), Now);
+        PresentationFrame disconnected = Publish(lifecycle,
+            new FrameEvent(FrameEventKind.Disconnected, 1, 1, 2), Now);
+        Check(disconnected.Kind == FrameKind.Offline &&
+            lifecycle.Offer(Status(1, 1, 3, report), Now) == FrameOffer.Rejected,
+            "disconnected generation cannot revive");
+        Check(lifecycle.AdvanceEpoch(2) && lifecycle.TryBegin(Now, out FrameLease epochLease,
+            out PresentationFrame epochFrame) && epochFrame.Kind == FrameKind.Offline &&
+            lifecycle.Complete(epochLease, Now) &&
+            lifecycle.Offer(Status(1, 2, 4, report), Now) == FrameOffer.Rejected,
+            "epoch change clears display and rejects old events");
+
+        var staleClock = new UiAtomicFrameQueueResearchV5(2);
+        _ = Publish(staleClock, Status(1, 1, 1, report), Now);
+        Check(staleClock.Offer(Status(1, 1, 1, report), 0) == FrameOffer.Faulted &&
+            staleClock.Fault == FrameFault.Clock, "clock fault is observed before stale token rejection");
+
+        var ownerA = new UiAtomicFrameQueueResearchV5(2);
+        var ownerB = new UiAtomicFrameQueueResearchV5(2);
+        Check(ownerA.Offer(refresh, Now) == FrameOffer.Queued && ownerB.Offer(refresh, Now) == FrameOffer.Queued,
+            "queue leases on two coordinators");
+        Check(ownerA.TryBegin(Now, out FrameLease leaseA, out _), "begin first coordinator");
+        Check(ownerB.TryBegin(Now, out FrameLease leaseB, out _), "begin second coordinator");
+        Check(!ownerA.Complete(leaseB, Now) && ownerA.IsLive(leaseA, Now), "lease cannot cross coordinator instances");
+        ownerA.Close();
+        Check(!ownerA.IsLive(leaseA, Now) && !ownerA.Complete(leaseA, Now) && !Copy(ownerA, Now, out _),
+            "close revokes in-flight lease");
+        ownerB.Close();
+    }
+
+    private static FrameEvent Status(long epoch, long generation, long sequence, FrameReport report) =>
+        new(FrameEventKind.Status, epoch, generation, sequence, report);
+
+    private static PresentationFrame Publish(UiAtomicFrameQueueResearchV5 model, FrameEvent input, ulong now)
+    {
+        Check(model.Offer(input, now) == FrameOffer.Queued, "offer");
+        Check(model.TryBegin(now, out FrameLease lease, out PresentationFrame frame), "begin");
+        Check(model.Complete(lease, now), "complete");
+        return frame;
+    }
+
+    private static bool Copy(UiAtomicFrameQueueResearchV5 model, ulong? now, out PresentationFrame frame)
+    {
+        if (!model.TryPrepareCopy(now, out CopyLease lease, out frame)) return false;
+        try { return model.TryConsumeCopy(lease, now, out frame); }
+        finally { model.CancelCopy(lease); }
+    }
+
+    private static void Check(bool condition, string name)
+    {
+        if (!condition) throw new InvalidOperationException("Research probe failed: " + name);
+    }
+}

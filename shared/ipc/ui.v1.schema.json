@@ -242,6 +242,14 @@
         "navigation_distance_m": {
           "$ref": "#/$defs/nullableNonnegative"
         },
+        "telemetry_snapshot_timestamp_ns": {
+          "$comment": "Edited by: OpenAI-Codex_resume_ui; Edited by: OpenAI-Codex_Responsible: Source_Code",
+          "anyOf": [
+            { "allOf": [ { "$ref": "#/$defs/uint64Decimal" }, { "not": { "const": "0" } } ] },
+            { "type": "null" }
+          ],
+          "description": "Optional v1.3 QPC timestamp of the whole telemetry snapshot. The shared decimal schema limits length only; receivers must independently enforce the uint64 maximum."
+        },
         "navigation_time_s": {
           "$ref": "#/$defs/nullableNonnegative",
           "description": "Optional v1.3 navigation duration in seconds; zero is valid."

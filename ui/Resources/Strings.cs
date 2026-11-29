@@ -1,4 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_resume_ui
+// Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
 using System.Globalization;
 using System.Resources;
@@ -51,6 +53,7 @@ public static class Strings
     public static string EngageUnavailable => Get(nameof(EngageUnavailable));
     public static string AssistReadiness => Get(nameof(AssistReadiness));
     public static string AssistReadinessDetail => Get(nameof(AssistReadinessDetail));
+    public static string PerceptionFreshnessUnknown => Get(nameof(PerceptionFreshnessUnknown));
     public static string FrameCaptureLabel => Get(nameof(FrameCaptureLabel));
     public static string GameFocusLabel => Get(nameof(GameFocusLabel));
     public static string InputMonitoringLabel => Get(nameof(InputMonitoringLabel));
@@ -126,6 +129,7 @@ public static class Strings
     public static string CurrentPage => Get(nameof(CurrentPage));
     public static string ServiceConnected => Get(nameof(ServiceConnected));
     public static string ServiceStatusUnknown => Get(nameof(ServiceStatusUnknown));
+    public static string ProtocolUnverifiedReportFormat => Get(nameof(ProtocolUnverifiedReportFormat));
     public static string Available => Get(nameof(Available));
     public static string Unavailable => Get(nameof(Unavailable));
     public static string DistanceKmFormat => Get(nameof(DistanceKmFormat));

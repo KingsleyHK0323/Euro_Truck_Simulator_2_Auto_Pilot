@@ -1,4 +1,5 @@
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
+<!-- Edited by: OpenAI-Codex_lock_review -->
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -10,5 +11,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../ETS2AP.Ui.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="UiAtomicFrameQueueResearch.cs" />
   </ItemGroup>
 </Project>

@@ -23,7 +23,11 @@ The mapping is `Local\ETS2AP_GameFrame_v1`, with a single-writer semaphore named
 | 44 | 20 | reserved | byte[20] | — | All zero |
 | 64 | 43,200 | pixels | byte[43,200] | RGB bytes | Each channel is 0–255 |
 
+**Implementation note:** For a valid frame, the producer obtains the QPC timestamp before scheduling the GPU copy. It is a conservative lower bound for the source frame's GPU-copy timing, not the exact time pixel copying completed. The timestamp alone does not establish focus, the image contents, or when the underlying pixels were rendered. (Edited by: OpenAI-Codex_Source_Code)
+
 Consumers accept only v1.0 packets with `FRAME_VALID`, known dimensions and pixel format, zero reserved bytes, a stable sequence, and a timestamp no older than 150 ms. A consumer may reuse the same stable snapshot until it becomes stale, but must reject any sequence or timestamp decrease. A missing or invalid mapping, a stale frame, an unknown flag, a future timestamp, or malformed header means no frame is available. Consumers must not assume a fixed publication rate.
+
+The WPF reader retains the highest accepted source timestamp for its lifetime, including across a closed and reopened mapping. A new mapping may restart its sequence, but a source timestamp earlier than that retained value is rejected. (Edited by: OpenAI-Codex_Source_Code)
 
 ## Producer behavior and limits
 

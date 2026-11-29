@@ -31,7 +31,13 @@ Flags are:
 | 2 | MANUAL_INPUT_ACTIVE | A monitored keyboard, mouse, XInput, or changed Raw HID report was observed during the current 250 ms activity window, or a monitored button remains held |
 | 3 | FRAME_VALID | The game window was focused and either a fresh native game frame or a GDI desktop capture succeeded |
 
+The focus flag records the UI tick's foreground observation; it does not prove that a reused native image was captured while the game was focused. (Edited by: OpenAI-Codex_Source_Code)
+
+**Implementation note:** After a background-to-foreground transition, an earlier buffered native image can be published with `GAME_FOCUSED` based on the later UI tick. The flag alone does not establish that image's capture-time focus and must not be treated as validated capture-time focus evidence for production control. (Edited by: OpenAI-Codex_Source_Code)
+
 The producer publishes at approximately 20 Hz; consumers must use timestamps and must not assume a fixed rate. Failed capture publishes a frame with `FRAME_VALID` clear. Loss of the producer, invalid header, stale/future timestamp, repeated sequence, unknown flags, or nonzero reserved bytes means the frame is unavailable and all dependent control outputs must be neutral.
+
+For a valid native image, `timestamp_ns` is the validated `gameframe.v1` source timestamp, including when a stable native sequence is reread. For GDI fallback or an invalid frame, it is the UI tick start time. Consumers must check freshness at the time of use because an accepted image can age during publication or transport. The image timestamp does not prove focus when an earlier native image was captured, independently timestamp physical-input observations, or establish telemetry freshness. (Edited by: OpenAI-Codex_Source_Code)
 
 The image is either a 160 × 90 downsampled native D3D11 back-buffer frame from [gameframe v1](gameframe.v1.md), or a GDI desktop capture of the ETS2 client rectangle when a fresh native frame is unavailable. Neither source is an SDK camera feed. Exclusive-fullscreen, overlays, capture permissions, DPI scaling, DXGI hook compatibility, and other display modes may affect or prevent capture and require runtime verification. Pixel contents are untrusted observations. The current lane-marking estimator is a development prototype; its lane confidence is not a validated road/lane classification. The front-clear heuristic is unvalidated and is disabled by default. It must not authorize control until a detector is validated against representative gameplay and failure cases.
 

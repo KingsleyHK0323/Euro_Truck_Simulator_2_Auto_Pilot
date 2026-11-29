@@ -122,8 +122,8 @@ bool InputPlugin::SetCommand(const InputCommand& command) noexcept {
         auto effective = command;
         if (effective.brake > 0.0f) effective.throttle = 0.0f;
         revision_.fetch_add(1, std::memory_order_acq_rel);
-        packed_command_.store(Pack(effective), std::memory_order_relaxed);
-        command_timestamp_ns_.store(command.timestamp_ns, std::memory_order_relaxed);
+        packed_command_.store(Pack(effective), std::memory_order_release);
+        command_timestamp_ns_.store(command.timestamp_ns, std::memory_order_release);
         last_command_timestamp_ns_ = command.timestamp_ns;
         revision_.fetch_add(1, std::memory_order_release);
         forced_neutral_.store(!command.engaged, std::memory_order_release);
@@ -154,8 +154,8 @@ void InputPlugin::Neutralize() noexcept {
 
 void InputPlugin::NeutralizeLocked() noexcept {
     revision_.fetch_add(1, std::memory_order_acq_rel);
-    packed_command_.store(0, std::memory_order_relaxed);
-    command_timestamp_ns_.store(0, std::memory_order_relaxed);
+    packed_command_.store(0, std::memory_order_release);
+    command_timestamp_ns_.store(0, std::memory_order_release);
     revision_.fetch_add(1, std::memory_order_release);
 }
 
@@ -164,8 +164,8 @@ std::uint64_t InputPlugin::ReadPackedCommand() const noexcept {
     if (forced_neutral_.load(std::memory_order_acquire)) return 0;
     const auto before = revision_.load(std::memory_order_acquire);
     if ((before & 1ULL) != 0) return 0;
-    const auto packed = packed_command_.load(std::memory_order_relaxed);
-    const auto timestamp = command_timestamp_ns_.load(std::memory_order_relaxed);
+    const auto packed = packed_command_.load(std::memory_order_acquire);
+    const auto timestamp = command_timestamp_ns_.load(std::memory_order_acquire);
     const auto after = revision_.load(std::memory_order_acquire);
     if (before != after || (after & 1ULL) != 0 ||
         forced_neutral_.load(std::memory_order_acquire)) return 0;

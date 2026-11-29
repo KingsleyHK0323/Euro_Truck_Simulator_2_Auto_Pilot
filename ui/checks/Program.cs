@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
 using System.Collections;
 using System.Buffers.Binary;
@@ -50,6 +51,9 @@ internal static class Program
             ("Preferences parsing and round trip", CheckPreferences),
             ("Navigation state and shortcuts", CheckNavigation),
             ("UI status protocol", CheckStatusProtocol),
+            ("UI negotiated status version", UiNegotiatedVersionChecks.Run),
+            ("UI telemetry snapshot timestamp", TelemetrySnapshotTimestampChecks.Run), // Edited by: OpenAI-Codex_resume_ui
+            ("UI telemetry presentation model", TelemetryPresentationModelChecks.Run), // Edited by: OpenAI-Codex_resume_ui
             ("UI status freshness", CheckUiStatusFreshness),
             ("UI navigation time and freshness", CheckNavigationTimeStatus),
             ("UI QPC nanosecond clock", CheckUiQpcNanoseconds),
@@ -58,6 +62,7 @@ internal static class Program
             ("UI native control status", CheckNativeControlStatus),
             ("Raw input safety state", CheckRawInputSafetyState),
             ("Physical input bridge protocol", CheckPhysicalInputBridgeProtocol),
+            ("Physical input v2 isolated codec", PhysicalInputV2Checks.Run),
             ("Windows canonical peer paths", CheckWindowsCanonicalPeerPaths),
             ("Perception frame protocol", CheckPerceptionFrameProtocol),
             ("Bundled Python service launch and restart policy", CheckPythonServiceLaunchConfiguration),
@@ -92,9 +97,10 @@ internal static class Program
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var client = new UiPipeClient(trustedPythonImage);
         var observed = new TaskCompletionSource<UiStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
-        client.StatusChanged += status =>
+        client.StatusChanged += e =>
         {
-            if (status is not null) observed.TrySetResult(status);
+            if (e.Kind == PipeEventKind.Status && e.Status is UiStatus status)
+                observed.TrySetResult(status);
         };
         Task run = client.RunAsync(cancellation.Token);
         try
@@ -106,7 +112,7 @@ internal static class Program
         }
         catch (OperationCanceledException)
         {
-            Console.Error.WriteLine($"FAIL UI pipe smoke: no valid status within five seconds ({client.LastFailure ?? "none"}).");
+            Console.Error.WriteLine($"FAIL UI pipe smoke: no valid status within five seconds (receive: {client.LastFailure ?? "none"}; notification: {client.LastNotificationFailure ?? "none"}).");
             return 1;
         }
         finally
@@ -283,7 +289,7 @@ internal static class Program
 
     private static void CheckNavigationTimeStatus()
     {
-        const string valid = """{"type":"status","version":"1.3","id":"p-3","timestamp":"1100000000","payload":{"state":"fault","error_code":"CONTROL_UNAVAILABLE","state_revision":0,"telemetry":{"speed_mps":10,"speed_limit_mps":20,"navigation_distance_m":1250,"telemetry_age_s":0.1,"navigation_time_s":3723.9,"navigation_time_sample_timestamp_ns":"1000000000"}}}""";
+        const string valid = """{"type":"status","version":"1.3","id":"p-3","timestamp":"1100000000","payload":{"state":"fault","error_code":"CONTROL_UNAVAILABLE","state_revision":0,"telemetry":{"speed_mps":10,"speed_limit_mps":20,"navigation_distance_m":1250,"telemetry_age_s":0.1,"telemetry_snapshot_timestamp_ns":"1000000000","navigation_time_s":3723.9,"navigation_time_sample_timestamp_ns":"1000000000"}}}""";
         UiStatus decoded = UiStatusProtocol.ParseStatus(Encoding.UTF8.GetBytes(valid));
         PropertyInfo? timeProperty = typeof(UiStatus).GetProperty("NavigationTimeS");
         Require(timeProperty is not null, "Navigation duration was not exposed.");
@@ -308,15 +314,21 @@ internal static class Program
         Require(Render(1_500_000_000) is null,
             "Non-status traffic must not keep old navigation data visible.");
 
-        string newer = valid.Replace("\"timestamp\":\"1100000000\"", "\"timestamp\":\"1210000000\"")
+        string newer = valid.Replace("\"timestamp\":\"1100000000\"", "\"timestamp\":\"1560000000\"")
             .Replace("\"navigation_time_s\":3723.9", "\"navigation_time_s\":75")
             .Replace("\"navigation_time_sample_timestamp_ns\":\"1000000000\"",
-                     "\"navigation_time_sample_timestamp_ns\":\"1200000000\"");
+                     "\"navigation_time_sample_timestamp_ns\":\"1550000000\"");
+        newer = newer.Replace("\"telemetry_snapshot_timestamp_ns\":\"1000000000\"", "\"telemetry_snapshot_timestamp_ns\":\"1550000000\"");
+        newer = newer.Replace("\"telemetry_age_s\":0.1", "\"telemetry_age_s\":0.01");
         Set(Decode(newer));
-        Require(Render(1_260_000_000) == "0:01:15",
+        Require(Render(1_570_000_000) == "0:01:15",
             "An earlier sample's expiry cleared a newer fresh status.");
         Set(null);
-        Require(Render(1_260_000_000) is null, "Disconnect did not clear navigation time.");
+        Require(Render(1_570_000_000) is null, "Disconnect did not clear navigation time.");
+        Set(Decode(newer));
+        Require(Render(1_570_000_000) == "0:01:15", "Healthy reconnect did not display a fresh sample.");
+
+        display = Activator.CreateInstance(displayType!, nonPublic: true)!;
 
         Set(Decode(valid.Replace("\"navigation_time_s\":3723.9", "\"navigation_time_s\":0")));
         Require(Render(1_100_000_000) == "0:00:00", "Zero seconds must remain available.");
@@ -331,6 +343,7 @@ internal static class Program
 
         string legacy = valid.Replace("\"version\":\"1.3\"", "\"version\":\"1.2\"")
             .Replace(",\"navigation_time_s\":3723.9,\"navigation_time_sample_timestamp_ns\":\"1000000000\"", "");
+        legacy = legacy.Replace(",\"telemetry_snapshot_timestamp_ns\":\"1000000000\"", "");
         Set(Decode(legacy));
         Require(Render(1_100_000_000) is null, "A legacy message without navigation time must be unavailable.");
         Set(Decode(valid.Replace("\"navigation_time_s\":3723.9", "\"navigation_time_s\":-1")));
@@ -349,11 +362,15 @@ internal static class Program
         Set(Decode(valid.Replace(",\"navigation_time_sample_timestamp_ns\":\"1000000000\"", "")));
         Require(Render(1_100_000_000) is null, "A missing sample timestamp was displayed.");
         Set(Decode(valid.Replace("\"navigation_time_sample_timestamp_ns\":\"1000000000\"",
-                                 "\"navigation_time_sample_timestamp_ns\":\"1200000000\"")));
+                                 "\"navigation_time_sample_timestamp_ns\":\"1200000000\"")
+                        .Replace("\"telemetry_snapshot_timestamp_ns\":\"1000000000\"",
+                                 "\"telemetry_snapshot_timestamp_ns\":\"1200000000\"")));
         Require(Render(1_300_000_000) is null, "A sample newer than its message was displayed.");
         Set(Decode(valid.Replace("\"timestamp\":\"1100000000\"", "\"timestamp\":\"1400000000\"")
                         .Replace("\"navigation_time_sample_timestamp_ns\":\"1000000000\"",
-                                 "\"navigation_time_sample_timestamp_ns\":\"1200000000\"")));
+                                 "\"navigation_time_sample_timestamp_ns\":\"1200000000\"")
+                        .Replace("\"telemetry_snapshot_timestamp_ns\":\"1000000000\"",
+                                 "\"telemetry_snapshot_timestamp_ns\":\"1200000000\"")));
         Require(Render(1_300_000_000) is null, "A message from the future was displayed.");
         Require(Reject(valid.Replace("\"timestamp\":\"1100000000\"", "\"timestamp\":\"-1\"")),
             "An invalid envelope timestamp was accepted.");

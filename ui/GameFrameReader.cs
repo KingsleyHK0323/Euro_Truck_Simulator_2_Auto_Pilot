@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_Source_Code
 using System.Buffers.Binary;
 using System.IO;
 using System.IO.MemoryMappedFiles;
@@ -23,9 +24,14 @@ internal sealed class GameFrameReader : IDisposable
     private ulong _retryAfterNs;
     private ulong _lastSequence;
     private ulong _lastTimestampNs;
+    // A new mapping can restart the sequence, but not the source clock for this reader.
+    private ulong _sourceTimestampHighWaterNs;
+
+    internal ulong? LastSourceTimestampNs { get; private set; }
 
     internal bool TryRead(byte[] rgb, ulong nowNs)
     {
+        LastSourceTimestampNs = null;
         if (rgb.Length != PixelBytes || nowNs == 0) return false;
         if (_view is null && !TryOpen(nowNs)) return false;
 
@@ -61,9 +67,12 @@ internal sealed class GameFrameReader : IDisposable
                 return false;
             if (firstSequence == _lastSequence && timestampNs != _lastTimestampNs)
                 return false;
+            if (timestampNs < _sourceTimestampHighWaterNs) return false;
             packet.Slice(HeaderSize, PixelBytes).CopyTo(rgb);
             _lastSequence = firstSequence;
             _lastTimestampNs = timestampNs;
+            _sourceTimestampHighWaterNs = timestampNs;
+            LastSourceTimestampNs = timestampNs;
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -96,6 +105,7 @@ internal sealed class GameFrameReader : IDisposable
 
     private void CloseMapping()
     {
+        LastSourceTimestampNs = null;
         _view?.Dispose();
         _view = null;
         _mapping?.Dispose();

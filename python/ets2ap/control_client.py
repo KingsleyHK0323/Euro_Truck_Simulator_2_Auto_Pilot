@@ -1,6 +1,7 @@
 """Fail-closed Windows client for the Control.v1 pipe.
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
+Edited by: OpenAI-Codex_freshness_review
 """
 
 from __future__ import annotations
@@ -302,6 +303,7 @@ class ControlClient:
         self._last_command_timestamp_ns = 0
         self._last_status_timestamp_ns = 0
         self._status_capabilities = ControlCapabilities(0)
+        self._status_snapshot: tuple[int, ControlCapabilities] | None = None
         self._send_lock = threading.Lock()
         self._sequence_lock = threading.Lock()
         self._read_lock = threading.Lock()
@@ -310,6 +312,8 @@ class ControlClient:
     def connect(self, timeout_ms: int = 1000) -> None:
         if self._connected:
             return
+        with self._sequence_lock:
+            self._status_snapshot = None
         self._sequence = 0
         self._last_command_timestamp_ns = 0
         self._last_status_timestamp_ns = 0
@@ -350,6 +354,26 @@ class ControlClient:
                      engage: bool, safety_flags: SafetyFlags | int = 0) -> int:
         sequence = self._sequence + 1
         timestamp_ns = self._now_ns()
+        # A status can expire or become future-dated after the earlier check.
+        # Neutral commands must remain available even when status is untrusted.
+        if engage:
+            status_timestamp_ns = self._last_status_timestamp_ns
+            if (type(timestamp_ns) is not int or type(status_timestamp_ns) is not int or
+                    not 0 < status_timestamp_ns <= timestamp_ns <= (1 << 64) - 1 or
+                    timestamp_ns - status_timestamp_ns > MAX_STATUS_AGE_NS):
+                self._close_transport()
+                raise ControlClientError("server safety status is not fresh at send")
+            # Copy one completed status while holding the lock only briefly.
+            with self._sequence_lock:
+                status_snapshot = self._status_snapshot
+            if (status_snapshot is None or
+                    not isinstance(status_snapshot[1], ControlCapabilities) or
+                    not status_snapshot[1] & ControlCapabilities.SAFETY_FLAGS_V11 or
+                    type(status_snapshot[0]) is not int or
+                    not 0 < status_snapshot[0] <= timestamp_ns or
+                    timestamp_ns - status_snapshot[0] > MAX_STATUS_AGE_NS):
+                self._close_transport()
+                raise ControlClientError("coherent server safety status is unavailable")
         if timestamp_ns <= self._last_command_timestamp_ns:
             self._close_transport()
             raise ControlClientError("monotonic clock did not advance")
@@ -404,6 +428,10 @@ class ControlClient:
                 raise ControlClientError("status acknowledges an unsent command")
             self._last_status_timestamp_ns = status.timestamp_ns
             self._status_capabilities = status.capabilities
+            # Publish time and capabilities from one validated packet together.
+            with self._sequence_lock:
+                if self._connected:
+                    self._status_snapshot = (status.timestamp_ns, status.capabilities)
             return status
         except Exception as error:
             self._close_transport()
@@ -429,6 +457,10 @@ class ControlClient:
 
     def _close_transport(self) -> None:
         with self._close_lock:
+            # Prevent a concurrent reader from publishing while disconnected.
+            with self._sequence_lock:
+                self._connected = False
+                self._status_snapshot = None
             self._connected = False
             try:
                 self._pipe.close()

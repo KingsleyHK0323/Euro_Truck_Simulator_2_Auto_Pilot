@@ -1,0 +1,266 @@
+# Edited by: OpenAI-Codex_Source_Code (OpenAI-Codex_Responsible: Source_Code)
+# Runs the production reader and the unmodified Tick body with synthetic inputs.
+$ErrorActionPreference = 'Stop'
+
+$readerSource = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../GameFrameReader.cs')
+$readerSource = "#nullable enable`n" + $readerSource
+$serviceSource = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../PerceptionCaptureService.cs')
+$signature = [regex]::Match($serviceSource, '(?m)^    private void Tick\(object\? sender, EventArgs e\)\s*\{')
+if (-not $signature.Success) { throw 'Cannot locate the production capture Tick method.' }
+$opening = $signature.Index + $signature.Length - 1
+$depth = 0
+$closing = -1
+for ($i = $opening; $i -lt $serviceSource.Length; $i++) {
+    if ($serviceSource[$i] -eq '{') { $depth++ }
+    if ($serviceSource[$i] -eq '}') {
+        $depth--
+        if ($depth -eq 0) { $closing = $i; break }
+    }
+}
+if ($closing -lt 0) { throw 'Cannot determine the production Tick method boundary.' }
+$tickSource = $serviceSource.Substring($signature.Index, $closing - $signature.Index + 1)
+
+$syntheticSource = @'
+
+[Flags]
+internal enum PerceptionFrameFlags : uint
+{
+    None = 0, GameFocused = 1, InputMonitorHealthy = 2, ManualInputActive = 4, FrameValid = 8
+}
+
+internal static class InputMonitorSafety
+{
+    internal static bool IsHealthy(bool raw, bool xinput, bool coverage, bool hid) => false;
+}
+
+internal sealed class SyntheticButtons { internal bool IsActive => false; }
+internal sealed class SyntheticPipe { internal void Publish(bool healthy, bool manual) { } }
+internal sealed class SyntheticPublisher
+{
+    internal ulong Timestamp;
+    internal PerceptionFrameFlags Flags;
+    internal byte Pixel;
+    internal void Publish(byte[] rgb, ulong timestamp, PerceptionFrameFlags flags)
+    {
+        Timestamp = timestamp;
+        Flags = flags;
+        Pixel = rgb[0];
+    }
+}
+
+internal sealed class SyntheticCapture
+{
+    private const int Rgb24Bytes = 160 * 90 * 3;
+    private const bool PhysicalDeviceCoverageValidated = false;
+    private readonly GameFrameReader _gameFrameReader;
+    private readonly SyntheticButtons _pressedKeys = new();
+    private readonly SyntheticButtons _mouseButtons = new();
+    private readonly SyntheticPipe _inputPipe = new();
+    private readonly SyntheticPublisher _publisher = new();
+    private bool _disposed = false;
+    private bool _rawInputHealthy = false;
+    private bool _xinputHealthy = false;
+    private bool _unclassifiedHidObserved = false;
+    private ulong _manualUntilNs = 0;
+    private ulong _clock;
+    private bool _focused;
+    private bool _gdiSucceeds;
+
+    internal SyntheticCapture(GameFrameReader reader) { _gameFrameReader = reader; }
+    private ulong NowNanoseconds() => _clock;
+    private nint FindGameWindow(out bool focused) { focused = _focused; return (nint)1; }
+    private bool PollXInput(ulong now) => false;
+    private bool TryCapture(nint window, byte[] rgb)
+    {
+        if (!_gdiSucceeds) return false;
+        Array.Fill(rgb, (byte)0xA5);
+        return true;
+    }
+
+__ACTUAL_TICK__
+
+    internal void Fire(ulong now, bool focused, bool gdiSucceeds)
+    {
+        _clock = now;
+        _focused = focused;
+        _gdiSucceeds = gdiSucceeds;
+        Tick(null, EventArgs.Empty);
+    }
+    internal ulong Timestamp => _publisher.Timestamp;
+    internal bool FrameValid => (_publisher.Flags & PerceptionFrameFlags.FrameValid) != 0;
+    internal byte Pixel => _publisher.Pixel;
+}
+
+public static class FrameFreshnessSynthetic
+{
+    private const int HeaderSize = 64;
+    private const int PixelBytes = 160 * 90 * 3;
+    private const int PacketSize = HeaderSize + PixelBytes;
+    private const ulong SourceTime = 1_000_000_000;
+    private const ulong Ms = 1_000_000;
+    private static int _passed;
+    private static int _failed;
+
+    private sealed class Fixture : IDisposable
+    {
+        internal readonly GameFrameReader Reader = new();
+        private MemoryMappedFile _mapping = null!;
+        private MemoryMappedViewAccessor _writer = null!;
+
+        internal Fixture() { Attach(); }
+        private void Attach()
+        {
+            _mapping = MemoryMappedFile.CreateNew(null, PacketSize, MemoryMappedFileAccess.ReadWrite);
+            _writer = _mapping.CreateViewAccessor(0, PacketSize, MemoryMappedFileAccess.ReadWrite);
+            MemoryMappedViewAccessor view = _mapping.CreateViewAccessor(0, PacketSize, MemoryMappedFileAccess.Read);
+            var field = typeof(GameFrameReader).GetField("_view",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("Reader view field not found.");
+            field.SetValue(Reader, view);
+        }
+        internal void Write(ulong sequence, ulong timestamp)
+        {
+            byte[] packet = new byte[PacketSize];
+            packet[0] = (byte)'E'; packet[1] = (byte)'2'; packet[2] = (byte)'G'; packet[3] = (byte)'F';
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(4), 1);
+            BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(8), HeaderSize);
+            BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(12), 1);
+            BinaryPrimitives.WriteUInt64LittleEndian(packet.AsSpan(16), sequence);
+            BinaryPrimitives.WriteUInt64LittleEndian(packet.AsSpan(24), timestamp);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(32), 160);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(34), 90);
+            BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(36), 1);
+            BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(40), PixelBytes);
+            packet[HeaderSize] = 0x3C;
+            _writer.WriteArray(0, packet, 0, packet.Length);
+        }
+        internal void Reconnect()
+        {
+            Reader.Dispose();
+            _writer.Dispose();
+            _mapping.Dispose();
+            Attach();
+        }
+        public void Dispose() { Reader.Dispose(); _writer.Dispose(); _mapping.Dispose(); }
+    }
+
+    private static ulong? LastSource(GameFrameReader reader)
+    {
+        var property = typeof(GameFrameReader).GetProperty("LastSourceTimestampNs",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        return property?.GetValue(reader) is ulong timestamp ? timestamp : null;
+    }
+    private static bool IsFresh(ulong timestamp, ulong now) =>
+        timestamp != 0 && timestamp <= now && now - timestamp <= 150 * Ms;
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+    private static void Check(string name, Action test)
+    {
+        try { test(); _passed++; Console.WriteLine("PASS " + name); }
+        catch (Exception error) { _failed++; Console.WriteLine("FAIL " + name + ": " + error.Message); }
+    }
+
+    public static int Run()
+    {
+        Check("native timestamp and downstream age", () =>
+        {
+            using var f = new Fixture();
+            f.Write(2, SourceTime);
+            var capture = new SyntheticCapture(f.Reader);
+            capture.Fire(SourceTime + 149 * Ms, true, false);
+            Require(capture.FrameValid && capture.Pixel == 0x3C, "Fresh native frame was not selected.");
+            Require(capture.Timestamp == SourceTime, "A 149 ms old native image was restamped at publication.");
+            Require(IsFresh(capture.Timestamp, SourceTime + 149 * Ms), "149 ms must be fresh.");
+            Require(IsFresh(capture.Timestamp, SourceTime + 150 * Ms), "150 ms must be fresh.");
+            Require(!IsFresh(capture.Timestamp, SourceTime + 151 * Ms), "151 ms must be stale downstream.");
+        });
+        Check("same sequence reread and 150/151 ms boundary", () =>
+        {
+            using var f = new Fixture();
+            f.Write(2, SourceTime);
+            var capture = new SyntheticCapture(f.Reader);
+            capture.Fire(SourceTime + 149 * Ms, true, false);
+            capture.Fire(SourceTime + 150 * Ms, true, false);
+            Require(capture.FrameValid && capture.Timestamp == SourceTime,
+                "A reread at exactly 150 ms must retain its original timestamp.");
+            capture.Fire(SourceTime + 151 * Ms, true, false);
+            Require(!capture.FrameValid && capture.Timestamp == SourceTime + 151 * Ms,
+                "A 151 ms old source must fail without GDI fallback.");
+        });
+        Check("failure and close clear the latest source timestamp", () =>
+        {
+            using var f = new Fixture();
+            f.Write(2, SourceTime);
+            byte[] rgb = new byte[PixelBytes];
+            Require(f.Reader.TryRead(rgb, SourceTime + Ms), "A valid source frame was rejected.");
+            Require(LastSource(f.Reader) == SourceTime, "A successful read did not expose its source timestamp.");
+            Require(!f.Reader.TryRead(Array.Empty<byte>(), SourceTime + Ms), "A bad output size was accepted.");
+            Require(LastSource(f.Reader) is null, "A failed read left a source timestamp behind.");
+            Require(f.Reader.TryRead(rgb, SourceTime + Ms), "A repeated valid read failed.");
+            f.Reader.Dispose();
+            Require(LastSource(f.Reader) is null, "Closing the mapping left a source timestamp behind.");
+        });
+        Check("native, GDI and unfocused transitions", () =>
+        {
+            using var f = new Fixture();
+            f.Write(2, SourceTime);
+            var capture = new SyntheticCapture(f.Reader);
+            capture.Fire(SourceTime + 10 * Ms, true, false);
+            Require(capture.FrameValid && capture.Timestamp == SourceTime && capture.Pixel == 0x3C,
+                "The first native image was not published with its source time.");
+            capture.Fire(SourceTime + 20 * Ms, false, true);
+            Require(!capture.FrameValid && capture.Timestamp == SourceTime + 20 * Ms,
+                "An unfocused tick reused a previous native timestamp.");
+            f.Write(4, SourceTime + 50 * Ms);
+            capture.Fire(SourceTime + 30 * Ms, true, true);
+            Require(capture.FrameValid && capture.Timestamp == SourceTime + 30 * Ms && capture.Pixel == 0xA5,
+                "A future native frame did not fall back to the tick-timed GDI image.");
+            Require(LastSource(f.Reader) is null, "Failed native capture kept the prior source timestamp.");
+            capture.Fire(SourceTime + 60 * Ms, true, true);
+            Require(capture.FrameValid && capture.Timestamp == SourceTime + 50 * Ms && capture.Pixel == 0x3C,
+                "A later valid native frame was not selected after GDI.");
+        });
+        Check("future source fails closed without fallback", () =>
+        {
+            using var f = new Fixture();
+            f.Write(2, SourceTime + Ms);
+            var capture = new SyntheticCapture(f.Reader);
+            capture.Fire(SourceTime, true, false);
+            Require(!capture.FrameValid && capture.Timestamp == SourceTime,
+                "A future source frame was accepted.");
+        });
+        Check("reconnect rejects timestamp rollback", () =>
+        {
+            using var f = new Fixture();
+            byte[] rgb = new byte[PixelBytes];
+            f.Write(10, SourceTime);
+            Require(f.Reader.TryRead(rgb, SourceTime + 10 * Ms), "Initial source was rejected.");
+            f.Reconnect();
+            f.Write(2, SourceTime - 10 * Ms);
+            Require(!f.Reader.TryRead(rgb, SourceTime + 10 * Ms),
+                "A restarted sequence accepted an older source timestamp.");
+            Require(LastSource(f.Reader) is null, "A regressed source timestamp was retained.");
+        });
+        Check("reconnect permits sequence restart with newer source time", () =>
+        {
+            using var f = new Fixture();
+            byte[] rgb = new byte[PixelBytes];
+            f.Write(10, SourceTime);
+            Require(f.Reader.TryRead(rgb, SourceTime + Ms), "Initial source was rejected.");
+            f.Reconnect();
+            f.Write(2, SourceTime + 2 * Ms);
+            Require(f.Reader.TryRead(rgb, SourceTime + 3 * Ms), "A new mapping could not restart its sequence.");
+            Require(LastSource(f.Reader) == SourceTime + 2 * Ms, "The restarted source timestamp was not retained.");
+        });
+        Console.WriteLine($"Synthetic frame checks: {_passed} passed, {_failed} failed");
+        return _failed == 0 ? 0 : 1;
+    }
+}
+'@
+
+$source = "using System;`n" + $readerSource + "`n" + $syntheticSource.Replace('__ACTUAL_TICK__', $tickSource)
+Add-Type -TypeDefinition $source -Language CSharp -IgnoreWarnings
+$result = [ETS2AP.Ui.FrameFreshnessSynthetic]::Run()
+if ($result -ne 0) { throw "Synthetic frame checks failed: $result" }

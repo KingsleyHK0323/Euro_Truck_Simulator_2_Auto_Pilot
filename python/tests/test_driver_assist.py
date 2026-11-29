@@ -1,11 +1,15 @@
 """Tests for conservative highway lane guidance and speed control.
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
+Edited by: OpenAI-Codex_Source_Code
 """
 
 from __future__ import annotations
 
 import unittest
+import time
+from unittest import mock
+from ets2ap import driver_runtime
 
 from ets2ap.control_protocol import SafetyFlags
 from ets2ap.driver_control import DriverInputs, compute_driver_command
@@ -13,6 +17,19 @@ from ets2ap.driver_runtime import DriverAssistRuntime
 from ets2ap.lane_perception import detect_front_clear, detect_lane
 from ets2ap.perception_protocol import FrameFlags, PerceptionFrame, decode_frame, encode_frame
 from ets2ap.telemetry import TelemetrySummary
+
+
+class _LocalClockProxy:
+    """Keep synthetic monotonic time local to the tested modules."""
+
+    def __init__(self, sample):
+        self._sample = sample
+
+    def perf_counter_ns(self):
+        return self._sample()
+
+    def __getattr__(self, name):
+        return getattr(time, name)
 
 
 def _frame(*, lane_shift: int = 0, obstacle: bool = False) -> bytes:
@@ -142,6 +159,25 @@ class DriverControlTests(unittest.TestCase):
 
 
 class DriverRuntimeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        clock_patch = mock.patch.object(
+            driver_runtime, "time",
+            _LocalClockProxy(lambda: 1_050_000_000), create=True)
+        clock_patch.start()
+        self.addCleanup(clock_patch.stop)
+
+        original_summary = TelemetrySummary
+
+        def summary_with_snapshot(*args, **kwargs):
+            if len(args) < 7:
+                kwargs.setdefault("snapshot_timestamp_ns", 1_000_000_000)
+            return original_summary(*args, **kwargs)
+
+        fixture_patch = mock.patch(
+            f"{__name__}.TelemetrySummary", side_effect=summary_with_snapshot)
+        fixture_patch.start()
+        self.addCleanup(fixture_patch.stop)
+
     def test_unvalidated_front_detector_keeps_command_neutral_even_with_clean_frame(self) -> None:
         runtime = DriverAssistRuntime()
         runtime.authorize(True)

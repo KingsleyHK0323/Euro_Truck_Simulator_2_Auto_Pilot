@@ -1,15 +1,23 @@
 """Join telemetry and perception inputs into one fail-closed driver tick.
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
+Edited by: OpenAI-Codex_perception
+Edited by: OpenAI-Codex_Source_Code
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
+import time
+import threading
+from dataclasses import replace
+from .driver_control import MAX_TELEMETRY_AGE_S
 
 from .driver_control import DriverCommand, DriverInputs, MIN_LANE_CONFIDENCE, compute_driver_command
 from .lane_perception import detect_front_clear, detect_lane
 from .perception_protocol import FrameFlags, PerceptionFrame
+from .perception_protocol import MAX_FRAME_AGE_NS
 from .telemetry import TelemetrySummary
 from .control_protocol import SafetyFlags
 
@@ -28,16 +36,95 @@ class DriverAssistRuntime:
     def __init__(self, *, front_detector_validated: bool = False) -> None:
         self._ui_authorized = False
         self._front_detector_validated = front_detector_validated
+        self._clock_ns = lambda: time.perf_counter_ns()
+        self._clock_lock = threading.Lock()
+        self._clock_highwater = 0
+        self._clock_faulted = False
 
     def authorize(self, authorized: bool) -> None:
         if type(authorized) is not bool:
             raise ValueError("authorization must be bool")
         self._ui_authorized = authorized
 
+    @staticmethod
+    def _untrusted_tick(frame: PerceptionFrame | None, reason: str) -> DriverTick:
+        manual = bool(frame and frame.manual_input_active)
+        flags = SafetyFlags.MANUAL_INPUT_ACTIVE if manual else SafetyFlags(0)
+        return DriverTick(DriverCommand(reason="MANUAL_OVERRIDE" if manual else reason),
+                          flags, 0.0, None)
+
+    def _clock_at_or_after(self, minimum_ns: int) -> int | None:
+        with self._clock_lock:
+            if self._clock_faulted:
+                return None
+        try:
+            sample_ns = self._clock_ns()
+        except Exception:
+            with self._clock_lock:
+                self._clock_faulted = True
+            return None
+        if type(sample_ns) is not int or not minimum_ns <= sample_ns <= (1 << 64) - 1:
+            with self._clock_lock:
+                self._clock_faulted = True
+            return None
+        with self._clock_lock:
+            if self._clock_faulted:
+                return None
+            if sample_ns < self._clock_highwater:
+                self._clock_faulted = True
+                return None
+            self._clock_highwater = sample_ns
+        return sample_ns
+
+    @staticmethod
+    def _timing_failure(telemetry: TelemetrySummary | None, frame: PerceptionFrame | None,
+                        caller_ns: int, observed_ns: int) -> str | None:
+        if (frame is None or type(frame.timestamp_ns) is not int or
+                not 0 < frame.timestamp_ns <= caller_ns <= observed_ns or
+                observed_ns - frame.timestamp_ns > MAX_FRAME_AGE_NS):
+            return "PERCEPTION_UNAVAILABLE"
+        if telemetry is None:
+            return "TELEMETRY_STALE"
+        sample_ns = telemetry.snapshot_timestamp_ns
+        age = telemetry.telemetry_age_s
+        try:
+            age_valid = (type(age) in (int, float) and math.isfinite(age) and
+                         0 <= age <= MAX_TELEMETRY_AGE_S)
+        except OverflowError:
+            age_valid = False
+        if (type(sample_ns) is not int or not 0 < sample_ns <= caller_ns or
+                observed_ns - sample_ns > int(MAX_TELEMETRY_AGE_S * 1_000_000_000) or
+                not age_valid):
+            return "TELEMETRY_STALE"
+        return None
+
     def evaluate(self, telemetry: TelemetrySummary | None,
                  frame: PerceptionFrame | None, now_ns: int) -> DriverTick:
         if type(now_ns) is not int or now_ns < 1:
             raise ValueError("now_ns must be a positive integer")
+
+        caller_now_ns = now_ns
+        entry_now_ns = self._clock_at_or_after(caller_now_ns)
+        if entry_now_ns is None:
+            return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
+        timing_failure = self._timing_failure(telemetry, frame, caller_now_ns, entry_now_ns)
+        if timing_failure is not None:
+            return self._untrusted_tick(frame, timing_failure)
+        now_ns = entry_now_ns
+
+        # Frame metadata cannot support positive safety claims once its timestamp
+        # is missing, invalid, in the future, or older than the protocol limit.
+        # Preserve a previously observed manual-input assertion conservatively.
+        if frame is not None and (
+                type(frame.timestamp_ns) is not int or
+                not 0 < frame.timestamp_ns <= now_ns or
+                now_ns - frame.timestamp_ns > MAX_FRAME_AGE_NS):
+            flags = SafetyFlags.UI_AUTHORIZED if self._ui_authorized else SafetyFlags(0)
+            manual_input_active = frame.manual_input_active
+            if manual_input_active:
+                flags |= SafetyFlags.MANUAL_INPUT_ACTIVE
+            reason = "MANUAL_OVERRIDE" if manual_input_active else "PERCEPTION_UNAVAILABLE"
+            return DriverTick(DriverCommand(reason=reason), flags, 0.0, None)
 
         lane_offset = None
         lane_heading = None
@@ -57,6 +144,17 @@ class DriverAssistRuntime:
                         frame.rgb, width=160, height=90,
                         lane_confidence=lane.confidence,
                     )
+
+        post_now_ns = self._clock_at_or_after(entry_now_ns)
+        if post_now_ns is None:
+            return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
+        timing_failure = self._timing_failure(telemetry, frame, caller_now_ns, post_now_ns)
+        if timing_failure is not None:
+            return self._untrusted_tick(frame, timing_failure)
+        capture_age = (post_now_ns - frame.timestamp_ns) / 1_000_000_000
+        telemetry = replace(telemetry, telemetry_age_s=max(
+            telemetry.telemetry_age_s,
+            (post_now_ns - telemetry.snapshot_timestamp_ns) / 1_000_000_000))
 
         flags = SafetyFlags(0)
         if self._ui_authorized:
@@ -88,4 +186,11 @@ class DriverAssistRuntime:
             front_clear=front_clear,
         )
         command = compute_driver_command(inputs)
+        result_now_ns = self._clock_at_or_after(post_now_ns)
+        if result_now_ns is None:
+            return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
+        timing_failure = self._timing_failure(telemetry, frame, caller_now_ns, result_now_ns)
+        if timing_failure is not None:
+            return self._untrusted_tick(frame, timing_failure)
+
         return DriverTick(command, flags, lane_confidence, front_clear)

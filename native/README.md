@@ -38,3 +38,17 @@ Use the corresponding Visual Studio 18 generator for VS 2026. To check Debug, bu
 <!-- Edited by: OpenAI-Codex_Source_Code -->
 
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
+
+## Physical input v2 draft
+
+The isolated [Physical Input v2 contract](../shared/ipc/physical-input.v2.md) and native codec validate source-observation timestamps and strictly increasing sequences. They are not connected to a pipe or to production control and do not validate device coverage, peer identity, or the shared QPC clock. Existing v1 and all engagement gates remain unchanged.
+
+<!-- Edited by: OpenAI-Codex_native_safety -->
+
+The connection-bound v2 model requires a caller-supplied post-authentication QPC boundary and preserves verified clock and observation high-water marks across reconnects. It cannot authenticate either peer or prove hardware coverage; production integration remains disabled.
+
+<!-- Edited by: OpenAI-Codex_native_safety -->
+
+For command and neutral publications, the packed command and timestamp use release stores, and the callback uses acquire loads inside the revision protocol. The coherent-pair reasoning assumes serialized writers and no revision wrap during a read. This does not make neutralization or shutdown atomic with an in-flight callback, and the syntax check is not native concurrency or game validation.
+
+<!-- Edited by: OpenAI-Codex_Source_Code -->

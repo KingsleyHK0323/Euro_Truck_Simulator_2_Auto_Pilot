@@ -67,6 +67,10 @@ class UiStatusTests(unittest.TestCase):
         self.assertEqual((summary.speed_mps, summary.navigation_distance_m, summary.speed_limit_mps),
                          (10.0, 1250.0, 20.0))
         self.assertAlmostEqual(summary.telemetry_age_s, 0.1)
+        # Edited by: OpenAI-Codex_service_app
+        clock = mock.patch.object(ui_server.time, "perf_counter_ns", return_value=1_100_000_000)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.assertEqual(status_payload(summary, 0)["error_code"], "CONTROL_UNAVAILABLE")
         self.assertEqual(status_payload(None, 0)["error_code"], "TELEMETRY_UNAVAILABLE")
         control = {"connection": "not_configured", "state": None, "reason": None}
@@ -329,6 +333,9 @@ class UiStatusTests(unittest.TestCase):
         telemetry = first["payload"]["telemetry"]
         self.assertIsNone(telemetry["navigation_time_s"])
         self.assertIsNone(telemetry["navigation_time_sample_timestamp_ns"])
+        # Edited by: OpenAI-Codex_service_app
+        self.assertEqual(first["payload"]["error_code"], "TELEMETRY_STALE")
+        self.assertAlmostEqual(telemetry["telemetry_age_s"], 0.3)
 
     def test_navigation_status_throttle_uses_send_completion(self):
         pipe = self.run_navigation_session("1.3", fresh_updates=True, burst=True,

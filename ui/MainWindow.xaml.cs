@@ -1,4 +1,8 @@
+// Edited by: OpenAI-Codex_guard_review
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_resume_ui
+// Edited by: OpenAI-Codex_desktop_review
+// Edited by: OpenAI-Codex_ownership_review
 // Edited by: OpenAI-Codex_Source_Code
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -43,6 +47,8 @@ public partial class MainWindow : Window
     private string? _lastLoggedErrorCode;
     private UiStatus? _latestStatus;
     private bool _statusExpired;
+    private bool _serviceLaunchReady, _restartInProgress, _startInProgress, _generationClosed, _tokenFault;
+    private long _uiEpoch = 1, _uiGeneration, _uiSequence;
 
     public MainWindow()
     {
@@ -248,8 +254,22 @@ public partial class MainWindow : Window
 
     private string BuildStatusSnapshot()
     {
-        if (_latestStatus is UiStatus currentStatus && !_statusExpired && !IsStatusFresh(currentStatus))
-            ApplyExpiredStatus();
+        if (_latestStatus is UiStatus currentStatus && !_statusExpired)
+        {
+            if (!IsStatusFresh(currentStatus))
+                ApplyExpiredStatus();
+            else if (!_navigationTime.TryGetObservedNow(out ulong observedNowNs))
+            {
+                EtaValue.Text = Strings.Unavailable;
+                WithholdStaleTelemetry();
+            }
+            else if (!HasFreshTelemetry(currentStatus, observedNowNs))
+            {
+                if (IsNavigationSourceOutsideLocalAge(currentStatus, observedNowNs))
+                    EtaValue.Text = Strings.Unavailable;
+                WithholdStaleTelemetry();
+            }
+        }
         if (_statusExpired)
             return string.Join(Environment.NewLine, new[]
             {
@@ -260,6 +280,7 @@ public partial class MainWindow : Window
                 $"{Strings.Speed}: {SpeedValue.Text} {Strings.Kmh}",
                 $"{Strings.SpeedLimit}: {SpeedLimitValue.Text} {Strings.Kmh}",
                 $"{Strings.DistanceRemaining}: {DistanceValue.Text}",
+                Strings.PerceptionFreshnessUnknown,
                 $"{Strings.FrameCaptureLabel}: {FrameCaptureValue.Text}",
                 $"{Strings.GameFocusLabel}: {GameFocusValue.Text}",
                 $"{Strings.InputMonitoringLabel}: {InputMonitoringValue.Text}",
@@ -268,18 +289,20 @@ public partial class MainWindow : Window
                 $"{Strings.FrontObstacleLabel}: {FrontObstacleValue.Text}"
             });
         UiStatus? status = _latestStatus;
-        string age = status?.AgeS is double seconds
+        string age = status is not null && _navigationTime.TryGetObservedNow(out ulong copyNowNs) &&
+            IsWithinLocalSourceAge(status, copyNowNs) && status.AgeS is double seconds
             ? string.Format(CultureInfo.CurrentCulture, Strings.TelemetryAgeFormat, seconds)
             : Strings.NotProvided;
         return string.Join(Environment.NewLine, new[]
         {
             $"{Strings.Connection}: {ConnectionTitle.Text}",
             $"{Strings.Status}: {ConnectionDetail.Text}",
-            $"{Strings.AutomationState}: {(status is null ? Strings.OfflineState : StateDescription(status.State))}",
+            $"{Strings.AutomationState}: {AutomationStateValue.Text}",
             $"{Strings.TelemetryAge}: {age}",
             $"{Strings.Speed}: {SpeedValue.Text} {Strings.Kmh}",
             $"{Strings.SpeedLimit}: {SpeedLimitValue.Text} {Strings.Kmh}",
             $"{Strings.DistanceRemaining}: {DistanceValue.Text}",
+            Strings.PerceptionFreshnessUnknown,
             $"{Strings.FrameCaptureLabel}: {FrameCaptureValue.Text}",
             $"{Strings.GameFocusLabel}: {GameFocusValue.Text}",
             $"{Strings.InputMonitoringLabel}: {InputMonitoringValue.Text}",
@@ -289,8 +312,46 @@ public partial class MainWindow : Window
         });
     }
 
+    private bool InvalidateServiceEpoch(bool clearDisplay = true)
+    {
+        if (_service is null) { if (clearDisplay) ApplyStatus(null); return false; }
+        if (!_service.TryAdvanceEpoch(out long next))
+        {
+            _tokenFault = true;
+            if (clearDisplay) ApplyStatus(null);
+            return false;
+        }
+        _uiEpoch = next;
+        _uiGeneration = 0;
+        _uiSequence = 0;
+        _generationClosed = false;
+        if (clearDisplay) ApplyStatus(null);
+        return true;
+    }
+
+    private void OnEvent(UiPipeClient sender, PipeEvent e)
+    {
+        if (_isClosing || !ReferenceEquals(sender, _service)) return;
+        if (sender.IsTokenFaulted || e.Kind == PipeEventKind.TokenFault) { _tokenFault = true; ApplyStatus(null); return; }
+        if (!_serviceLaunchReady) return;
+        if (_tokenFault || e.Epoch != _uiEpoch || e.Generation <= 0 || e.Sequence <= 0) return;
+        if (e.Generation < _uiGeneration || (e.Generation == _uiGeneration && e.Sequence <= _uiSequence)) return;
+        bool next = e.Generation > _uiGeneration;
+        if (next) { _uiGeneration = e.Generation; _uiSequence = 0; _generationClosed = false; ApplyStatus(null); }
+        if (!next && e.Kind == PipeEventKind.Starting) { _uiSequence = e.Sequence; return; }
+        if (_generationClosed && e.Kind == PipeEventKind.Status) return;
+        _uiSequence = e.Sequence;
+        if (e.Kind == PipeEventKind.Disconnected) { _generationClosed = true; ApplyStatus(null); }
+        else if (e.Kind == PipeEventKind.Status)
+        {
+            if (e.Status is null) { _generationClosed = true; ApplyStatus(null); }
+            else ApplyStatus(e.Status);
+        }
+    }
+
     private void StartServiceConnection()
     {
+        if (_service is not null) return;
         string installRoot = Path.GetFullPath(AppContext.BaseDirectory);
         string? uiExecutable = Environment.ProcessPath;
         if (uiExecutable is null || !PythonServiceLauncher.IsAvailable(installRoot, uiExecutable))
@@ -303,13 +364,14 @@ public partial class MainWindow : Window
         _uiExecutable = Path.GetFullPath(uiExecutable);
         try
         {
-            _service = new UiPipeClient(PythonServiceLauncher.RuntimePath(installRoot));
-            _service.StatusChanged += status =>
+            UiPipeClient client = new(PythonServiceLauncher.RuntimePath(installRoot));
+            _service = client;
+            client.StatusChanged += e =>
             {
                 if (!Dispatcher.HasShutdownStarted)
-                    _ = Dispatcher.BeginInvoke(new Action(() => ApplyStatus(status)));
+                    _ = Dispatcher.BeginInvoke(new Action(() => OnEvent(client, e)));
             };
-            _ = _service.RunAsync(_serviceCancellation.Token);
+            _ = client.RunAsync(_serviceCancellation.Token);
             StartPythonService();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
@@ -322,42 +384,66 @@ public partial class MainWindow : Window
 
     private void StartPythonService()
     {
-        if (_isClosing || _pythonInstallRoot is null || _uiExecutable is null) return;
-        Process? process = null;
+        if (_isClosing || _pythonInstallRoot is null || _uiExecutable is null || _startInProgress ||
+            _pythonServiceProcess is not null) return;
+        _startInProgress = true;
         try
         {
-            process = new Process
+            _serviceLaunchReady = false;
+            if (!InvalidateServiceEpoch()) return;
+            Process? process = null;
+            try
             {
-                StartInfo = PythonServiceLauncher.CreateStartInfo(
-                    _pythonInstallRoot, _uiExecutable, TrustedControlServerImage()),
-                EnableRaisingEvents = true
-            };
-            process.Exited += PythonServiceProcess_Exited;
-            _pythonServiceProcess = process;
-            if (process.Start()) return;
-            _pythonServiceProcess = null;
-            process.Exited -= PythonServiceProcess_Exited;
-            process.Dispose();
-            ApplyStatus(null);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
-            InvalidOperationException or System.ComponentModel.Win32Exception or System.Security.SecurityException)
-        {
-            if (process is not null)
-            {
+                process = new Process
+                {
+                    StartInfo = PythonServiceLauncher.CreateStartInfo(
+                        _pythonInstallRoot, _uiExecutable, TrustedControlServerImage()),
+                    EnableRaisingEvents = true
+                };
+                process.Exited += PythonServiceProcess_Exited;
+                _pythonServiceProcess = process;
+                if (process.Start())
+                {
+                    if (!ReferenceEquals(_pythonServiceProcess, process)) return;
+                    if (!InvalidateServiceEpoch(clearDisplay: false)) { StopPythonService(); return; }
+                    _serviceLaunchReady = true;
+                    return;
+                }
                 _pythonServiceProcess = null;
                 process.Exited -= PythonServiceProcess_Exited;
                 process.Dispose();
+                ApplyStatus(null);
             }
-            ApplyStatus(null);
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or
+                InvalidOperationException or System.ComponentModel.Win32Exception or System.Security.SecurityException)
+            {
+                if (process is not null)
+                {
+                    _pythonServiceProcess = null;
+                    process.Exited -= PythonServiceProcess_Exited;
+                    process.Dispose();
+                }
+                ApplyStatus(null);
+            }
+        }
+        finally
+        {
+            _startInProgress = false;
         }
     }
 
     private void RestartPythonService()
     {
-        if (_isClosing || _pythonInstallRoot is null || _uiExecutable is null) return;
-        StopPythonService();
-        StartPythonService();
+        if (_isClosing || _pythonInstallRoot is null || _uiExecutable is null || _restartInProgress) return;
+        _restartInProgress = true;
+        try
+        {
+            _serviceLaunchReady = false;
+            bool usable = InvalidateServiceEpoch();
+            StopPythonService();
+            if (usable) StartPythonService();
+        }
+        finally { _restartInProgress = false; }
     }
 
     private string? TrustedControlServerImage()
@@ -401,7 +487,8 @@ public partial class MainWindow : Window
         _pythonServiceProcess = null;
         process.Exited -= PythonServiceProcess_Exited;
         process.Dispose();
-        ApplyStatus(null);
+        _serviceLaunchReady = false;
+        if (!InvalidateServiceEpoch()) return;
         if (!_isClosing && _serviceRestartPolicy.TryConsumeRestart())
             StartPythonService();
     }
@@ -430,20 +517,72 @@ public partial class MainWindow : Window
         }
     }
 
+    private static bool IsWithinLocalSourceAge(UiStatus status, ulong nowNs) =>
+        status.HasAgreedVersion &&
+        PassesSourceAndStatusGuard(status) &&
+        UiStatusFreshness.IsFresh(status, nowNs) &&
+        status.TelemetrySnapshotTimestampNs is ulong source &&
+        source <= nowNs && nowNs - source <= 250_000_000UL;
+    private static bool HasFreshTelemetry(UiStatus status, ulong nowNs) =>
+        IsWithinLocalSourceAge(status, nowNs) &&
+        status.AgeS is <= 0.25 && status.SpeedMps is not null;
+    private static bool IsNavigationSourceOutsideLocalAge(UiStatus status, ulong nowNs) =>
+        status.TelemetrySnapshotTimestampNs is ulong source && source != 0 &&
+        status.NavigationTimeSampleTimestampNs == source &&
+        (source > nowNs || nowNs - source > 250_000_000UL);
+    private void WithholdStaleTelemetry()
+    {
+        if (_statusExpired || _latestStatus is not UiStatus status) return;
+        if (SpeedValue.Text != "--") SpeedValue.Text = "--";
+        if (SpeedLimitValue.Text != "--") SpeedLimitValue.Text = "--";
+        if (DistanceValue.Text != "--") DistanceValue.Text = "--";
+        string game = status.HasAgreedVersion && status.ErrorCode == "GAME_NOT_RUNNING"
+            ? Strings.Unavailable : Strings.Pending;
+        string connector = status.HasAgreedVersion &&
+            status.ErrorCode is ("TELEMETRY_UNAVAILABLE" or "TELEMETRY_STALE")
+            ? Strings.Unavailable : Strings.Pending;
+        if (GameCheck.Text != game) GameCheck.Text = game;
+        if (ConnectorCheck.Text != connector) ConnectorCheck.Text = connector;
+        if (_lastTelemetryFresh == true)
+        {
+            _lastTelemetryFresh = false;
+            try
+            {
+                AddActivity(Strings.ActivityTelemetryUnavailable);
+                AnnounceActivityUpdate();
+            }
+            catch (FormatException)
+            {
+            }
+        }
+    }
+
+    // Edited by: OpenAI-Codex_ownership_review
+    internal static bool PassesSourceAndStatusGuard(UiStatus status) =>
+        status.TelemetrySnapshotTimestampNs is ulong source && source != 0 &&
+        status.TimestampNs != 0 && source <= status.TimestampNs &&
+        (status.NavigationTimeSampleTimestampNs is not ulong navigation || navigation == source) &&
+        status.ErrorCode is not ("TELEMETRY_UNAVAILABLE" or "TELEMETRY_STALE" or "GAME_NOT_RUNNING");
+
     private void ApplyStatus(UiStatus? status)
     {
         if (status is not null && !IsStatusFresh(status))
         {
             _latestStatus = status;
-            _navigationTime.SetStatus(status);
+            _navigationTime.SetStatus(null);
             RefreshNavigationTime();
             ApplyExpiredStatus();
             return;
         }
         _statusExpired = false;
         _latestStatus = status;
-        _navigationTime.SetStatus(status);
+        _navigationTime.SetStatus(status is { HasAgreedVersion: true } ? status : null);
         RefreshNavigationTime();
+        if (status is not null && _navigationTime.ClockFaulted)
+        {
+            ApplyExpiredStatus();
+            return;
+        }
         if (status is null)
         {
             RecordStatus(null, telemetryFresh: false);
@@ -457,14 +596,30 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (!status.HasAgreedVersion)
+        {
+            RecordStatus(status, telemetryFresh: false);
+            ConnectionTitle.Text = Strings.ServiceConnected;
+            string reportedIssue = status.ErrorCode is null ? Strings.NotProvided : ErrorDescription(status.ErrorCode);
+            UpdateConnectionDetail(string.Format(CultureInfo.CurrentCulture,
+                Strings.ProtocolUnverifiedReportFormat, StateDescription(status.State), reportedIssue));
+            SpeedValue.Text = SpeedLimitValue.Text = DistanceValue.Text = "--";
+            ApplyPerception(null);
+            GameCheck.Text = ConnectorCheck.Text = Strings.Pending;
+            ControlCheck.Text = Strings.NotProvided;
+            AutomationStateValue.Text = Strings.NotProvided;
+            return;
+        }
         ConnectionTitle.Text = Strings.ServiceConnected;
         ApplyPerception(status.Perception);
         AutomationStateValue.Text = StateDescription(status.State);
-        bool fresh = status.AgeS is <= 0.25 && status.SpeedMps is not null;
+        bool sourceAccepted = PassesSourceAndStatusGuard(status);
+        bool clockKnown = _navigationTime.TryGetObservedNow(out ulong nowNs);
+        bool fresh = clockKnown && HasFreshTelemetry(status, nowNs);
         RecordStatus(status, fresh);
         string? errorCode = status.ErrorCode;
         if (errorCode is null && !fresh)
-            errorCode = status.AgeS is null || status.SpeedMps is null
+            errorCode = !sourceAccepted || !clockKnown || status.AgeS is null || status.SpeedMps is null
                 ? "TELEMETRY_UNAVAILABLE"
                 : "TELEMETRY_STALE";
         UpdateConnectionDetail(errorCode is null
@@ -490,26 +645,45 @@ public partial class MainWindow : Window
 
     private void StatusExpiryTimer_Tick(object? sender, EventArgs e)
     {
+        if (_service is { IsTokenFaulted: true })
+        {
+            if (!_tokenFault) { _tokenFault = true; ApplyStatus(null); }
+            return;
+        }
         if (_latestStatus is UiStatus status && !_statusExpired && !IsStatusFresh(status))
             ApplyExpiredStatus();
     }
 
-    private static bool IsStatusFresh(UiStatus status)
+    private bool IsStatusFresh(UiStatus status)
     {
+        ulong nowNs;
         try
         {
-            return UiStatusFreshness.IsFresh(status, UiPipeClient.QpcNanosecondsValue());
+            nowNs = UiPipeClient.QpcNanosecondsValue();
         }
         catch (Exception error) when (error is OverflowException or InvalidOperationException)
         {
+            _navigationTime.LatchClockFault();
+            EtaValue.Text = Strings.Unavailable;
             return false;
         }
+        if (!_navigationTime.ObserveClock(nowNs))
+        {
+            EtaValue.Text = Strings.Unavailable;
+            return false;
+        }
+        return UiStatusFreshness.IsFresh(status, nowNs);
     }
 
     private void ApplyExpiredStatus()
     {
         ConnectionTitle.Text = Strings.ServiceConnected;
-        if (_statusExpired) return;
+        if (_statusExpired)
+        {
+            if (_navigationTime.ClockFaulted)
+                UpdateConnectionDetail(Strings.Unavailable);
+            return;
+        }
         _statusExpired = true;
         if (!_hasObservedServiceConnection || !_serviceConnected)
             AddActivity(Strings.ActivityServiceConnected);
@@ -519,7 +693,7 @@ public partial class MainWindow : Window
             AddActivity(Strings.ActivityTelemetryUnavailable);
         _lastTelemetryFresh = false;
         AnnounceActivityUpdate();
-        UpdateConnectionDetail(Strings.ErrorStaleStatus);
+        UpdateConnectionDetail(_navigationTime.ClockFaulted ? Strings.Unavailable : Strings.ErrorStaleStatus);
         SpeedValue.Text = SpeedLimitValue.Text = DistanceValue.Text = "--";
         EtaValue.Text = Strings.Unavailable;
         ApplyPerception(null);
@@ -530,14 +704,36 @@ public partial class MainWindow : Window
 
     private void RefreshNavigationTime()
     {
+        ulong nowNs;
+        try
+        {
+            nowNs = UiPipeClient.QpcNanosecondsValue();
+        }
+        catch (Exception error) when (error is OverflowException or InvalidOperationException)
+        {
+            _navigationTime.LatchClockFault();
+            EtaValue.Text = Strings.Unavailable;
+            if (_latestStatus is not null) UpdateConnectionDetail(Strings.Unavailable);
+            WithholdStaleTelemetry();
+            return;
+        }
+        if (!_navigationTime.ObserveClock(nowNs))
+        {
+            EtaValue.Text = Strings.Unavailable;
+            if (_latestStatus is not null) UpdateConnectionDetail(Strings.Unavailable);
+            WithholdStaleTelemetry();
+            return;
+        }
         if (_statusExpired)
         {
             EtaValue.Text = Strings.Unavailable;
             return;
         }
+        if (_latestStatus is UiStatus current && !HasFreshTelemetry(current, nowNs))
+            WithholdStaleTelemetry();
         try
         {
-            EtaValue.Text = _navigationTime.Render(UiPipeClient.QpcNanosecondsValue(),
+            EtaValue.Text = _navigationTime.Render(nowNs,
                 Strings.NavigationTimeFormat, CultureInfo.CurrentCulture) ?? Strings.Unavailable;
         }
         catch (Exception error) when (error is OverflowException or InvalidOperationException or FormatException)
@@ -580,6 +776,10 @@ public partial class MainWindow : Window
 
     private void ApplyPerception(PerceptionStatus? status)
     {
+        // UI protocol v1 does not carry a source timestamp for these diagnostics.
+        if (status is not null && (status.FrameAgeS is not double age ||
+            !double.IsFinite(age) || age < 0 || age > 0.15))
+            status = null;
         FrameCaptureValue.Text = status is null ? Strings.NotProvided
             : status.FrameValid ? Strings.Available : Strings.Unavailable;
         GameFocusValue.Text = status is null ? Strings.NotProvided
@@ -598,6 +798,15 @@ public partial class MainWindow : Window
             false => Strings.StatusNotClear,
             null => Strings.StatusNotValidated
         };
+        if (status is null || !status.FrameValid)
+        {
+            LaneConfidenceValue.Text = Strings.NotProvided;
+            FrontObstacleValue.Text = Strings.NotProvided;
+        }
+        if (status is { InputMonitorHealthy: false, ManualInputActive: false })
+            ManualInputValue.Text = Strings.NotProvided;
+        if (status is { GameFocused: false, ManualInputActive: false })
+            ManualInputValue.Text = Strings.NotProvided;
     }
 
     private void RecordStatus(UiStatus? status, bool telemetryFresh)
@@ -619,6 +828,16 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (!status.HasAgreedVersion)
+        {
+            if (_lastTelemetryFresh != false)
+                AddActivity(Strings.ActivityTelemetryUnavailable);
+            _lastTelemetryFresh = false;
+            _lastLoggedState = null;
+            _lastLoggedErrorCode = null;
+            AnnounceActivityUpdate();
+            return;
+        }
         if (_lastTelemetryFresh != telemetryFresh)
             AddActivity(telemetryFresh ? Strings.ActivityTelemetryAvailable : Strings.ActivityTelemetryUnavailable);
         _lastTelemetryFresh = telemetryFresh;
@@ -658,9 +877,13 @@ public partial class MainWindow : Window
         peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
-    private static string FormatKmh(double? speedMps) => speedMps is double speed
-        ? Math.Round(speed * 3.6, MidpointRounding.AwayFromZero).ToString("N0", CultureInfo.CurrentCulture)
-        : "--";
+    private static string FormatKmh(double? speedMps) =>
+        speedMps is double speed &&
+        double.IsFinite(speed) && speed >= 0 &&
+        double.IsFinite(speed * 3.6)
+            ? Math.Round(speed * 3.6, MidpointRounding.AwayFromZero)
+                .ToString("N0", CultureInfo.CurrentCulture)
+            : "--";
 
     private void UpdateConnectionDetail(string detail)
     {

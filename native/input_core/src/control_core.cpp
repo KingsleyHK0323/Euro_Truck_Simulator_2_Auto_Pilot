@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_native_readiness
 #include "ets2ap/input/control_core.h"
 
 #include <algorithm>
@@ -115,7 +116,7 @@ CommandResult ControlCore::AcceptCommand(std::span<const std::byte> packet,
     effective_gates.perception_ready = (safety_flags & PerceptionReady) != 0;
     effective_gates.input_monitor_healthy = gates.input_monitor_healthy &&
         (safety_flags & InputMonitorHealthy) != 0;
-    effective_gates.game_focused = (safety_flags & GameFocused) != 0;
+    effective_gates.game_focused = gates.game_focused && (safety_flags & GameFocused) != 0;
     effective_gates.front_clear = (safety_flags & FrontClear) != 0;
     effective_gates.manual_input_active = gates.manual_input_active ||
         (safety_flags & ManualInputActive) != 0;

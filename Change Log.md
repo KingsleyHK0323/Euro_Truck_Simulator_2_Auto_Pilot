@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Check the Windows foreground process independently before accepting an engaged control command. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Revoke service-side driving authorization and request neutral output when a negotiated desktop session ends. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Verify both versioned Windows assets before publishing a stable GitHub Release, and link directly to the downloads from the README. (Edited by: OpenAI-Codex_Responsible: Source_Code)

@@ -508,6 +508,12 @@ ControlPipeServer& GlobalControlPipeServer() noexcept {
             const auto input_status = GlobalControlHost().GetPhysicalInputStatus();
             gates.input_monitor_healthy = input_status.healthy;
             gates.manual_input_active = input_status.manual_input_active;
+            // Edited by: OpenAI-Codex_native_readiness
+            const HWND foreground = GetForegroundWindow();
+            DWORD foreground_process_id{};
+            gates.game_focused = foreground &&
+                GetWindowThreadProcessId(foreground, &foreground_process_id) != 0 &&
+                foreground_process_id == GetCurrentProcessId();
             // The WPF authorization path is not connected to native/input yet.
             gates.explicit_ui_authorized = false;
             gates.maximum_steering_ratio = 0.30;

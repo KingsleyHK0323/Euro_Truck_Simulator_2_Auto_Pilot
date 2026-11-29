@@ -181,6 +181,21 @@ ETS2AP_TEST(V11EngagementRequiresEveryIndependentSafetyClaim) {
     }
 }
 
+// Edited by: OpenAI-Codex_native_readiness
+ETS2AP_TEST(NativeFocusLossRevokesEngagementDespitePositiveClientClaim) {
+    ControlCore core;
+    core.Connect(kStartNs);
+    CHECK_EQ(Accept(core, Packet(1, kStartNs), kStartNs).outcome, CommandOutcome::Accepted);
+    auto gates = SafeGates();
+    CHECK_EQ(Accept(core, Packet(2, kStartNs + 1, 0.1, 0.1, 0, true),
+                    kStartNs + 1, gates).outcome, CommandOutcome::Accepted);
+    gates.game_focused = false;
+    CHECK_EQ(Accept(core, Packet(3, kStartNs + 2, 0.1, 0.1, 0, true),
+                    kStartNs + 2, gates).outcome, CommandOutcome::SafetyBlocked);
+    CHECK_EQ(core.Snapshot().state, ControlState::Disengaged);
+    CHECK_EQ(core.Snapshot().throttle, 0.0);
+}
+
 ETS2AP_TEST(V11ManualInputClaimImmediatelyLatchesNeutralOverride) {
     ControlCore core;
     core.Connect(kStartNs);

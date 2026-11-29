@@ -52,3 +52,4 @@ The connection-bound v2 model requires a caller-supplied post-authentication QPC
 For command and neutral publications, the packed command and timestamp use release stores, and the callback uses acquire loads inside the revision protocol. The coherent-pair reasoning assumes serialized writers and no revision wrap during a read. This does not make neutralization or shutdown atomic with an in-flight callback, and the syntax check is not native concurrency or game validation.
 
 <!-- Edited by: OpenAI-Codex_Source_Code -->
+On each control command, the plugin checks whether the foreground window belongs to its host process. Both this check and the client's focus flag must agree to permit engagement. A foreground change alone does not trigger an asynchronous notification. (Edited by: OpenAI-Codex_native_readiness)

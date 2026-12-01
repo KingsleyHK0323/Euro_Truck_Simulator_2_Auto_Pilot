@@ -123,14 +123,13 @@ internal static class ConnectorUninstaller
                     moved.Add(item);
                 }
             }
-            catch (Exception error) when (error is IOException or Win32Exception or UnauthorizedAccessException)
+            catch (Exception error)
             {
                 bool rollbackFailed = false;
                 foreach (OwnedFile item in moved.AsEnumerable().Reverse())
                 {
                     try { RenameByHandle(item.Stream.SafeFileHandle, item.OriginalPath); }
-                    catch (Exception rollback) when (rollback is IOException or Win32Exception or UnauthorizedAccessException)
-                    { rollbackFailed = true; }
+                    catch (Exception) { rollbackFailed = true; }
                 }
                 if (rollbackFailed) throw new IncompleteRollbackException(error);
                 throw;

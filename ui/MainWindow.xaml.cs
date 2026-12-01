@@ -182,6 +182,7 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFolderDialog { Title = Strings.GameFolder };
         if (dialog.ShowDialog(this) != true) return;
+        if (!IsGameFolder(dialog.FolderName)) { FolderStatus.Text = Strings.FolderInvalid; return; }
         SetSelectedGameFolder(dialog.FolderName);
     }
 
@@ -207,10 +208,11 @@ public partial class MainWindow : Window
         else
         {
             var dialog = new OpenFolderDialog { Title = Strings.GameFolder };
-            if (dialog.ShowDialog(this) != true) return false;
+            if (dialog.ShowDialog(this) != true) { InstallStatus.Text = Strings.ConnectorInstallCancelled; return false; }
             if (!IsGameFolder(dialog.FolderName))
             {
                 FolderStatus.Text = Strings.FolderInvalid;
+                InstallStatus.Text = Strings.FolderInvalid;
                 return false;
             }
             SetSelectedGameFolder(dialog.FolderName);
@@ -235,8 +237,6 @@ public partial class MainWindow : Window
     {
         if (!EnsureGameFolderSelected())
         {
-            InstallStatus.Text = Strings.ConnectorInstallCancelled;
-            UpdateFolderStatus();
             return;
         }
         string gameFolder = GameFolderText.Text;
@@ -249,6 +249,7 @@ public partial class MainWindow : Window
         _installingConnector = true;
         InstallConnectorButton.IsEnabled = false;
         UninstallConnectorButton.IsEnabled = false;
+        BrowseGameFolderButton.IsEnabled = false;
         InstallProgress.Visibility = Visibility.Visible;
         try
         {
@@ -286,7 +287,6 @@ public partial class MainWindow : Window
     {
         if (!EnsureGameFolderSelected())
         {
-            InstallStatus.Text = Strings.ConnectorInstallCancelled;
             return;
         }
         if (ConnectorInstaller.IsGameRunning())
@@ -301,6 +301,7 @@ public partial class MainWindow : Window
         _installingConnector = true;
         InstallConnectorButton.IsEnabled = false;
         UninstallConnectorButton.IsEnabled = false;
+        BrowseGameFolderButton.IsEnabled = false;
         InstallProgress.Visibility = Visibility.Visible;
         try
         {
@@ -339,6 +340,7 @@ public partial class MainWindow : Window
 
     private void UpdateFolderStatus()
     {
+        BrowseGameFolderButton.IsEnabled = !_installingConnector;
         if (string.IsNullOrWhiteSpace(GameFolderText.Text))
         {
             FolderStatus.Text = Strings.NoFolderSelected;

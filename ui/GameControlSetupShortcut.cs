@@ -15,7 +15,7 @@ public partial class MainWindow
 {
     private void InitializeGameControlSetup()
     {
-        var action = new Button { Content = Strings.GameSetupAction, Padding = new Thickness(12, 6) };
+        var action = new Button { Content = Strings.GameSetupAction, Padding = new Thickness(12, 6, 12, 6) };
         var panel = new Window
         {
             Content = action, ShowActivated = false, ShowInTaskbar = false, Topmost = true,

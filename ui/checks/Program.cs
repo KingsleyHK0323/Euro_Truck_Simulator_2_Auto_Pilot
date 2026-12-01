@@ -72,6 +72,8 @@ internal static class Program
             ("Connector archive validation", CheckConnectorArchiveValidation),
             ("Connector install directory lock", CheckConnectorInstallDirectoryLock),
             ("Connector install transaction", CheckConnectorInstallTransaction),
+            ("Verified connector removal", ConnectorUninstallChecks.Run),
+            ("Steam game discovery", SteamGameLocatorChecks.Run),
             ("QPC clock origin", CheckQpcClock)
         ];
 

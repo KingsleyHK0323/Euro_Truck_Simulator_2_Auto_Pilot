@@ -154,9 +154,14 @@ def detect_front_clear(rgb: bytes, *, width: int, height: int,
     edge_samples = 0
     for y in range(y_start + 1, y_end - 1):
         for x in range(x_start + 1, x_end - 1):
-            horizontal = abs(luma(x + 1, y) - luma(x - 1, y))
-            vertical = abs(luma(x, y + 1) - luma(x, y - 1))
-            if horizontal + vertical > 40:
-                edge_count += 1
+            center = (y * width + x) * 3
+            row = width * 3
+            # Equal-luma surfaces can still have a strong color boundary.
+            for channel in range(center, center + 3):
+                horizontal = abs(rgb[channel + 3] - rgb[channel - 3])
+                vertical = abs(rgb[channel + row] - rgb[channel - row])
+                if horizontal + vertical > 40:
+                    edge_count += 1
+                    break
             edge_samples += 1
     return edge_count / max(1, edge_samples) <= 0.025

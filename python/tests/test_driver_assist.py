@@ -97,6 +97,19 @@ class LanePerceptionTests(unittest.TestCase):
         self.assertTrue(detect_front_clear(_frame(), width=160, height=90,
                                            lane_confidence=estimate.confidence))
 
+    def test_front_clear_rejects_obstacle_with_same_luma_as_road(self) -> None:
+        pixels = bytearray(_frame())
+        # Both the gray road and this red patch have integer luma 48.
+        for y in range(57, 66):
+            for x in range(76, 84):
+                index = (y * 160 + x) * 3
+                pixels[index:index + 3] = bytes((161, 0, 0))
+        frame = bytes(pixels)
+        lane = detect_lane(frame, width=160, height=90)
+        self.assertGreaterEqual(lane.confidence, 0.70)
+        self.assertIs(detect_front_clear(frame, width=160, height=90,
+                                         lane_confidence=lane.confidence), False)
+
     def test_perception_frame_round_trip_preserves_monitor_flags(self) -> None:
         pixels = _frame()
         encoded = encode_frame(1, 1_000_000_000, pixels,

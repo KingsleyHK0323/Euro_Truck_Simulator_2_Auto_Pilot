@@ -4,6 +4,9 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Reject Control.v1 status packets whose acknowledged command sequence moves backwards. Check the frame deadline after reads return in the Python status client and the native control and physical-input readers. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex_Responsible: Source_Code)
+- Preserve fractional milliseconds in pipe waits, keep the native control reader waiting for the first byte across idle polls, and reject native status writes observed to complete after 20 ms. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex_Responsible: Source_Code)
+
 - Match connector downloads to the installed desktop release. Add an in-game overlay to reconnect and check registration of the steering, throttle and brake inputs. (Edited by: OpenAI-Codex)
 
 - Compute lane heading from near to far so steering follows the road direction in mirrored simulator frames. (Edited by: OpenAI-Codex_Responsible: Source_Code)

@@ -4,6 +4,8 @@ Record the candidate commit, installer and connector SHA-256, ETS2 build, Window
 
 In the Release workflow's Windows `package` job, copy the two `SHA-256` log lines for the named MSI and connector ZIP. The connector check installs that ZIP twice into a temporary ETS2 directory, compares the installed plugin with the DLL from the same build, and verifies removal while preserving an unrelated plugin. The game checks below still require ETS2. (Edited by: OpenAI-Codex_Source_Code)
 
+The same job starts the installed desktop and observes its bundled Python process. On a host without ETS2 the window must display a service-reported game or telemetry error. The job checks that closing the window ends the service before removing the MSI.
+
 With the desktop app open, start the configured ETS2 installation. Click **Connect game controls** or press Ctrl+Shift+F9 with the game focused. Record the registration message and separately verify steering direction, throttle, brake and manual takeover in the game's controls screen. Repeat after a game restart and with the connector removed. Record windowed and exclusive-fullscreen results separately. (Edited by: OpenAI-Codex)
 
 In an unpaused stationary test drive, compare the setup panel with the controls you move. Left and right steering should have opposite signs, with positive values for left. Press and release each pedal individually. Record a measured zero as zero and an unavailable value as unknown. Pause the game and check that the display clears. Use **Done** to dismiss the panel and **Ctrl+Shift+F9** to reopen it. ETS2 can combine physical and injected inputs in these readings. Verify physical takeover separately for each device.

@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Check the installed Windows app during packaging. The check opens the desktop, observes a status from its bundled Python service with ETS2 absent, and checks that both processes exit before uninstalling the MSI. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_Source_Code)
+
 - Show game-reported steering, throttle and brake percentages in the in-game setup panel. Players can keep the panel open while checking their inputs, close it with **Done** and reopen it with Ctrl+Shift+F9. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_desktop_review)
 
 - Apply the calibrated steering limit at the measured game speed on each command and scheduler update, capped at 0.30. Steering and both pedals stay neutral when the curve or fresh speed is unavailable. The production build awaits its first measured calibration. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_native_readiness)

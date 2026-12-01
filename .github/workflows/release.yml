@@ -193,7 +193,9 @@ jobs:
           dotnet run --project ui/checks/ETS2AP.Ui.Checks.csproj --configuration Release --no-build -- `
             --release-connector $env:RELEASE_VERSION $zip ./build/native/plugin/Release/ets2ap_plugin.dll
           exit $LASTEXITCODE
-      - name: Smoke-test MSI install and uninstall
+      - name: Install MSI and check the installed version
+        id: install_msi
+        timeout-minutes: 5
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -204,15 +206,30 @@ jobs:
           $target = Join-Path $env:ProgramFiles 'ETS2 Auto Pilot\ETS2AP.Ui.exe'
           $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
           if ($install.ExitCode -notin @(0, 3010)) { throw "MSI install failed with exit code $($install.ExitCode)." }
+          "msi=$msi" >> $env:GITHUB_OUTPUT
           if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw 'Installed app executable was not found.' }
           $appDll = [IO.Path]::ChangeExtension($target, '.dll')
           $installedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($appDll).ProductVersion
           if (($installedVersion -split '\+', 2)[0] -cne $env:RELEASE_VERSION) {
             throw 'Installed app version differs from the packaging version.'
           }
-          $uninstall = Start-Process -FilePath msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
+      - name: Observe the installed desktop and its bundled Python service
+        timeout-minutes: 4
+        shell: pwsh
+        run: ./packaging/windows/check-installed-desktop.ps1
+      - name: Uninstall MSI and check the desktop and runtime were removed
+        if: ${{ always() && steps.install_msi.outputs.msi != '' }}
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          INSTALLED_MSI: ${{ steps.install_msi.outputs.msi }}
+        run: |
+          $root = Join-Path $env:ProgramFiles 'ETS2 Auto Pilot'
+          $uninstall = Start-Process -FilePath msiexec.exe -ArgumentList "/x `"$env:INSTALLED_MSI`" /qn /norestart" -Wait -PassThru
           if ($uninstall.ExitCode -notin @(0, 3010)) { throw "MSI uninstall failed with exit code $($uninstall.ExitCode)." }
-          if (Test-Path -LiteralPath $target) { throw 'App executable remains after uninstall.' }
+          foreach ($file in 'ETS2AP.Ui.exe', 'runtime\python.exe') {
+            if (Test-Path -LiteralPath (Join-Path $root $file)) { throw "$file remains after uninstall." }
+          }
       - name: Upload release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

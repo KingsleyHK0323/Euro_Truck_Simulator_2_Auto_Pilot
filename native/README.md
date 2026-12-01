@@ -53,3 +53,11 @@ For command and neutral publications, the packed command and timestamp use relea
 
 <!-- Edited by: OpenAI-Codex_Source_Code -->
 On each control command, the plugin checks whether the foreground window belongs to its host process. Both this check and the client's focus flag must agree to permit engagement. A foreground change alone does not trigger an asynchronous notification. (Edited by: OpenAI-Codex_native_readiness)
+
+## Game control setup
+
+Install the matching connector from the desktop app and restart ETS2. When the game loads the plugin, the SCS input SDK registers three floating-point inputs automatically. In a compatible controls profile, the game maps `steering` to the steering axis, `aforward` to the accelerator and `abackward` to the service brake. These inputs use the SCS semantical device type. It has no binding screen. Existing keyboard, wheel and controller settings remain in the player's profile. [SCS SDK input device types](../third_party/scs_sdk/include/scssdk_input_device.h) · [ETS2LA driving control reference](https://github.com/ETS2LA/controller/blob/main/docs/CONTROLS.md#driving)
+
+Look for `ETS2AP: registered SCS semantic inputs steering, aforward, abackward` in the game's `game.log.txt` after startup. This confirms that ETS2 accepted device registration. The active profile and game version still determine which inputs the game consumes. Registration does not grant driving consent or validate manual takeover. (Edited by: OpenAI-Codex_native_readiness)
+
+The SDK logs activity changes as `ETS2AP: SCS input device active` and `ETS2AP: SCS input device inactive`. They indicate whether the game enabled event processing for the device at the time of the callback. Neither event confirms an axis was consumed by the truck.

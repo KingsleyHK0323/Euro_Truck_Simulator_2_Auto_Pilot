@@ -66,7 +66,8 @@ scs_result_t InputPlugin::Init(scs_u32_t version, const scs_input_init_params_t*
 
     options_ = std::move(options);
     if (!options_.now_ns) options_.now_ns = QpcNowNs;
-    log_ = init->common.log;
+    const scs_log_t log = init->common.log;
+    log_.store(log, std::memory_order_release);
     Neutralize();
     next_input_index_ = 0;
     frame_command_ = 0;
@@ -78,19 +79,19 @@ scs_result_t InputPlugin::Init(scs_u32_t version, const scs_input_init_params_t*
     device_.input_count = static_cast<scs_u32_t>(kInputs.size());
     device_.inputs = kInputs.data();
     device_.callback_context = this;
-    device_.input_active_callback = nullptr;
+    device_.input_active_callback = &OnActivity;
     device_.input_event_callback = &OnInputEvent;
 
     const auto result = init->register_device(&device_);
     if (result != SCS_RESULT_ok) {
-        if (log_) log_(SCS_LOG_TYPE_error, "SCS semantic input device registration failed");
+        if (log) log(SCS_LOG_TYPE_error, "SCS semantic input device registration failed");
         log_ = nullptr;
         options_ = {};
         return result;
     }
     initialized_.store(true, std::memory_order_release);
-    if (log_) log_(SCS_LOG_TYPE_message,
-        "SCS semantic input device registered; game-profile mix support requires verification");
+    if (log) log(SCS_LOG_TYPE_message,
+        "ETS2AP: registered SCS semantic inputs steering, aforward, abackward");
     return SCS_RESULT_ok;
 }
 
@@ -200,6 +201,20 @@ InputCommand InputPlugin::Unpack(std::uint64_t packed) noexcept {
             static_cast<float>(brake) / 65535.0f,
             (packed & (1ULL << kEngagedShift)) != 0,
             0};
+}
+
+// Edited by: OpenAI-Codex_native_readiness
+SCSAPI_VOID InputPlugin::OnActivity(scs_u8_t active, scs_context_t context) noexcept {
+    auto* plugin = static_cast<InputPlugin*>(context);
+    if (!plugin) return;
+    if (const auto log = plugin->log_.load(std::memory_order_acquire)) {
+        try {
+            log(SCS_LOG_TYPE_message, active ? "ETS2AP: SCS input device active"
+                                             : "ETS2AP: SCS input device inactive");
+        } catch (...) {
+            // Logging is optional. Never propagate a host exception across the SDK callback.
+        }
+    }
 }
 
 SCSAPI_RESULT InputPlugin::OnInputEvent(scs_input_event_t* event_info, scs_u32_t flags,

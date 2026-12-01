@@ -33,6 +33,8 @@ public:
     void Neutralize() noexcept;
 
 private:
+    // Edited by: OpenAI-Codex_native_readiness
+    static SCSAPI_VOID OnActivity(scs_u8_t active, scs_context_t context) noexcept;
     static SCSAPI_RESULT OnInputEvent(scs_input_event_t* event_info, scs_u32_t flags,
                                       scs_context_t context) noexcept;
     void NeutralizeLocked() noexcept;
@@ -41,7 +43,7 @@ private:
     static InputCommand Unpack(std::uint64_t packed) noexcept;
 
     scs_input_device_t device_{};
-    scs_log_t log_{};
+    std::atomic<scs_log_t> log_{nullptr};
     InputPluginOptions options_{};
     mutable std::mutex writer_mutex_{};
     std::atomic<std::uint64_t> revision_{0};

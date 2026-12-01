@@ -112,6 +112,7 @@ class FakeInputSdk {
     params_.common.game_name = "Test game";
     params_.common.game_id = SCS_GAME_ID_EUT2;
     params_.register_device = &RegisterDevice;
+    params_.common.log = &Log;
   }
   ~FakeInputSdk() { if (active_ == this) active_ = nullptr; }
   FakeInputSdk(const FakeInputSdk&) = delete;
@@ -119,9 +120,13 @@ class FakeInputSdk {
 
   const scs_input_init_params_v100_t* params() const { return &params_; }
   InputRegistration registration;
+  std::string last_log;
   scs_result_t result = SCS_RESULT_ok;
 
  private:
+  static SCSAPI_VOID Log(scs_log_type_t, scs_string_t message) {
+    if (active_) active_->last_log = message ? message : "";
+  }
   static SCSAPI_RESULT RegisterDevice(const scs_input_device_t* device) {
     if (!active_ || !device) return SCS_RESULT_generic_error;
     active_->registration.device = *device;
@@ -445,6 +450,16 @@ ETS2AP_TEST(InputPluginRegistersSemanticMixesWithoutPlayerBinding) {
 
   CHECK_EQ(plugin.Init(SCS_INPUT_VERSION_1_00, sdk.params(), options), SCS_RESULT_ok);
   CHECK_EQ(sdk.registration.device.type, SCS_INPUT_DEVICE_TYPE_semantical);
+  CHECK_EQ(sdk.last_log, std::string("ETS2AP: registered SCS semantic inputs steering, aforward, abackward"));
+  // Edited by: OpenAI-Codex_native_readiness
+  const auto activity = sdk.registration.device.input_active_callback;
+  CHECK(activity != nullptr);
+  if (activity) {
+    activity(1, sdk.registration.device.callback_context);
+    CHECK_EQ(sdk.last_log, std::string("ETS2AP: SCS input device active"));
+    activity(0, sdk.registration.device.callback_context);
+    CHECK_EQ(sdk.last_log, std::string("ETS2AP: SCS input device inactive"));
+  }
   CHECK_EQ(std::string(sdk.registration.device.name), std::string("ets2ap_autopilot"));
   CHECK_EQ(sdk.registration.inputs.size(), std::size_t{3});
   CHECK_EQ(std::string(sdk.registration.inputs[0].name), std::string("steering"));

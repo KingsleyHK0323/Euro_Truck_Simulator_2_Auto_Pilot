@@ -200,6 +200,22 @@ class DriverControlTests(unittest.TestCase):
         self.assertTrue(command.engage)
         self.assertLess(command.steering, 0.0)
 
+    def test_steering_follows_near_to_far_direction_in_mirrored_frames(self):
+        road = _frame()
+        stride = 160 * 3
+        for direction in (-1, 1):
+            rows = []
+            for y in range(90):
+                shift = direction * round((64 - y) / 3) * 3
+                row = road[y * stride:(y + 1) * stride]
+                rows.append(row[-shift:] + row[:-shift] if shift else row)
+            lane = detect_lane(b"".join(rows), width=160, height=90)
+            command = compute_driver_command(_safe_inputs(lane_offset=lane.offset,
+                lane_heading_rad=lane.heading_rad, lane_confidence=lane.confidence))
+            self.assertTrue(command.engage)
+            # A lane pointing right in the distance requires negative Control.v1 steering.
+            self.assertLess(command.steering * direction, 0.0)
+
     def test_speed_control_respects_speed_limit_and_brake_priority(self) -> None:
         speeding = compute_driver_command(_safe_inputs(speed_mps=21.0, speed_limit_mps=20.0))
         self.assertEqual(speeding.throttle, 0.0)

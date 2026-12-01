@@ -116,9 +116,10 @@ def detect_lane(rgb: bytes, *, width: int, height: int) -> LaneEstimate:
     if not math.isfinite(offset) or abs(offset) > 1.5:
         return LaneEstimate(None, None, 0.0)
 
-    first_y, first_center = centers[0]
-    last_y, last_center = centers[-1]
-    heading = math.atan((last_center - first_center) / max(1, last_y - first_y))
+    far_y, far_center = centers[0]
+    near_y, near_center = centers[-1]
+    # Image y increases downward; forward travel runs from the near row to the far row.
+    heading = math.atan2(far_center - near_center, near_y - far_y)
     monotonic = sum(later >= earlier for earlier, later in zip(widths, widths[1:]))
     width_progress = monotonic / max(1, len(widths) - 1)
     brightness = sum(score for _, _, _, score in valid) / len(valid)

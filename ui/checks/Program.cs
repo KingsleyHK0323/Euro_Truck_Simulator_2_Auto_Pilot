@@ -93,6 +93,7 @@ internal static class Program
             ("Connector install transaction", CheckConnectorInstallTransaction),
             ("Verified connector removal", ConnectorUninstallChecks.Run),
             ("Game control setup prompt", GameControlSetupPromptChecks.Run),
+            ("Game-reported control inputs", GameControlInputChecks.Run),
             ("Steam game discovery", SteamGameLocatorChecks.Run),
             ("QPC clock origin", CheckQpcClock)
         ];

@@ -36,16 +36,21 @@ internal static class GameControlSetupPromptChecks
         Require(prompt.Advance(29_503, true) == GameControlSetupTransition.Connected &&
             prompt.Phase == GameControlSetupPhase.Succeeded && prompt.IsVisible(true),
             "A successful check should display confirmation.");
-        Require(prompt.Advance(33_002, true) == GameControlSetupTransition.None && prompt.IsVisible(true),
-            "Confirmation must remain visible for its full interval.");
-        Require(prompt.Advance(33_003, true) == GameControlSetupTransition.None && !prompt.IsVisible(true),
-            "Confirmation must hide after the interval without recording a duplicate transition.");
-        Require(prompt.TryStart(firstGame, 33_004), "The shortcut can start a new check after hiding.");
+        Require(prompt.Advance(65_000, true) == GameControlSetupTransition.None && prompt.IsVisible(true),
+            "Confirmation must remain visible until the player finishes.");
+        Require(prompt.Finish() && !prompt.IsVisible(true), "Done must close the verification prompt.");
+        Require(!prompt.Finish(), "A closed prompt must not finish again.");
+        Require(prompt.TryStart(firstGame, 65_001), "The shortcut can start a new check after hiding.");
+        Require(prompt.Advance(65_002, true) == GameControlSetupTransition.Connected && prompt.IsVisible(true),
+            "A reopened check can show confirmation again without another click.");
+        Require(prompt.Advance(65_003, false) == GameControlSetupTransition.None &&
+            prompt.Phase == GameControlSetupPhase.Succeeded && prompt.IsVisible(true),
+            "A lost connection must leave the player able to close the verification view.");
         prompt.ObserveGame(nextGame);
         Require(prompt.Phase == GameControlSetupPhase.Ready && prompt.IsVisible(true) &&
             !prompt.IsVisible(false), "A new game must restore the foreground-only action.");
-        Require(!prompt.TryStart(firstGame, 33_005), "An older game instance must not start a check.");
-        Require(prompt.Advance(33_006, true) == GameControlSetupTransition.None &&
+        Require(!prompt.TryStart(firstGame, 65_004), "An older game instance must not start a check.");
+        Require(prompt.Advance(65_005, true) == GameControlSetupTransition.None &&
             prompt.Phase == GameControlSetupPhase.Ready, "A new game must not start a check automatically.");
     }
 

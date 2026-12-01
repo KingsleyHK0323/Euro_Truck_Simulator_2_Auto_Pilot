@@ -17,6 +17,8 @@ The MSI includes the CPython 3.13 x64 embeddable runtime and the Python service 
 
 Install the app by opening the MSI with Windows Installer. With ETS2 closed, use the desktop Setup page to install the connector from the same GitHub Release as the installed app. Start ETS2 with the desktop app open, then click **Connect game controls** or press **Ctrl+Shift+F9** while ETS2 is focused. The connector registers steering, throttle and brake through the SCS Input SDK. Existing custom profiles need compatible semantic bindings. A successful registration confirms the device connection only. (Edited by: OpenAI-Codex)
 
+In development builds with the control readout, keep ETS2 focused and unpaused. Turn left and right, then press and release each pedal. The setup panel shows the input percentages ETS2 reports. Left steering is positive. An unavailable reading means the app has no current value for that input. Select **Done** to close the panel. **Ctrl+Shift+F9** opens it again.
+
 The connector ZIP includes the SCS Telemetry and Input SDK MIT license notice beside the DLL payload.
 
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->

@@ -15,6 +15,7 @@ internal sealed record UiStatus(string State, string? ErrorCode, long Revision,
 {
     // Edited by: OpenAI-Codex_resume_ui
     internal ulong? TelemetrySnapshotTimestampNs { get; init; }
+    internal GameControlInputs? ControlInputs { get; init; }
     internal string? MessageVersion { get; init; }
     internal string? NegotiatedVersion { get; init; }
     internal bool HasAgreedVersion =>
@@ -27,6 +28,7 @@ internal sealed record PerceptionStatus(bool FrameValid, double? FrameAgeS,
     double? LaneConfidence, bool? FrontClear);
 
 internal sealed record NativeControlStatus(string Connection, string? State, string? Reason);
+internal sealed record GameControlInputs(double? Steering, double? Throttle, double? Brake);
 
 internal static class UiStatusProtocol
 {
@@ -101,8 +103,9 @@ internal static class UiStatusProtocol
         long revision = payload.GetProperty("state_revision").GetInt64();
         if (revision < 0) throw new InvalidDataException("Invalid state revision.");
         JsonElement telemetry = payload.GetProperty("telemetry");
+        string messageVersion = RequiredString(root, "version");
         bool parseOptional = negotiatedVersion is null ||
-            string.Equals(negotiatedVersion, RequiredString(root, "version"), StringComparison.Ordinal);
+            string.Equals(negotiatedVersion, messageVersion, StringComparison.Ordinal);
         PerceptionStatus? perception = null;
         NativeControlStatus? control = null;
         if (parseOptional && payload.TryGetProperty("perception", out JsonElement perceptionElement))
@@ -138,7 +141,7 @@ internal static class UiStatusProtocol
             control = new NativeControlStatus(connection, nativeState, reason);
         }
         ulong? navigationTimestamp = OptionalNavigationTimestamp(telemetry);
-        ulong? telemetryTimestamp = RequiredString(root, "version") == "1.3"
+        ulong? telemetryTimestamp = messageVersion == "1.3"
             ? OptionalTelemetrySnapshotTimestamp(telemetry) : null;
         if (navigationTimestamp is ulong navigationSample &&
             telemetryTimestamp is ulong telemetrySample &&
@@ -158,7 +161,25 @@ internal static class UiStatusProtocol
             OptionalNonnegative(telemetry, "telemetry_age_s"), perception, control,
             timestampNs, OptionalNavigationTime(telemetry),
             navigationTimestamp) { TelemetrySnapshotTimestampNs = telemetryTimestamp,
-                MessageVersion = RequiredString(root, "version"), NegotiatedVersion = negotiatedVersion };
+                ControlInputs = negotiatedVersion == "1.3" && messageVersion == "1.3"
+                    ? OptionalGameControlInputs(telemetry) : null,
+                MessageVersion = messageVersion, NegotiatedVersion = negotiatedVersion };
+    }
+
+    private static GameControlInputs? OptionalGameControlInputs(JsonElement telemetry)
+    {
+        if (!telemetry.TryGetProperty("control_inputs", out JsonElement inputs) ||
+            inputs.ValueKind != JsonValueKind.Object) return null;
+        return new GameControlInputs(InputRatio(inputs, "steering", -1),
+            InputRatio(inputs, "throttle", 0), InputRatio(inputs, "brake", 0));
+    }
+
+    private static double? InputRatio(JsonElement inputs, string name, double minimum)
+    {
+        if (!inputs.TryGetProperty(name, out JsonElement field) || field.ValueKind != JsonValueKind.Number ||
+            !field.TryGetDouble(out double value) || !double.IsFinite(value) || value < minimum || value > 1)
+            return null;
+        return value == 0 ? 0 : value;
     }
 
     internal static string ValidateHelloAck(ReadOnlySpan<byte> json, string requestId)

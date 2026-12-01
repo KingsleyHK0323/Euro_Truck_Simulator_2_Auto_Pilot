@@ -2,6 +2,7 @@
 // Edited by: OpenAI-Codex_desktop_review
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -54,10 +55,17 @@ internal sealed class GameControlSetupPrompt
         }
         if (Phase == GameControlSetupPhase.Failed && Elapsed(now, 4500))
             Phase = GameControlSetupPhase.Ready;
-        else if (Phase == GameControlSetupPhase.Succeeded && Elapsed(now, 3500))
-            Phase = GameControlSetupPhase.Hidden;
         return GameControlSetupTransition.None;
     }
+
+    internal bool Finish()
+    {
+        if (Phase != GameControlSetupPhase.Succeeded) return false;
+        Phase = GameControlSetupPhase.Hidden;
+        return true;
+    }
+
+    internal bool MatchesGame(long instance) => instance > 0 && instance == _gameInstance;
 
     internal bool IsVisible(bool verifiedGameForeground) =>
         verifiedGameForeground && _gameInstance > 0 && Phase != GameControlSetupPhase.Hidden;
@@ -70,17 +78,70 @@ public partial class MainWindow
     private void InitializeGameControlSetup()
     {
         var action = new Button { Content = Strings.GameSetupAction, Padding = new Thickness(12, 6, 12, 6) };
+        var confirmation = new TextBlock { Text = Strings.GameSetupRegistered,
+            Margin = new Thickness(12, 4, 12, 0), Visibility = Visibility.Collapsed };
+        var inputLine = new TextBlock { Text = Strings.GameSetupInputsUnavailable,
+            Margin = new Thickness(12, 4, 12, 8) };
+        var content = new StackPanel();
+        content.Children.Add(action);
+        content.Children.Add(confirmation);
+        content.Children.Add(inputLine);
         var panel = new Window
         {
-            Content = action, ShowActivated = false, ShowInTaskbar = false, Topmost = true,
+            Content = content, ShowActivated = false, ShowInTaskbar = false, Topmost = true,
             SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize,
             WindowStyle = WindowStyle.None, Focusable = false
         };
         panel.SourceInitialized += (_, _) =>
             HwndSource.FromHwnd(new WindowInteropHelper(panel).Handle)?.AddHook(KeepGameFocus);
         var prompt = new GameControlSetupPrompt();
+        var inputs = new GameControlInputDisplay();
         bool shortcutHeld = false;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        var inputTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+
+        void HidePanel()
+        {
+            inputLine.Text = Strings.GameSetupInputsUnavailable;
+            if (panel.IsVisible) panel.Hide();
+        }
+
+        void RefreshGameInputs()
+        {
+            if (_isClosing || !panel.IsVisible || !prompt.IsVisible(true) ||
+                !TryGetSetupGame(out nint gameWindow, out long instance) || !prompt.MatchesGame(instance))
+            {
+                HidePanel();
+                return;
+            }
+            ulong nowNs;
+            bool clockHealthy;
+            try
+            {
+                nowNs = UiPipeClient.QpcNanosecondsValue();
+                clockHealthy = _navigationTime.ObserveClock(nowNs);
+            }
+            catch (Exception error) when (error is OverflowException or InvalidOperationException)
+            {
+                _navigationTime.LatchClockFault();
+                nowNs = 0;
+                clockHealthy = false;
+            }
+            UiStatus? status = _latestStatus;
+            bool live = !_tokenFault && !_generationClosed && !_statusExpired && _serviceLaunchReady &&
+                _service is not null && _service.IsLive(_uiEpoch, _uiGeneration);
+            GameControlInputs? projected = inputs.Project(status, nowNs, true, live, clockHealthy);
+            if (GetForegroundWindow() != gameWindow || !ReferenceEquals(status, _latestStatus) ||
+                _service is null || !_service.IsLive(_uiEpoch, _uiGeneration) || _navigationTime.ClockFaulted)
+            {
+                inputLine.Text = Strings.GameSetupInputsUnavailable;
+                if (GetForegroundWindow() != gameWindow) panel.Hide();
+                return;
+            }
+            try { inputLine.Text = GameControlInputDisplay.Format(projected, Strings.GameSetupInputsFormat,
+                CultureInfo.CurrentCulture); }
+            catch (FormatException) { inputLine.Text = Strings.GameSetupInputsUnavailable; }
+        }
 
         void StartCheck()
         {
@@ -91,12 +152,16 @@ public partial class MainWindow
                 RestartPythonService();
         }
 
-        action.Click += (_, _) => StartCheck();
+        action.Click += (_, _) =>
+        {
+            if (prompt.Finish()) HidePanel();
+            else StartCheck();
+        };
         timer.Tick += (_, _) =>
         {
             if (_isClosing || !TryGetSetupGame(out nint hwnd, out long instance))
             {
-                if (panel.IsVisible) panel.Hide();
+                HidePanel();
                 shortcutHeld = false;
                 return;
             }
@@ -106,28 +171,34 @@ public partial class MainWindow
                              GetAsyncKeyState(0x78) & 0x8000) != 0;
             if (shortcut && !shortcutHeld) StartCheck();
             shortcutHeld = shortcut;
-            GameControlSetupTransition transition = prompt.Advance(now,
-                prompt.Phase == GameControlSetupPhase.Checking && HasCurrentGameControlConnection());
+            bool connectionCurrent = prompt.Phase is (GameControlSetupPhase.Checking or GameControlSetupPhase.Succeeded) &&
+                HasCurrentGameControlConnection();
+            GameControlSetupTransition transition = prompt.Advance(now, connectionCurrent);
             if (transition == GameControlSetupTransition.Connected) AddActivity(Strings.GameSetupRegistered);
             else if (transition == GameControlSetupTransition.TimedOut) AddActivity(Strings.GameSetupMissing);
             action.Content = prompt.Phase switch
             {
                 GameControlSetupPhase.Checking => Strings.GameSetupChecking,
                 GameControlSetupPhase.Failed => Strings.GameSetupMissing,
-                GameControlSetupPhase.Succeeded => Strings.GameSetupRegistered,
+                GameControlSetupPhase.Succeeded => Strings.GameSetupFinish,
                 _ => Strings.GameSetupAction
             };
+            confirmation.Visibility = prompt.Phase == GameControlSetupPhase.Succeeded
+                ? Visibility.Visible : Visibility.Collapsed;
+            confirmation.Text = connectionCurrent ? Strings.GameSetupRegistered : Strings.GameSetupMissing;
             if (!prompt.IsVisible(true) || !GetWindowRect(hwnd, out SetupRect rect))
             {
-                if (panel.IsVisible) panel.Hide();
+                HidePanel();
                 return;
             }
             if (!panel.IsVisible) panel.Show();
             SetWindowPos(new WindowInteropHelper(panel).Handle, 0, rect.Left + 20, rect.Top + 48,
                          0, 0, 0x0015); // Preserve size, z-order and foreground activation.
+            RefreshGameInputs();
         };
-        SourceInitialized += (_, _) => timer.Start();
-        Closed += (_, _) => { timer.Stop(); panel.Close(); };
+        inputTimer.Tick += (_, _) => { if (panel.IsVisible) RefreshGameInputs(); };
+        SourceInitialized += (_, _) => { timer.Start(); inputTimer.Start(); };
+        Closed += (_, _) => { timer.Stop(); inputTimer.Stop(); panel.Close(); };
     }
 
     private bool HasCurrentGameControlConnection() =>

@@ -6,12 +6,15 @@ In the Release workflow's Windows `package` job, copy the two `SHA-256` log line
 
 With the desktop app open, start the configured ETS2 installation. Click **Connect game controls** or press Ctrl+Shift+F9 with the game focused. Record the registration message and separately verify steering direction, throttle, brake and manual takeover in the game's controls screen. Repeat after a game restart and with the connector removed. Record windowed and exclusive-fullscreen results separately. (Edited by: OpenAI-Codex)
 
+In an unpaused stationary test drive, compare the setup panel with the controls you move. Left and right steering should have opposite signs, with positive values for left. Press and release each pedal individually. Record a measured zero as zero and an unavailable value as unknown. Pause the game and check that the display clears. Use **Done** to dismiss the panel and **Ctrl+Shift+F9** to reopen it. ETS2 can combine physical and injected inputs in these readings. Verify physical takeover separately for each device.
+
 The setup action only connects the input device. Keep setup separate from authorizing steering or setting a target speed. ETS2LA uses separate Assist and SET actions for these driving functions. See the [ETS2LA input guide](https://docs.ets2la.com/docs/Inputs%20and%20Settings/UserInput/) and its [controller input mappings](https://github.com/ETS2LA/controller/blob/main/docs/CONTROLS.md#driving).
 
 | Check | Required observation |
 | --- | --- |
 | Install and start | Windows Installer installs the app. ETS2 loads the matching connector DLL. The desktop app identifies the game and shows changing telemetry in the test drive. |
 | Input coverage | With each supported device, observe actual steering, throttle, brake, key release and unplug events. An unsupported or missing device blocks engagement. |
+| Steering calibration | For each supported truck configuration, retain the measured speed range and steering limits with the recorded game response. Verify the limits across that range and verify that missing calibration or a speed outside the calibrated range keeps steering and pedals neutral. |
 | Perception | Compare captured frames against independent labels for a clear lane, stopped traffic, bends, low light and obstructed views. Record false-clear and unknown results using the [frame evaluation procedure](front-clear-evaluation.md). |
 | Explicit engagement | Without a player request, controls stay neutral. With fresh validated inputs and a player request, record both the acknowledged native state and the actual steering and pedal response in the simulator. |
 | Takeover and loss | Exercise manual input, focus loss, pause, stale capture, and service or connector disconnect independently. Capture the time from each event to neutral output and the observed game response. |

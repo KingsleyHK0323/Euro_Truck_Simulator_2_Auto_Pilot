@@ -36,9 +36,18 @@ internal static class GameControlInputChecks
             "A fresh matching status with a control-unavailable error still carries independent telemetry.");
         Require(Project(status, 1_250_000_000UL) is not null &&
             Project(status, 1_250_000_001UL) is null, "The whole-source 250 ms limit is inclusive.");
-        Require(Project(status with { AgeS = 0.25 }, now) is not null &&
-            Project(status with { AgeS = 0.250000001 }, now) is null,
+        Require(Project(status with { TimestampNs = 1_250_000_000UL, AgeS = 0.25 }, 1_250_000_000UL) is not null &&
+            Project(status with { TimestampNs = 1_250_000_000UL, AgeS = 0.250000001 }, 1_250_000_000UL) is null,
             "The service-reported 250 ms limit is inclusive.");
+        Require(Project(status with { AgeS = 0.15 }, now) is not null &&
+            Project(status with { AgeS = 0.150000001 }, now) is null &&
+            Project(status with { AgeS = 0.24 }, now) is null,
+            "Conservative reported age remains valid only within 250 ms after envelope transport.");
+        UiStatus conservative = status with { TimestampNs = 1_050_000_000UL,
+            TelemetrySnapshotTimestampNs = 1_010_000_000UL, AgeS = 0.05 };
+        Require(Project(conservative, 1_250_000_000UL) is not null &&
+            Project(conservative, 1_250_000_001UL) is null,
+            "A conservative 50 ms age plus 200 ms transport accepts the boundary but rejects one nanosecond more.");
         foreach (string error in new[] { "TELEMETRY_UNAVAILABLE", "TELEMETRY_STALE", "GAME_NOT_RUNNING" })
             Require(Project(status with { ErrorCode = error }, now) is null,
                 "A telemetry-unavailable error must withhold all axes.");
@@ -57,7 +66,8 @@ internal static class GameControlInputChecks
             "Unfocused or disconnected presentation must withhold the axes.");
 
         var ordering = new GameControlInputDisplay();
-        UiStatus newer = status with { TimestampNs = 1_200_000_000UL, TelemetrySnapshotTimestampNs = 1_150_000_000UL };
+        UiStatus newer = status with { TimestampNs = 1_200_000_000UL,
+            TelemetrySnapshotTimestampNs = 1_150_000_000UL, AgeS = 0.05 };
         Require(ordering.Project(newer, 1_210_000_000UL, true, true, true) is not null,
             "A newer trusted source is accepted.");
         Require(ordering.Project(newer, 1_220_000_000UL, true, true, true) is not null,
@@ -65,7 +75,7 @@ internal static class GameControlInputChecks
         Require(ordering.Project(null, 1_221_000_000UL, true, false, true) is null &&
             ordering.Project(status, 1_222_000_000UL, true, true, true) is null,
             "Disconnect and reconnect cannot restore an older source.");
-        UiStatus recovered = newer with { TelemetrySnapshotTimestampNs = 1_160_000_000UL };
+        UiStatus recovered = newer with { TelemetrySnapshotTimestampNs = 1_160_000_000UL, AgeS = 0.04 };
         Require(ordering.Project(recovered, 1_230_000_000UL, true, true, true) is not null,
             "A later trusted source can recover after reconnect.");
         var untrusted = new GameControlInputDisplay();

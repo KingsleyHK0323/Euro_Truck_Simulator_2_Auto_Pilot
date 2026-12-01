@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Count time spent in transit when showing the reported game inputs. A reading at exactly 250 ms is still visible. Older readings clear from the setup panel. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_desktop_review)
+
 - Check the installed Windows app during packaging. The check opens the desktop, observes a status from its bundled Python service with ETS2 absent, and checks that both processes exit before uninstalling the MSI. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_Source_Code)
 
 - Show game-reported steering, throttle and brake percentages in the in-game setup panel. Players can keep the panel open while checking their inputs, close it with **Done** and reopen it with Ctrl+Shift+F9. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_desktop_review)

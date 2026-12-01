@@ -32,6 +32,11 @@ internal sealed class GameControlInputDisplay
             status.ControlInputs is not GameControlInputs inputs || source < _lastSourceNs)
             return null;
 
+        // The service samples its reported age before producing the envelope.
+        ulong elapsedNs = nowNs - status.TimestampNs;
+        if (elapsedNs > MaximumAgeNs || age > (MaximumAgeNs - elapsedNs) / 1_000_000_000.0)
+            return null;
+
         var filtered = new GameControlInputs(ValidRatio(inputs.Steering, -1),
             ValidRatio(inputs.Throttle, 0), ValidRatio(inputs.Brake, 0));
         if (filtered.Steering is not null || filtered.Throttle is not null || filtered.Brake is not null)

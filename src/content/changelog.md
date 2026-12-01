@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Check individual RGB channels for front-obstacle edges so a color boundary can be detected even when it matches the road's brightness. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Keep simulator steering and pedals neutral when a control observation has the wrong type or lane confidence exceeds its defined range. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Report an inconclusive front-clear evaluation when either scene label has no correct prediction. (Edited by: OpenAI-Codex_Responsible: Source_Code)

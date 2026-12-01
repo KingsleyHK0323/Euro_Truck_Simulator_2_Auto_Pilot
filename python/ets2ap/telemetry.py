@@ -29,6 +29,13 @@ class TelemetrySummary:
     paused: bool | None
     navigation_time_s: float | None = None
     snapshot_timestamp_ns: int | None = None
+    steering_input: float | None = None
+    throttle_input: float | None = None
+    brake_input: float | None = None
+
+
+def input_ratio(value: float | None, minimum: float) -> float | None:
+    return value if type(value) in (int, float) and minimum <= value <= 1.0 else None
 
 
 def parse_snapshot(data: bytes, now_ns: int) -> TelemetrySummary:
@@ -50,6 +57,13 @@ def parse_snapshot(data: bytes, now_ns: int) -> TelemetrySummary:
             raise ValueError("invalid telemetry value")
         return number
 
+    def input_axis(bit: int, offset: int, minimum: float) -> float | None:
+        if not flags & (1 << bit):
+            return None
+        raw, effective = struct.unpack_from("<dd", data, offset)
+        # The input and effective values share one validity bit.
+        return input_ratio(raw, minimum) if input_ratio(effective, minimum) is not None else None
+
     paused_byte = data[32]
     if flags & 1 and paused_byte not in (0, 1):
         raise ValueError("invalid paused flag")
@@ -67,6 +81,9 @@ def parse_snapshot(data: bytes, now_ns: int) -> TelemetrySummary:
         paused=bool(paused_byte) if flags & 1 else None,
         navigation_time_s=navigation_time_s,
         snapshot_timestamp_ns=timestamp,
+        steering_input=input_axis(4, 64, -1.0),
+        throttle_input=input_axis(5, 80, 0.0),
+        brake_input=input_axis(6, 96, 0.0),
     )
 
 

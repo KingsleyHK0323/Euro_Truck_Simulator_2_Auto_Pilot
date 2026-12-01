@@ -26,7 +26,7 @@ from .control_protocol import ControlCapabilities, REQUIRED_ENGAGE_FLAGS
 from .driver_control import DEFAULT_TARGET_SPEED_MPS, MIN_LANE_CONFIDENCE, DriverCommand, MAX_TELEMETRY_AGE_S
 from .driver_runtime import DriverAssistRuntime
 from .driver_runtime import DriverTick
-from .telemetry import TelemetryReader, TelemetrySummary
+from .telemetry import TelemetryReader, TelemetrySummary, input_ratio
 from .perception_protocol import MAX_FRAME_AGE_NS, PerceptionFrame
 from .perception import PerceptionReader
 from .ui_protocol import MAX_FRAME, SUPPORTED_VERSIONS, VERSION, frame, message, parse
@@ -607,7 +607,8 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
                    control: dict | None = None, *,
                    version: str = VERSION, now_ns: int | None = None) -> dict:
     driving_state = None
-    if isinstance(control, _StatusControl) and hasattr(control, "session"):
+    live_status = isinstance(control, _StatusControl) and hasattr(control, "session")
+    if live_status:
         control.status = control.session.status if control.session is not None else None
         # The status property can wait for a lock; sample the clock afterward.
         now_ns = time.perf_counter_ns()
@@ -687,6 +688,17 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
         fresh = valid_time and valid_sample
         payload["telemetry"]["navigation_time_s"] = navigation_time if fresh else None
         payload["telemetry"]["navigation_time_sample_timestamp_ns"] = str(sample_ns) if fresh else None
+        if (snapshot_clock_valid and summary.paused is False and
+                type(summary.speed_mps) in (int, float) and 0 <= summary.speed_mps < math.inf):
+            axes = {"steering": input_ratio(summary.steering_input, -1.0),
+                    "throttle": input_ratio(summary.throttle_input, 0.0),
+                    "brake": input_ratio(summary.brake_input, 0.0)}
+            if any(value is not None for value in axes.values()):
+                # Live session property reads can block after the first clock sample.
+                observed_ns = time.perf_counter_ns() if live_status else current_ns
+                if (type(observed_ns) is int and observed_ns >= current_ns and
+                        _telemetry_time_is_fresh(summary, observed_ns)):
+                    payload["telemetry"]["control_inputs"] = axes
     return payload
 
 def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None) -> None:

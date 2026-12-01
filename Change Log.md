@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Report ETS2's steering, throttle and brake inputs in UI v1.3 status for connector setup. Preserve measured zeros and withhold invalid axes or stale snapshots. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex_Responsible: Source_Code)
+
 - Keep native pipe I/O resources alive after a failed wait until Windows reports completion. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Keep the game control setup button available until the player checks the connection, and offer it again after a timeout. (Edited by: OpenAI-Codex_Responsible: Source_Code)

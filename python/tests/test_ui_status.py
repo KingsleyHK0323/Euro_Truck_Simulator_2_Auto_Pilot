@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 from ets2ap.telemetry import parse_snapshot
@@ -111,6 +112,69 @@ class UiStatusTests(unittest.TestCase):
         self.assertIsNone(without_speed.speed_mps)
         self.assertEqual(without_speed.navigation_time_s, 42.0)
 
+    def input_snapshot(self, pairs, flags=0x70, *, paused=False, pause_known=True, speed_valid=True):
+        data = self.navigation_snapshot(75.0, speed_valid=speed_valid)
+        validity = struct.unpack_from("<I", data, 12)[0] | flags
+        struct.pack_into("<I", data, 12, validity if pause_known else validity & ~1)
+        data[32] = int(paused)
+        for offset, pair in zip((64, 80, 96), pairs, strict=True):
+            struct.pack_into("<dd", data, offset, *pair)
+        return parse_snapshot(data, 1_100_000_000)
+
+    def test_status_reports_game_inputs_independently_of_effective_values(self):
+        for steering in (-1.0, -0.25, 0.0, 0.5, 1.0):
+            with self.subTest(steering=steering):
+                summary = self.input_snapshot(((steering, -0.75), (0.0, 1.0), (1.0, 0.0)))
+                payload = status_payload(summary, 3, now_ns=1_250_000_000)
+                decoded = parse(frame(message("status", "p-1", payload))[4:])["payload"]
+                self.assertEqual(decoded["telemetry"]["control_inputs"],
+                                 {"steering": steering, "throttle": 0.0, "brake": 1.0})
+                self.assertEqual((decoded["state"], decoded["error_code"], decoded["state_revision"]),
+                                 ("fault", "CONTROL_UNAVAILABLE", 3))
+
+    def test_bad_input_group_preserves_other_axes_and_navigation(self):
+        names = ("steering", "throttle", "brake")
+        for index, name in enumerate(names):
+            below = -1.01 if index == 0 else -0.01
+            for raw, effective, bit_set in ((0.0, 0.0, False), (below, 0.0, True),
+                                            (1.01, 0.0, True), (float("nan"), 0.0, True),
+                                            (0.0, below, True), (0.0, 1.01, True),
+                                            (0.0, float("inf"), True)):
+                with self.subTest(name=name, raw=raw, effective=effective, bit_set=bit_set):
+                    pairs = [(0.5, 0.25)] * 3
+                    pairs[index] = (raw, effective)
+                    flags = 0x70 if bit_set else 0x70 & ~(1 << (4 + index))
+                    summary = self.input_snapshot(pairs, flags)
+                    telemetry = status_payload(summary, 0, now_ns=1_100_000_000)["telemetry"]
+                    expected = dict.fromkeys(names, 0.5)
+                    expected[name] = None
+                    self.assertEqual(telemetry["control_inputs"], expected)
+                    self.assertEqual((telemetry["speed_mps"], telemetry["navigation_time_s"]), (10.0, 75.0))
+
+    def test_status_hides_inputs_for_unverified_or_expired_telemetry(self):
+        pairs = [(0.0, 0.0)] * 3
+        summary = self.input_snapshot(pairs)
+        for sample, now in ((None, 1_100_000_000), (self.input_snapshot(pairs, flags=0), 1_100_000_000),
+                            (self.input_snapshot(pairs, paused=True), 1_100_000_000),
+                            (self.input_snapshot(pairs, pause_known=False), 1_100_000_000),
+                            (self.input_snapshot(pairs, speed_valid=False), 1_100_000_000),
+                            (replace(summary, telemetry_age_s=0.251), 1_100_000_000),
+                            (replace(summary, telemetry_age_s=None), 1_100_000_000),
+                            (replace(summary, snapshot_timestamp_ns=None), 1_100_000_000),
+                            (summary, 999_999_999), (summary, 1_250_000_001)):
+            with self.subTest(sample=sample, now=now):
+                self.assertIsNone(status_payload(sample, 0, now_ns=now)["telemetry"].get("control_inputs"))
+
+    def test_status_rechecks_input_age_after_live_session_lookup(self):
+        summary = self.input_snapshot([(0.0, 0.0)] * 3)
+        control = ui_server._StatusControl({}, None, False)
+        control.session = None
+        for final_ns in (1_250_000_001, 1_100_000_000):
+            with self.subTest(final_ns=final_ns), mock.patch.object(
+                    ui_server.time, "perf_counter_ns", side_effect=(1_250_000_000, final_ns)):
+                payload = status_payload(summary, 0, control=control)
+                self.assertIsNone(payload["telemetry"].get("control_inputs"))
+
     def test_navigation_status_version_and_freshness(self):
         self.assertIn("version", inspect.signature(status_payload).parameters)
         summary = parse_snapshot(self.navigation_snapshot(0.0, speed_valid=False), 1_100_000_000)
@@ -142,7 +206,7 @@ class UiStatusTests(unittest.TestCase):
 
     def test_navigation_version_negotiation_and_delayed_get_status(self):
         self.assertIn("1.3", ui_server.SUPPORTED_VERSIONS)
-        summary = parse_snapshot(self.navigation_snapshot(75.0), 1_100_000_000)
+        summary = self.input_snapshot(((-0.5, 0.5), (0.0, 0.25), (1.0, 0.75)))
 
         class EndSession(Exception):
             pass
@@ -204,10 +268,15 @@ class UiStatusTests(unittest.TestCase):
                     self.assertEqual("perception" in status["payload"], selected != "1.0")
                     self.assertEqual("control" in status["payload"], selected in ("1.2", "1.3"))
                 if selected == "1.3":
+                    self.assertEqual(statuses[0]["payload"]["telemetry"]["control_inputs"],
+                                     {"steering": -0.5, "throttle": 0.0, "brake": 1.0})
+                    self.assertIsNone(statuses[1]["payload"]["telemetry"].get("control_inputs"))
                     self.assertEqual(statuses[0]["payload"]["telemetry"]["navigation_time_s"], 75.0)
                     self.assertIsNone(statuses[1]["payload"]["telemetry"]["navigation_time_s"])
                     self.assertIsNone(statuses[1]["payload"]["telemetry"]["navigation_time_sample_timestamp_ns"])
                 else:
+                    for status in statuses:
+                        self.assertNotIn("control_inputs", status["payload"]["telemetry"])
                     self.assertNotIn("navigation_time_s", statuses[0]["payload"]["telemetry"])
 
     @staticmethod

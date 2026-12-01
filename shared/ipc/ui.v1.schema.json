@@ -239,6 +239,16 @@
         "speed_limit_mps": {
           "$ref": "#/$defs/nullableNonnegative"
         },
+        "control_inputs": {
+          "description": "Optional v1.3 ETS2 input ratios from the accompanying telemetry snapshot. Positive steering is left.",
+          "type": ["object", "null"],
+          "required": ["steering", "throttle", "brake"],
+          "properties": {
+            "steering": {"type": ["number", "null"], "minimum": -1, "maximum": 1},
+            "throttle": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+            "brake": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
+          }
+        },
         "navigation_distance_m": {
           "$ref": "#/$defs/nullableNonnegative"
         },
@@ -553,6 +563,18 @@
     },
     "status": {
       "allOf": [
+        {
+          "if": {"properties": {"version": {"enum": ["1.0", "1.1", "1.2"]}}},
+          "then": {
+            "properties": {
+              "payload": {
+                "properties": {
+                  "telemetry": {"properties": {"control_inputs": false}}
+                }
+              }
+            }
+          }
+        },
         {
           "$ref": "#/$defs/base"
         },

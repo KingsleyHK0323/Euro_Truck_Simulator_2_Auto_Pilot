@@ -7,7 +7,7 @@
 #include <scssdk_telemetry.h>
 
 #include <array>
-#include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -24,6 +24,7 @@ struct TelemetryControlSnapshot {
     bool fresh{};
     bool paused{};
     bool speed_limit_available{};
+    std::optional<double> speed_mps{}; // Edited by: OpenAI-Codex_native_readiness
 };
 
 class TelemetryPlugin {
@@ -50,9 +51,11 @@ private:
     PluginOptions options_{};
     scs_log_t log_{};
     std::array<ChannelContext, 17> channel_contexts_{};
-    std::atomic<std::uint64_t> published_timestamp_ns_{0};
-    std::atomic<std::uint32_t> published_validity_flags_{0};
-    std::atomic<std::uint8_t> published_paused_{0};
+    mutable std::mutex control_mutex_;
+    TelemetryControlSnapshot published_{};
+    std::uint64_t published_timestamp_ns_{};
+    std::uint64_t speed_observed_ns_{};
+    std::uint64_t published_speed_ns_{};
 };
 
 TelemetryPlugin& GlobalTelemetryPlugin() noexcept;

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -239,7 +240,9 @@ ETS2AP_TEST(RegistersExactlyFourEventsAndSeventeenTypedChannels) {
   for (const auto& [name, type] : expected_channels) CHECK(sdk.HasChannel(name, type));
   for (const auto& item : sdk.channels) {
     CHECK_EQ(item.index, SCS_U32_NIL);
-    CHECK_EQ(item.flags, SCS_TELEMETRY_CHANNEL_FLAG_no_value);
+    const auto expected_flags = SCS_TELEMETRY_CHANNEL_FLAG_no_value |
+        (item.name == SCS_TELEMETRY_TRUCK_CHANNEL_speed ? SCS_TELEMETRY_CHANNEL_FLAG_each_frame : 0U);
+    CHECK_EQ(item.flags, expected_flags);
   }
   plugin.Shutdown();
 }
@@ -368,6 +371,35 @@ ETS2AP_TEST(ControlSnapshotRequiresFreshUnpausedTelemetryAndSpeedLimit) {
   CHECK(safety.speed_limit_available);
   safety = plugin.ControlSnapshot(1484567891ULL);
   CHECK(!safety.fresh);
+  plugin.Shutdown();
+}
+
+// Edited by: OpenAI-Codex_native_readiness
+ETS2AP_TEST(ControlSpeedExpiresEvenWhenOtherChannelsRefreshTheFrame) {
+  FakeSdk sdk;
+  TelemetryPlugin plugin;
+  auto options = Options(UniqueNames());
+  std::uint64_t now = 1'000'000'000ULL;
+  options.now_ns = [&] { return std::optional{now}; };
+  CHECK_EQ(plugin.Init(sdk.params(), std::move(options)), SCS_RESULT_ok);
+  sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  CHECK(!plugin.ControlSnapshot(now).speed_mps.has_value());
+  const auto speed = FloatValue(7.0f);
+  sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_speed, &speed);
+  sdk.Emit(SCS_TELEMETRY_EVENT_frame_end);
+  CHECK_EQ(plugin.ControlSnapshot(now).speed_mps.value_or(-1.0), 7.0);
+  now += 250'000'001ULL;
+  sdk.Emit(SCS_TELEMETRY_EVENT_frame_end);
+  CHECK(plugin.ControlSnapshot(now).fresh);
+  CHECK(!plugin.ControlSnapshot(now).speed_mps.has_value());
+  sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_speed, &speed);
+  sdk.Emit(SCS_TELEMETRY_EVENT_frame_end);
+  CHECK_EQ(plugin.ControlSnapshot(now).speed_mps.value_or(-1.0), 7.0);
+  CHECK(!plugin.ControlSnapshot(now - 1).speed_mps.has_value());
+  sdk.Emit(SCS_TELEMETRY_EVENT_paused);
+  CHECK(!plugin.ControlSnapshot(now).speed_mps.has_value());
+  sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  CHECK(!plugin.ControlSnapshot(now).speed_mps.has_value());
   plugin.Shutdown();
 }
 

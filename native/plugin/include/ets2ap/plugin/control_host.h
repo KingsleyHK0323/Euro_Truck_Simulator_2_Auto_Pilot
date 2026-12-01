@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ets2ap/input/control_core.h"
+#include "ets2ap/input/steering_curve.h"
 #include "ets2ap/plugin/physical_input_monitor.h"
 
 #include <array>
@@ -15,6 +16,7 @@
 #include <span>
 #include <stop_token>
 #include <thread>
+#include <vector>
 
 namespace ets2ap::plugin {
 
@@ -25,6 +27,8 @@ struct ControlHostOptions {
     std::function<PhysicalInputStatus()> sample_physical_input{};
     std::chrono::milliseconds tick_interval{10};
     std::function<bool()> ui_authorized{}; // Edited by: OpenAI-Codex_native_readiness
+    std::function<std::optional<double>(std::uint64_t)> fresh_speed_mps{};
+    std::vector<input::SteeringCurvePoint> steering_curve{};
 };
 
 class ControlHost {
@@ -51,6 +55,7 @@ private:
     void TickAndPublish() noexcept;
     void RefreshPhysicalInputLocked() noexcept;
     std::optional<std::uint64_t> ReadNowNsLocked() noexcept;
+    std::optional<double> SteeringLimitLocked(std::uint64_t now_ns) const noexcept;
     bool PublishLocked(std::uint64_t now_ns) noexcept;
     void ForceNeutralLocked() noexcept;
 
@@ -61,6 +66,7 @@ private:
     PhysicalInputStatus physical_input_status_{};
     std::jthread worker_{};
     std::atomic<bool> running_{false};
+    std::uint64_t last_clock_ns_{};
 };
 
 ControlHost& GlobalControlHost() noexcept;

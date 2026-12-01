@@ -2,7 +2,10 @@
 #include "ets2ap/plugin/control_host.h"
 
 #include "ets2ap/plugin/input_plugin.h"
+#include "ets2ap/plugin/telemetry_plugin.h"
 
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace ets2ap::plugin {
@@ -14,6 +17,10 @@ constexpr auto kMaximumTickInterval = std::chrono::milliseconds{10};
 ControlHostOptions GlobalOptions() {
     ControlHostOptions options{};
     options.now_ns = [] { return GlobalInputPlugin().NowNs(); };
+    options.fresh_speed_mps = [](std::uint64_t now_ns) {
+        return GlobalTelemetryPlugin().ControlSnapshot(now_ns).speed_mps;
+    };
+    // Production calibration is intentionally empty until ETS2 measurements are validated.
     options.apply_output = [](const input::ControlSnapshot& snapshot, std::uint64_t timestamp_ns) {
         const bool engaged = snapshot.state == input::ControlState::Engaged;
         const InputCommand command{
@@ -155,6 +162,12 @@ input::CommandResult ControlHost::AcceptCommand(std::span<const std::byte> packe
 
         RefreshPhysicalInputLocked();
         input::SafetyGates effective_gates = gates;
+        const auto limit = SteeringLimitLocked(*now_ns);
+        if (!limit) effective_gates.telemetry_fresh = false;
+        else if (std::isfinite(effective_gates.maximum_steering_ratio) &&
+                 effective_gates.maximum_steering_ratio <= 1.0) {
+            effective_gates.maximum_steering_ratio = std::min(*limit, effective_gates.maximum_steering_ratio);
+        }
         effective_gates.explicit_ui_authorized = gates.explicit_ui_authorized &&
             options_.ui_authorized && options_.ui_authorized();
         effective_gates.input_monitor_healthy = gates.input_monitor_healthy &&
@@ -294,14 +307,34 @@ void ControlHost::TickAndPublish() noexcept {
 
 std::optional<std::uint64_t> ControlHost::ReadNowNsLocked() noexcept {
     try {
-        return options_.now_ns ? options_.now_ns() : std::nullopt;
+        const auto now = options_.now_ns ? options_.now_ns() : std::nullopt;
+        if (!now || *now < last_clock_ns_) return std::nullopt;
+        last_clock_ns_ = *now;
+        return now;
     } catch (...) {
         return std::nullopt;
     }
 }
 
+std::optional<double> ControlHost::SteeringLimitLocked(std::uint64_t now_ns) const noexcept {
+    if (options_.steering_curve.empty() || !options_.fresh_speed_mps) return {};
+    try {
+        const auto speed = options_.fresh_speed_mps(now_ns);
+        if (!speed) return {};
+        const auto limit = input::SteeringLimitForSpeed(options_.steering_curve, *speed);
+        if (limit) return std::min(0.30, *limit);
+    } catch (...) {}
+    return {};
+}
+
 bool ControlHost::PublishLocked(std::uint64_t now_ns) noexcept {
     auto snapshot = core_.Snapshot();
+    if (snapshot.state == input::ControlState::Engaged) {
+        const auto limit = SteeringLimitLocked(now_ns);
+        if (limit) core_.ConstrainSteering(*limit);
+        else core_.RevokeAuthorization();
+        snapshot = core_.Snapshot();
+    }
     if (snapshot.state != input::ControlState::Engaged) {
         snapshot.steering = 0.0;
         snapshot.throttle = 0.0;

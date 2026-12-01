@@ -84,6 +84,7 @@ public:
                                 const SafetyGates& gates = {}) noexcept;
     void Tick(std::uint64_t now_ns) noexcept;
     void RevokeAuthorization() noexcept; // Edited by: OpenAI-Codex_native_readiness
+    void ConstrainSteering(double valid_limit) noexcept;
     void SetManualInput(bool active) noexcept;
     void Disconnect() noexcept;
     ControlSnapshot Snapshot() const noexcept;

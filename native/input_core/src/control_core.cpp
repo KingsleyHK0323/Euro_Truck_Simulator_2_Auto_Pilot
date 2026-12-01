@@ -239,6 +239,13 @@ void ControlCore::RevokeAuthorization() noexcept {
     ZeroOutputsLocked();
 }
 
+void ControlCore::ConstrainSteering(double valid_limit) noexcept {
+    const std::lock_guard lock(mutex_);
+    if (snapshot_.state == ControlState::Engaged &&
+        std::isfinite(valid_limit) && valid_limit >= 0.0 && valid_limit <= 1.0)
+        snapshot_.steering = std::clamp(snapshot_.steering, -valid_limit, valid_limit);
+}
+
 void ControlCore::SetManualInputLocked(bool active) noexcept {
     if (manual_input_active_ == active) return;
     manual_input_active_ = active;

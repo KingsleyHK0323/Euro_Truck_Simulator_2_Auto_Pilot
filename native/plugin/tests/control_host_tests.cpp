@@ -151,6 +151,8 @@ struct CapturedOutput {
 ControlHostOptions OptionsFor(std::atomic<std::uint64_t>& now_ns,
                               CapturedOutput& output) {
     ControlHostOptions options{};
+    options.steering_curve = {{0.0, 1.0}, {10.0, 0.0}};
+    options.fresh_speed_mps = [](std::uint64_t) { return std::optional{0.0}; };
     options.ui_authorized = [] { return true; };
     options.sample_physical_input = [] {
         return PhysicalInputStatus{.sample_valid = true, .healthy = true,
@@ -626,6 +628,53 @@ ETS2AP_TEST(ControlHostRevokesUiConsentWithoutANewCommand) {
     CHECK(WaitForSnapshot(output, [](const ControlSnapshot& snapshot) {
         return snapshot.last_accepted_sequence == 2 && snapshot.state == ControlState::Disengaged &&
                snapshot.steering == 0.0 && snapshot.throttle == 0.0 && snapshot.brake == 0.0;
+    }));
+    host.Stop();
+}
+
+ETS2AP_TEST(MissingCalibrationPermitsNeutralHandshakeButBlocksPositiveThrottle) {
+    std::atomic<std::uint64_t> now_ns{kStartNs};
+    CapturedOutput output;
+    auto options = OptionsFor(now_ns, output);
+    options.steering_curve.clear();
+    ControlHost host(std::move(options));
+    CHECK(host.Start());
+    CHECK(host.Connect());
+    CHECK_EQ(host.AcceptCommand(Packet(1, kStartNs)).outcome, CommandOutcome::Accepted);
+    now_ns.store(kStartNs + 1);
+    CHECK_EQ(host.AcceptCommand(Packet(2, kStartNs + 1, 0, 1, 0, true), SafeGates()).outcome,
+             CommandOutcome::SafetyBlocked);
+    CHECK(host.EncodeStatus().has_value());
+    CHECK_EQ(host.Snapshot().throttle, 0.0);
+    host.Stop();
+}
+
+ETS2AP_TEST(ControlHostRechecksCalibratedSteeringOnIdleTicks) {
+    std::atomic<std::uint64_t> now_ns{kStartNs};
+    std::atomic<double> speed{0.0};
+    CapturedOutput output;
+    auto options = OptionsFor(now_ns, output);
+    options.fresh_speed_mps = [&](std::uint64_t) { return std::optional{speed.load()}; };
+    ControlHost host(std::move(options));
+    CHECK(host.Start());
+    CHECK(host.Connect());
+    CHECK_EQ(host.AcceptCommand(Packet(1, kStartNs)).outcome, CommandOutcome::Accepted);
+    for (std::uint64_t i = 0; i <= 4; ++i) {
+        const auto tick = kStartNs + 1 + i * 50'000'000ULL;
+        now_ns.store(tick);
+        CHECK_EQ(host.AcceptCommand(Packet(i + 2, tick, 1, 0.5, 0, true), SafeGates()).outcome,
+                 CommandOutcome::Accepted);
+    }
+    CHECK_NEAR(host.Snapshot().steering, 0.30, 0.000001);
+    speed.store(9.0);
+    CHECK(WaitForSnapshot(output, [](const ControlSnapshot& s) {
+        return s.last_accepted_sequence == 6 && s.state == ControlState::Engaged &&
+               s.steering > 0.099 && s.steering < 0.101;
+    }));
+    speed.store(11.0);
+    CHECK(WaitForSnapshot(output, [](const ControlSnapshot& s) {
+        return s.last_accepted_sequence == 6 && s.state == ControlState::Disengaged &&
+               s.steering == 0.0 && s.throttle == 0.0 && s.brake == 0.0;
     }));
     host.Stop();
 }

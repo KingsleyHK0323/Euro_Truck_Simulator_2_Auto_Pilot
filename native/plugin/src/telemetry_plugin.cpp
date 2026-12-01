@@ -103,8 +103,10 @@ scs_result_t TelemetryPlugin::Init(const scs_telemetry_init_params_v100_t* param
     for (std::size_t i = 0; i < kChannels.size(); ++i) {
         channel_contexts_[i] = {this, i};
         const auto& channel = kChannels[i];
+        const auto flags = SCS_TELEMETRY_CHANNEL_FLAG_no_value |
+            (i == 0 ? SCS_TELEMETRY_CHANNEL_FLAG_each_frame : 0U);
         if (params->register_for_channel(channel.name, SCS_U32_NIL, channel.type,
-                SCS_TELEMETRY_CHANNEL_FLAG_no_value, &OnChannel, &channel_contexts_[i]) != SCS_RESULT_ok) {
+                flags, &OnChannel, &channel_contexts_[i]) != SCS_RESULT_ok) {
             Log(SCS_LOG_TYPE_warning, "Telemetry channel registration failed");
         }
     }
@@ -114,41 +116,59 @@ scs_result_t TelemetryPlugin::Init(const scs_telemetry_init_params_v100_t* param
 void TelemetryPlugin::Publish() {
     if (!mapping_) return;
     const auto timestamp = options_.now_ns();
-    if (!timestamp) {
+    if (!timestamp || *timestamp == 0) {
+        { const std::lock_guard lock(control_mutex_); published_ = {}; }
+        speed_observed_ns_ = 0;
         Log(SCS_LOG_TYPE_error, "Telemetry clock unavailable");
         return;
     }
     const auto sample = state_.Build(*timestamp);
     if (!mapping_->Publish(sample)) {
+        { const std::lock_guard lock(control_mutex_); published_ = {}; }
+        speed_observed_ns_ = 0;
         Log(SCS_LOG_TYPE_error, "Telemetry publication failed");
         return;
     }
-    published_validity_flags_.store(sample.validity_flags, std::memory_order_relaxed);
-    published_paused_.store(sample.paused, std::memory_order_relaxed);
-    published_timestamp_ns_.store(sample.timestamp_ns, std::memory_order_release);
+    const auto valid = [&](ValidityBits bit) {
+        return (sample.validity_flags & static_cast<std::uint32_t>(bit)) != 0;
+    };
+    const std::lock_guard lock(control_mutex_);
+    published_ = {};
+    if (sample.timestamp_ns < published_timestamp_ns_) {
+        speed_observed_ns_ = 0;
+        return;
+    }
+    if (speed_observed_ns_ > sample.timestamp_ns ||
+        (speed_observed_ns_ && speed_observed_ns_ < published_speed_ns_))
+        speed_observed_ns_ = 0;
+    published_timestamp_ns_ = sample.timestamp_ns;
+    published_.paused = valid(ValidityBits::Paused) && sample.paused != 0;
+    published_.fresh = valid(ValidityBits::Paused) && !published_.paused;
+    published_.speed_limit_available = valid(ValidityBits::SpeedLimit);
+    published_speed_ns_ = speed_observed_ns_;
+    if (valid(ValidityBits::Speed) && speed_observed_ns_) {
+        published_.speed_mps = sample.speed_mps;
+    }
 }
 
 TelemetryControlSnapshot TelemetryPlugin::ControlSnapshot(std::uint64_t now_ns) const noexcept {
-    const auto timestamp = published_timestamp_ns_.load(std::memory_order_acquire);
-    const auto flags = published_validity_flags_.load(std::memory_order_relaxed);
-    const bool paused_available = (flags & static_cast<std::uint32_t>(ValidityBits::Paused)) != 0;
-    const bool speed_limit_available =
-        (flags & static_cast<std::uint32_t>(ValidityBits::SpeedLimit)) != 0;
-    const bool paused = paused_available &&
-        published_paused_.load(std::memory_order_relaxed) != 0;
-    const bool fresh = timestamp != 0 && timestamp <= now_ns &&
-        now_ns - timestamp <= 250'000'000ULL && paused_available && !paused;
-    return {fresh, paused, speed_limit_available};
+    const std::lock_guard lock(control_mutex_);
+    auto result = published_;
+    result.fresh = result.fresh && published_timestamp_ns_ <= now_ns &&
+        now_ns - published_timestamp_ns_ <= 250'000'000ULL;
+    if (!result.fresh || published_speed_ns_ > now_ns || now_ns - published_speed_ns_ > 250'000'000ULL)
+        result.speed_mps.reset();
+    return result;
 }
 
 void TelemetryPlugin::HandleEvent(scs_event_t event) {
     switch (event) {
-    case SCS_TELEMETRY_EVENT_paused: state_.SetPaused(true); Publish(); break;
+    case SCS_TELEMETRY_EVENT_paused: speed_observed_ns_ = 0; state_.SetPaused(true); Publish(); break;
     case SCS_TELEMETRY_EVENT_started: state_.SetPaused(false); Publish(); break;
     case SCS_TELEMETRY_EVENT_frame_end: Publish(); break;
     case SCS_TELEMETRY_EVENT_configuration:
         // Conservative reset on every configuration callback; the contract does not define a narrower trigger.
-        state_.Reset(); Publish(); break;
+        speed_observed_ns_ = 0; state_.Reset(); Publish(); break;
     default: break;
     }
 }
@@ -169,7 +189,11 @@ void TelemetryPlugin::HandleChannel(std::size_t index, const scs_value_t* value)
     const float* f = value ? &value->value_float.value : nullptr;
     const std::int32_t* i = value ? &value->value_s32.value : nullptr;
     switch (index) {
-    case 0: state_.SetSpeed(f); break;
+    case 0:
+        state_.SetSpeed(f);
+        try { speed_observed_ns_ = f ? options_.now_ns().value_or(0) : 0; }
+        catch (...) { speed_observed_ns_ = 0; }
+        break;
     case 1: state_.SetEngineRpm(f); break;
     case 2: state_.SetDisplayedGear(i); break;
     case 3: state_.SetEngineGear(i); break;
@@ -215,9 +239,9 @@ void TelemetryPlugin::Shutdown() {
     }
     mapping_->Close();
     mapping_.reset();
-    published_validity_flags_.store(0, std::memory_order_relaxed);
-    published_paused_.store(0, std::memory_order_relaxed);
-    published_timestamp_ns_.store(0, std::memory_order_release);
+    const std::lock_guard lock(control_mutex_);
+    published_ = {};
+    published_timestamp_ns_ = speed_observed_ns_ = published_speed_ns_ = 0;
     log_ = nullptr;
 }
 

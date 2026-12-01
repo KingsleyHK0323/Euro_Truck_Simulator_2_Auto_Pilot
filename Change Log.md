@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Apply the calibrated steering limit at the measured game speed on each command and scheduler update, capped at 0.30. Steering and both pedals stay neutral when the curve or fresh speed is unavailable. The production build awaits its first measured calibration. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_native_readiness)
+
 - Report ETS2's steering, throttle and brake inputs in UI v1.3 status for connector setup. Preserve measured zeros and withhold invalid axes or stale snapshots. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex_Responsible: Source_Code)
 
 - Keep native pipe I/O resources alive after a failed wait until Windows reports completion. (Edited by: OpenAI-Codex_Responsible: Source_Code)

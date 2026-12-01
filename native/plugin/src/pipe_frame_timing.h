@@ -29,6 +29,16 @@ constexpr DWORD WaitForPipeEvent(PipeClock::time_point deadline, Now now, Stoppe
     return WAIT_TIMEOUT;
 }
 
+// Edited by: OpenAI-Codex_driver_authorization
+constexpr IoResult AfterPipeCancellation(DWORD wait_result, DWORD completion_error,
+                                         bool stopped, bool within_deadline) noexcept {
+    if (wait_result != WAIT_TIMEOUT || stopped) return IoResult::Failed;
+    if (completion_error == ERROR_SUCCESS && within_deadline) return IoResult::Complete;
+    if (completion_error == ERROR_SUCCESS || completion_error == ERROR_OPERATION_ABORTED)
+        return IoResult::Timeout;
+    return IoResult::Failed;
+}
+
 constexpr IoResult FrameChunkResult(IoResult result, DWORD count, bool stopped,
                                     PipeClock::time_point observed,
                                     PipeClock::time_point deadline) noexcept {

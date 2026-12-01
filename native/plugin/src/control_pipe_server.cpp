@@ -180,21 +180,32 @@ IoResult WaitOperation(HANDLE pipe, OVERLAPPED& operation, PipeClock::time_point
     const DWORD result = detail::WaitForPipeEvent(deadline, PipeClock::now,
         [&stop_token] { return stop_token.stop_requested(); },
         [&operation](DWORD wait_ms) { return WaitForSingleObject(operation.hEvent, wait_ms); });
+    // Edited by: OpenAI-Codex_driver_authorization
+    DWORD wait_error = result == WAIT_FAILED ? GetLastError() : ERROR_GEN_FAILURE;
     if (result == WAIT_OBJECT_0) {
-        if (GetOverlappedResult(pipe, &operation, &transferred, FALSE) &&
-            !stop_token.stop_requested()) return IoResult::Complete;
-        return IoResult::Failed;
+        if (GetOverlappedResult(pipe, &operation, &transferred, FALSE))
+            return stop_token.stop_requested() ? IoResult::Failed : IoResult::Complete;
+        wait_error = GetLastError();
+        if (HasOverlappedIoCompleted(&operation)) return IoResult::Failed;
     }
-    if (result != WAIT_TIMEOUT) return IoResult::Failed;
     CancelIoEx(pipe, &operation);
     DWORD completed = 0;
-    if (GetOverlappedResult(pipe, &operation, &completed, TRUE)) {
-        transferred = completed;
-        if (!stop_token.stop_requested() && PipeClock::now() <= deadline) return IoResult::Complete;
-    } else if (GetLastError() != ERROR_OPERATION_ABORTED) {
-        return IoResult::Failed;
+    // A failed event wait can also make the blocking result query fail early.
+    // Keep the caller's stack and buffers alive until the original I/O retires.
+    const BOOL succeeded = GetOverlappedResult(pipe, &operation, &completed, TRUE);
+    const DWORD completion_error = succeeded ? ERROR_SUCCESS : GetLastError();
+    if (!succeeded) {
+        while (!HasOverlappedIoCompleted(&operation)) Sleep(25);
     }
-    return stop_token.stop_requested() ? IoResult::Failed : IoResult::Timeout;
+    if (result != WAIT_TIMEOUT) {
+        SetLastError(wait_error);
+    } else if (succeeded) {
+        transferred = completed;
+    } else {
+        SetLastError(completion_error);
+    }
+    return detail::AfterPipeCancellation(result, completion_error, stop_token.stop_requested(),
+                                         PipeClock::now() <= deadline);
 }
 
 IoResult ReadSome(HANDLE pipe, std::span<std::byte> buffer, PipeClock::time_point deadline,

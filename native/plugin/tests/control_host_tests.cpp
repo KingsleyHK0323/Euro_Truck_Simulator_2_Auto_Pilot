@@ -39,6 +39,16 @@ using ets2ap::plugin::detail::IoResult;
 using ets2ap::plugin::detail::PipeClock;
 using ets2ap::plugin::detail::WaitForPipeEvent;
 
+// Edited by: OpenAI-Codex_driver_authorization
+using ets2ap::plugin::detail::AfterPipeCancellation;
+static_assert(AfterPipeCancellation(WAIT_FAILED, ERROR_SUCCESS, false, true) == IoResult::Failed);
+static_assert(AfterPipeCancellation(WAIT_OBJECT_0, ERROR_SUCCESS, false, true) == IoResult::Failed);
+static_assert(AfterPipeCancellation(WAIT_TIMEOUT, ERROR_SUCCESS, false, true) == IoResult::Complete);
+static_assert(AfterPipeCancellation(WAIT_TIMEOUT, ERROR_SUCCESS, false, false) == IoResult::Timeout);
+static_assert(AfterPipeCancellation(WAIT_TIMEOUT, ERROR_OPERATION_ABORTED, false, true) == IoResult::Timeout);
+static_assert(AfterPipeCancellation(WAIT_TIMEOUT, ERROR_SUCCESS, true, true) == IoResult::Failed);
+static_assert(AfterPipeCancellation(WAIT_TIMEOUT, ERROR_IO_INCOMPLETE, false, false) == IoResult::Failed);
+
 // A quiet connection keeps waiting on the same operation after multiple polls.
 static_assert([] {
     unsigned polls = 0;

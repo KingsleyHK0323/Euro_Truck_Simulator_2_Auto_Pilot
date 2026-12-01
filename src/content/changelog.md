@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Compute lane heading from near to far so steering follows the road direction in mirrored simulator frames. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Reject lane candidates whose near boundary separation does not exceed the far separation. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Check the estimated lane center as well as the camera center before reporting clear road in offset lanes. (Edited by: OpenAI-Codex_Responsible: Source_Code)

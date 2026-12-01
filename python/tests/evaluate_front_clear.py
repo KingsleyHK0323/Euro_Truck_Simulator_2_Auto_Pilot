@@ -40,7 +40,9 @@ def evaluate(manifest: Path) -> dict:
                 false_clear.append(row["frame"])
     if not all(sum(predictions.values()) for predictions in counts.values()):
         raise ValueError("include both clear and blocked scenes")
-    return {"frames": len(seen), "counts": counts, "false_clear_frames": false_clear}
+    missing = [label for label, predictions in counts.items() if predictions[label] == 0]
+    return {"frames": len(seen), "counts": counts, "false_clear_frames": false_clear,
+            "labels_without_correct_prediction": missing}
 
 
 if __name__ == "__main__":
@@ -52,4 +54,6 @@ if __name__ == "__main__":
     except (OSError, ValueError, csv.Error) as error:
         parser.exit(2, f"{error}\n")
     print(json.dumps(report, indent=2))
-    sys.exit(1 if report["false_clear_frames"] else 0)
+    if report["false_clear_frames"]:
+        sys.exit(1)
+    sys.exit(3 if report["labels_without_correct_prediction"] else 0)

@@ -4,6 +4,12 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Keep native pipe I/O resources alive after a failed wait until Windows reports completion. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
+- Keep the game control setup button available until the player checks the connection, and offer it again after a timeout. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
+- Verify installation, reinstallation and removal of the packaged connector in the Windows Release job, compare the installed DLL with the native build, and log the MSI and ZIP filenames and SHA-256 hashes. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex_Responsible: Source_Code)
+
 - Reject Control.v1 status packets whose acknowledged command sequence moves backwards. Check the frame deadline after reads return in the Python status client and the native control and physical-input readers. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex_Responsible: Source_Code)
 - Preserve fractional milliseconds in pipe waits, keep the native control reader waiting for the first byte across idle polls, and reject native status writes observed to complete after 20 ms. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex_Responsible: Source_Code)
 

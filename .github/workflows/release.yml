@@ -105,7 +105,7 @@ jobs:
 
           Open the MSI with Windows Installer to install the application.
 
-          After installing and launching the app, use **Install connector** to download the versioned connector ZIP from GitHub Releases. The app verifies the release digest and package manifest before installing the DLL into the selected ETS2 plugins folder.
+          Close ETS2 before installing the connector. In the desktop app, select **Install or update connector** to download the matching ZIP from GitHub Releases. The app verifies the release digest and package manifest before installing the DLL into the selected ETS2 plugins folder.
 
           ## Release assets
 
@@ -177,6 +177,22 @@ jobs:
             -PublishDirectory ./build/ui-publish `
             -NativePlugin ./build/native/plugin/Release/ets2ap_plugin.dll `
             -OutputDirectory ./build/release-assets
+      # Edited by: OpenAI-Codex_Source_Code
+      - name: Verify the packaged connector and log release file SHA-256 hashes
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $assets = './build/release-assets'
+          $zip = Join-Path $assets "ETS2AP_DLL_V${env:RELEASE_VERSION}.zip"
+          $msi = Join-Path $assets "ETS2AP_V${env:RELEASE_VERSION}_x64_en-US.msi"
+          foreach ($path in @($msi, $zip)) {
+            $hash = Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop
+            Write-Output ("SHA-256 {0}  {1}" -f $hash.Hash, [IO.Path]::GetFileName($path))
+          }
+          dotnet run --project ui/checks/ETS2AP.Ui.Checks.csproj --configuration Release --no-build -- `
+            --release-connector $env:RELEASE_VERSION $zip ./build/native/plugin/Release/ets2ap_plugin.dll
+          exit $LASTEXITCODE
       - name: Smoke-test MSI install and uninstall
         shell: pwsh
         env:

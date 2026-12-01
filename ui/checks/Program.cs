@@ -28,6 +28,25 @@ internal static class Program
     {
         if (args.Length == 2 && args[0] == "--ipc-smoke")
             return CheckPipeSmoke(args[1]);
+        if (args.Length > 0 && args[0] == "--release-connector")
+        {
+            if (args.Length != 4)
+            {
+                Console.Error.WriteLine("Usage: --release-connector <version> <connector.zip> <built-plugin.dll>");
+                return 1;
+            }
+            try
+            {
+                ReleaseConnectorChecks.Run(args[1], args[2], args[3]);
+                Console.WriteLine("PASS Packaged connector install, reinstall and removal");
+                return 0;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"FAIL Packaged connector: {error.Message}");
+                return 1;
+            }
+        }
         if (args.Length == 1 && args[0] == "--connector-install-smoke")
         {
             try

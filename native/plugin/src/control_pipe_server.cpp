@@ -1,8 +1,10 @@
 // Edited by: OpenAI-Codex (OpenAI-Codex_Responsible: Source_Code)
+// Edited by: OpenAI-Codex_Source_Code
 #include "ets2ap/plugin/control_pipe_server.h"
 #include "ets2ap/plugin/input_plugin.h"
 #include "ets2ap/plugin/physical_input_pipe_server.h"
 #include "ets2ap/plugin/telemetry_plugin.h"
+#include "pipe_frame_timing.h"
 
 #include <Windows.h>
 #include <sddl.h>
@@ -23,7 +25,6 @@ namespace {
 constexpr wchar_t kInstallRegistryKey[] = L"SOFTWARE\\Kingsley\\ETS2 Auto Pilot";
 constexpr wchar_t kInstallRegistryValue[] = L"InstallLocation";
 constexpr DWORD kPipeBufferSize = 256;
-constexpr DWORD kFirstReadMs = 50;
 constexpr DWORD kFrameDeadlineMs = 100;
 constexpr DWORD kStatusIntervalMs = 50;
 constexpr DWORD kStatusWriteDeadlineMs = 20;
@@ -36,7 +37,8 @@ constexpr DWORD kErrorIoPending = ERROR_IO_PENDING;
 constexpr DWORD kErrorPipeConnected = ERROR_PIPE_CONNECTED;
 static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
 
-enum class IoResult { Complete, Timeout, Failed };
+using detail::IoResult;
+using detail::PipeClock;
 
 std::uint32_t ReadU32(const std::byte* data) noexcept {
     return static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(data[0])) |
@@ -173,30 +175,29 @@ bool VerifyClient(HANDLE pipe, const std::wstring& trusted_image,
     return valid;
 }
 
-IoResult WaitOperation(HANDLE pipe, OVERLAPPED& operation, DWORD timeout_ms,
+IoResult WaitOperation(HANDLE pipe, OVERLAPPED& operation, PipeClock::time_point deadline,
                        DWORD& transferred, std::stop_token stop_token) noexcept {
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(timeout_ms);
-    while (!stop_token.stop_requested()) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) break;
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-        const DWORD wait_ms = static_cast<DWORD>(std::max<std::int64_t>(
-            1, std::min<std::int64_t>(25, remaining.count())));
-        const DWORD result = WaitForSingleObject(operation.hEvent, wait_ms);
-        if (result == WAIT_OBJECT_0) {
-            if (GetOverlappedResult(pipe, &operation, &transferred, FALSE)) return IoResult::Complete;
-            return IoResult::Failed;
-        }
-        if (result != WAIT_TIMEOUT) return IoResult::Failed;
+    const DWORD result = detail::WaitForPipeEvent(deadline, PipeClock::now,
+        [&stop_token] { return stop_token.stop_requested(); },
+        [&operation](DWORD wait_ms) { return WaitForSingleObject(operation.hEvent, wait_ms); });
+    if (result == WAIT_OBJECT_0) {
+        if (GetOverlappedResult(pipe, &operation, &transferred, FALSE) &&
+            !stop_token.stop_requested()) return IoResult::Complete;
+        return IoResult::Failed;
     }
+    if (result != WAIT_TIMEOUT) return IoResult::Failed;
     CancelIoEx(pipe, &operation);
-    DWORD ignored = 0;
-    GetOverlappedResult(pipe, &operation, &ignored, TRUE);
+    DWORD completed = 0;
+    if (GetOverlappedResult(pipe, &operation, &completed, TRUE)) {
+        transferred = completed;
+        if (!stop_token.stop_requested() && PipeClock::now() <= deadline) return IoResult::Complete;
+    } else if (GetLastError() != ERROR_OPERATION_ABORTED) {
+        return IoResult::Failed;
+    }
     return stop_token.stop_requested() ? IoResult::Failed : IoResult::Timeout;
 }
 
-IoResult ReadSome(HANDLE pipe, std::span<std::byte> buffer, DWORD timeout_ms,
+IoResult ReadSome(HANDLE pipe, std::span<std::byte> buffer, PipeClock::time_point deadline,
                   DWORD& transferred, std::stop_token stop_token) noexcept {
     HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!event) return IoResult::Failed;
@@ -208,22 +209,18 @@ IoResult ReadSome(HANDLE pipe, std::span<std::byte> buffer, DWORD timeout_ms,
     if (immediate) {
         result = IoResult::Complete;
     } else if (GetLastError() == kErrorIoPending) {
-        result = WaitOperation(pipe, operation, timeout_ms, transferred, stop_token);
+        result = WaitOperation(pipe, operation, deadline, transferred, stop_token);
     }
     CloseHandle(event);
-    return result;
+    return stop_token.stop_requested() ? IoResult::Failed : result;
 }
 
 IoResult WriteAll(HANDLE pipe, std::span<const std::byte> data,
                   DWORD timeout_ms, std::stop_token stop_token) noexcept {
-    const auto deadline = std::chrono::steady_clock::now() +
-                          std::chrono::milliseconds(timeout_ms);
+    const auto deadline = PipeClock::now() + std::chrono::milliseconds(timeout_ms);
     std::size_t offset = 0;
     while (offset < data.size() && !stop_token.stop_requested()) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) return IoResult::Timeout;
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-        const DWORD wait_ms = static_cast<DWORD>(std::max<std::int64_t>(1, remaining.count()));
+        if (PipeClock::now() >= deadline) return IoResult::Timeout;
         HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!event) return IoResult::Failed;
         OVERLAPPED operation{};
@@ -235,28 +232,28 @@ IoResult WriteAll(HANDLE pipe, std::span<const std::byte> data,
         if (immediate) {
             result = IoResult::Complete;
         } else if (GetLastError() == kErrorIoPending) {
-            result = WaitOperation(pipe, operation, wait_ms, transferred, stop_token);
+            result = WaitOperation(pipe, operation, deadline, transferred, stop_token);
         }
         CloseHandle(event);
-        if (result != IoResult::Complete || transferred == 0) return IoResult::Failed;
+        result = detail::FrameChunkResult(result, transferred, stop_token.stop_requested(),
+                                          PipeClock::now(), deadline);
+        if (result != IoResult::Complete) return result;
         offset += transferred;
     }
     return offset == data.size() ? IoResult::Complete : IoResult::Failed;
 }
 
 IoResult ReadExact(HANDLE pipe, std::span<std::byte> destination,
-                   std::chrono::steady_clock::time_point deadline,
+                   PipeClock::time_point deadline,
                    std::stop_token stop_token) noexcept {
     std::size_t offset = 0;
     while (offset < destination.size() && !stop_token.stop_requested()) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) return IoResult::Timeout;
-        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        if (PipeClock::now() >= deadline) return IoResult::Timeout;
         DWORD count = 0;
-        const auto result = ReadSome(pipe, destination.subspan(offset),
-            static_cast<DWORD>(std::max<std::int64_t>(1, remaining.count())), count, stop_token);
+        const auto read = ReadSome(pipe, destination.subspan(offset), deadline, count, stop_token);
+        const auto result = detail::FrameChunkResult(read, count, stop_token.stop_requested(),
+                                                     PipeClock::now(), deadline);
         if (result != IoResult::Complete) return result;
-        if (count == 0) return IoResult::Failed;
         offset += count;
     }
     return offset == destination.size() ? IoResult::Complete : IoResult::Failed;
@@ -289,7 +286,7 @@ bool ConnectClient(HANDLE pipe, std::stop_token stop_token,
         return false;
     }
     DWORD ignored = 0;
-    const auto result = WaitOperation(pipe, operation, INFINITE, ignored, stop_token);
+    const auto result = WaitOperation(pipe, operation, PipeClock::time_point::max(), ignored, stop_token);
     if (result != IoResult::Complete)
         last_error.store(GetLastError(), std::memory_order_release);
     CloseHandle(event);
@@ -397,9 +394,10 @@ void ControlPipeServer::Run(std::stop_token stop_token) noexcept {
 
 bool ControlPipeServer::ServeClient(void* raw_pipe, std::stop_token stop_token) noexcept {
     HANDLE pipe = static_cast<HANDLE>(raw_pipe);
-    std::atomic<bool> status_writer_failed{false};
+    std::stop_source read_stop{std::nostopstate};
     std::jthread status_writer;
     try {
+        read_stop = std::stop_source{};
         status_writer = std::jthread([&](std::stop_token writer_token) {
             auto previous = host_.Snapshot();
             auto next_periodic_status = std::chrono::steady_clock::now();
@@ -412,7 +410,7 @@ bool ControlPipeServer::ServeClient(void* raw_pipe, std::stop_token stop_token) 
                     const auto status = host_.EncodeStatus();
                     if (!status || WriteAll(pipe, *status, kStatusWriteDeadlineMs,
                                             writer_token) != IoResult::Complete) {
-                        status_writer_failed.store(true, std::memory_order_release);
+                        read_stop.request_stop();
                         return;
                     }
                     previous = current;
@@ -428,19 +426,17 @@ bool ControlPipeServer::ServeClient(void* raw_pipe, std::stop_token stop_token) 
         return false;
     }
 
-    while (!stop_token.stop_requested() &&
-           !status_writer_failed.load(std::memory_order_acquire)) {
-
+    std::stop_callback stop_reads(stop_token, [&read_stop]() noexcept { read_stop.request_stop(); });
+    const auto read_token = read_stop.get_token();
+    while (!read_token.stop_requested()) {
         std::array<std::byte, 16> header{};
         DWORD received = 0;
-        const auto first_read = ReadSome(pipe, header, kFirstReadMs, received, stop_token);
-        if (first_read == IoResult::Timeout && received == 0) continue;
-        if (first_read != IoResult::Complete || received == 0) return false;
-        const auto frame_deadline = std::chrono::steady_clock::now() +
-                                    std::chrono::milliseconds(kFrameDeadlineMs);
-        if (received < header.size() &&
-            ReadExact(pipe, std::span<std::byte>(header).subspan(received), frame_deadline,
-                      stop_token) != IoResult::Complete) return false;
+        // Keep one first-byte read pending across idle polls so a late byte stays in its frame.
+        if (ReadSome(pipe, std::span<std::byte>(header).first(1), PipeClock::time_point::max(),
+                     received, read_token) != IoResult::Complete || received != 1) return false;
+        const auto frame_deadline = PipeClock::now() + std::chrono::milliseconds(kFrameDeadlineMs);
+        if (ReadExact(pipe, std::span<std::byte>(header).subspan(1), frame_deadline,
+                      read_token) != IoResult::Complete) return false;
 
         const std::uint32_t packet_size = ReadU32(header.data() + 8);
         if (packet_size < 64 || packet_size > kPipeBufferSize) return false;
@@ -448,7 +444,7 @@ bool ControlPipeServer::ServeClient(void* raw_pipe, std::stop_token stop_token) 
         std::copy(header.begin(), header.end(), packet.begin());
         if (packet_size > header.size() &&
             ReadExact(pipe, std::span<std::byte>(packet).subspan(header.size()),
-                      frame_deadline, stop_token) != IoResult::Complete) return false;
+                      frame_deadline, read_token) != IoResult::Complete) return false;
 
         input::SafetyGates gates{};
         try {
@@ -456,13 +452,13 @@ bool ControlPipeServer::ServeClient(void* raw_pipe, std::stop_token stop_token) 
         } catch (...) {
             gates = {};
         }
+        if (read_token.stop_requested()) return false;
         const auto result = host_.AcceptCommand(packet, gates);
         if (result.close_connection) break;
     }
     status_writer.request_stop();
     if (status_writer.joinable()) status_writer.join();
-    return !status_writer_failed.load(std::memory_order_acquire) &&
-           !stop_token.stop_requested();
+    return !read_token.stop_requested();
 }
 
 std::wstring TrustedControlClientImageFromInstallRegistry() {

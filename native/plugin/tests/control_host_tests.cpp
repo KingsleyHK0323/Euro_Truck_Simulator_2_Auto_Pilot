@@ -1,9 +1,11 @@
 // Edited by: OpenAI-Codex (OpenAI-Codex_Responsible: Source_Code)
+// Edited by: OpenAI-Codex_Source_Code
 #include "ets2ap/plugin/control_host.h"
 #include "ets2ap/plugin/control_pipe_server.h"
 #include "ets2ap/plugin/physical_input_pipe_server.h"
 #include "ets2ap/plugin/physical_input_monitor.h"
 #include "ets2ap/test/test_framework.h"
+#include "../src/pipe_frame_timing.h"
 
 #include <algorithm>
 #include <array>
@@ -31,6 +33,56 @@ using namespace ets2ap::plugin;
 namespace {
 constexpr std::uint64_t kStartNs = 2'000'000'000ULL;
 constexpr std::uint32_t kCommandMagic = 0x50413243U;
+
+using ets2ap::plugin::detail::FrameChunkResult;
+using ets2ap::plugin::detail::IoResult;
+using ets2ap::plugin::detail::PipeClock;
+using ets2ap::plugin::detail::WaitForPipeEvent;
+
+// A quiet connection keeps waiting on the same operation after multiple polls.
+static_assert([] {
+    unsigned polls = 0;
+    const auto result = WaitForPipeEvent(PipeClock::time_point::max(),
+        [] { return PipeClock::time_point{}; }, [&] { return polls >= 4; },
+        [&](DWORD ms) -> DWORD {
+            ++polls;
+            if (ms != 25) return WAIT_FAILED;
+            return polls == 4 ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+        });
+    return result == WAIT_OBJECT_0 && polls == 4;
+}());
+
+// The last byte arrives at the deadline, with just over one millisecond left.
+static_assert([] {
+    using namespace std::chrono_literals;
+    const auto deadline = PipeClock::time_point{} + 100ms;
+    auto now = deadline - 1000100ns;
+    DWORD last_wait_ms = 0;
+    const auto result = WaitForPipeEvent(deadline, [&] { return now; },
+        [] { return false; }, [&](DWORD ms) -> DWORD {
+            last_wait_ms = ms;
+            if (ms == 0) return WAIT_FAILED;
+            now = std::min(deadline, now + std::chrono::milliseconds{ms});
+            return now == deadline ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
+        });
+    return result == WAIT_OBJECT_0 && last_wait_ms == 2;
+}());
+
+static_assert([] {
+    unsigned polls = 0;
+    const auto result = WaitForPipeEvent(PipeClock::time_point::max(),
+        [] { return PipeClock::time_point{}; }, [&] { return polls > 0; },
+        [&](DWORD) { ++polls; return WAIT_TIMEOUT; });
+    return result == WAIT_TIMEOUT && polls == 1;
+}());
+
+constexpr auto kFrameEnd = PipeClock::time_point{} + std::chrono::milliseconds{100};
+static_assert(FrameChunkResult(IoResult::Complete, 1, false, kFrameEnd, kFrameEnd) == IoResult::Complete);
+static_assert(FrameChunkResult(IoResult::Complete, 1, false, kFrameEnd + PipeClock::duration{1},
+                               kFrameEnd) == IoResult::Timeout);
+static_assert(FrameChunkResult(IoResult::Complete, 0, false, kFrameEnd, kFrameEnd) == IoResult::Failed);
+static_assert(FrameChunkResult(IoResult::Complete, 1, true, kFrameEnd, kFrameEnd) == IoResult::Failed);
+static_assert(FrameChunkResult(IoResult::Failed, 1, false, kFrameEnd, kFrameEnd) == IoResult::Failed);
 
 std::optional<bool> IsCurrentProcessAppContainer() noexcept {
     HANDLE token = nullptr;

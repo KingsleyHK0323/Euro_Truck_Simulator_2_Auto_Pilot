@@ -6,6 +6,7 @@ import struct
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from ets2ap.control_client import ControlClient, ControlClientError
 from ets2ap.control_protocol import (
@@ -262,6 +263,87 @@ class ControlClientTests(unittest.TestCase):
 
         self.assertEqual(status.state, ControlState.DISENGAGED)
         self.assertEqual(status.last_accepted_sequence, 1)
+
+    # Edited by: OpenAI-Codex_Source_Code
+    def _check_status_arrival(self, start_ns: int, middle_delay_ns: int,
+                              last_delay_ns: int, *, accepted: bool) -> None:
+        packet = _status_packet(start_ns)
+        now_ns = start_ns
+
+        class TimedPipe(_FakePipe):
+            def read(self, size: int, timeout_ms: int = 100) -> bytes:
+                nonlocal now_ns
+                if len(self.read_buffer) == len(packet):
+                    ready_ns = start_ns
+                elif len(self.read_buffer) == 1:
+                    ready_ns = start_ns + last_delay_ns
+                else:
+                    ready_ns = start_ns + middle_delay_ns
+                if ready_ns > now_ns + timeout_ms * 1_000_000:
+                    raise TimeoutError("next status byte missed the provider timeout")
+                now_ns = max(now_ns, ready_ns)
+                return super().read(size, timeout_ms)
+
+        pipe = TimedPipe(read_chunk_size=1)
+        pipe.read_buffer.extend(packet)
+        client = ControlClient("trusted-server.exe", pipe=pipe, now_ns=lambda: now_ns)
+        try:
+            client.connect()
+            with patch("ets2ap.control_client.time") as clock:
+                clock.monotonic.side_effect = lambda: now_ns / 1_000_000_000
+                clock.monotonic_ns.side_effect = lambda: now_ns
+                if accepted:
+                    self.assertEqual(client.read_status().timestamp_ns, start_ns)
+                    self.assertFalse(pipe.closed)
+                else:
+                    with self.assertRaises(ControlClientError) as rejected:
+                        client.read_status()
+                    self.assertIsInstance(rejected.exception.__cause__, TimeoutError)
+                    self.assertTrue(pipe.closed)
+                self.assertFalse(pipe.read_buffer, "the last byte never reached the client")
+        finally:
+            client.close()
+
+    def test_final_status_chunk_must_arrive_within_frame_deadline(self) -> None:
+        self._check_status_arrival(700_000_000, 0, 100_000_000, accepted=True)
+        self._check_status_arrival(700_000_000, 99_500_000, 100_000_001, accepted=False)
+
+    def test_status_read_preserves_fractional_millisecond_budget(self) -> None:
+        # There are 1.0001 ms left for the final byte.
+        self._check_status_arrival(1_000_000_000, 98_999_900, 100_000_000, accepted=True)
+
+    def test_status_acknowledgements_cannot_go_backwards_until_reconnect(self) -> None:
+        pipe = _FakePipe()
+        ticks = iter(range(1, 100))
+        client = ControlClient("trusted-server.exe", pipe=pipe, now_ns=ticks.__next__)
+
+        def read_ack(ack: int) -> int:
+            pipe.read_buffer.extend(_status_packet(next(ticks), ack))
+            return client.read_status().last_accepted_sequence
+
+        try:
+            client.connect()
+            client.send_command(0.0, 0.0, 0.0)
+            for ack in (0, 0, 2, 2):
+                self.assertEqual(read_ack(ack), ack)
+            with self.assertRaises(ControlClientError):
+                read_ack(1)
+            self.assertTrue(pipe.closed)
+
+            client.connect()
+            self.assertEqual(read_ack(0), 0)
+            self.assertEqual(read_ack(1), 1)
+            with self.assertRaises(ControlClientError):
+                read_ack(2)
+
+            client.connect()
+            self.assertEqual(read_ack(1), 1)
+            client.close()
+            client.connect()
+            with self.assertRaisesRegex(ControlClientError, "unsent command"):
+                read_ack(2)
+        finally:
+            client.close()
 
     def test_rejects_status_frame_not_completed_within_100ms(self) -> None:
         pipe = _FakePipe(read_delay_s=0.03, read_chunk_size=8)

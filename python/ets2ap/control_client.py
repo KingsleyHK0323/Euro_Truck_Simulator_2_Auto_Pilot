@@ -2,6 +2,7 @@
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_freshness_review
+Edited by: OpenAI-Codex_Source_Code
 """
 
 from __future__ import annotations
@@ -47,7 +48,8 @@ SECURITY_SQOS_PRESENT = 0x00100000
 SECURITY_IDENTIFICATION = 0x00010000
 WAIT_OBJECT_0 = 0
 WAIT_TIMEOUT = 258
-STATUS_FRAME_TIMEOUT_S = 0.1
+STATUS_FRAME_TIMEOUT_NS = 100_000_000
+STATUS_FRAME_TIMEOUT_S = STATUS_FRAME_TIMEOUT_NS / 1_000_000_000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 TOKEN_QUERY = 0x0008
 TOKEN_USER_CLASS = 1
@@ -361,6 +363,7 @@ class ControlClient:
         self._sequence = 0
         self._last_command_timestamp_ns = 0
         self._last_status_timestamp_ns = 0
+        self._last_accepted_sequence = 0
         self._status_capabilities = ControlCapabilities(0)
         self._status_snapshot: tuple[int, ControlCapabilities] | None = None
         self._send_lock = threading.Lock()
@@ -407,6 +410,7 @@ class ControlClient:
         self._sequence = 0
         self._last_command_timestamp_ns = 0
         self._last_status_timestamp_ns = 0
+        self._last_accepted_sequence = 0
         self._status_capabilities = ControlCapabilities(0)
         try:
             self._pipe.connect(timeout_ms)
@@ -516,8 +520,8 @@ class ControlClient:
             first_byte = self._pipe.read(1, 100)
             if not first_byte:
                 raise EOFError("control pipe closed during frame")
-            frame_deadline = time.monotonic() + STATUS_FRAME_TIMEOUT_S
-            header = first_byte + self._read_exact(15, deadline=frame_deadline)
+            frame_deadline_ns = time.monotonic_ns() + STATUS_FRAME_TIMEOUT_NS
+            header = first_byte + self._read_exact(15, deadline_ns=frame_deadline_ns)
             magic, major, minor, packet_size, reserved = struct.unpack("<IHHII", header)
             if magic != STATUS_MAGIC or major != 1 or reserved != 0:
                 raise ControlClientError("invalid status header")
@@ -528,7 +532,7 @@ class ControlClient:
             if minor > 0 and packet_size < STATUS_V11_SIZE:
                 raise ControlClientError("v1.1 status packet is missing its capability field")
             packet = header + self._read_exact(packet_size - len(header),
-                                               deadline=frame_deadline)
+                                               deadline_ns=frame_deadline_ns)
             status = parse_status(
                 packet,
                 now_ns=self._now_ns(),
@@ -538,6 +542,9 @@ class ControlClient:
                 sent_sequence = self._sequence
             if status.last_accepted_sequence > sent_sequence:
                 raise ControlClientError("status acknowledges an unsent command")
+            if status.last_accepted_sequence < self._last_accepted_sequence:
+                raise ControlClientError("status command acknowledgement moved backwards")
+            self._last_accepted_sequence = status.last_accepted_sequence
             self._last_status_timestamp_ns = status.timestamp_ns
             self._status_capabilities = status.capabilities
             # Publish time and capabilities from one validated packet together.
@@ -551,17 +558,19 @@ class ControlClient:
                 raise
             raise ControlClientError("control status read failed") from error
 
-    def _read_exact(self, size: int, *, deadline: float) -> bytes:
+    def _read_exact(self, size: int, *, deadline_ns: int) -> bytes:
         result = bytearray()
         while len(result) < size:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            remaining_ns = deadline_ns - time.monotonic_ns()
+            if remaining_ns <= 0:
                 raise TimeoutError("control status frame exceeded its deadline")
-            timeout_ms = max(1, int(remaining * 1000 + 0.999))
+            timeout_ms = (remaining_ns + 999_999) // 1_000_000
             chunk = self._pipe.read(size - len(result), timeout_ms)
             if not chunk:
                 raise EOFError("control pipe closed during frame")
             result.extend(chunk)
+        if time.monotonic_ns() > deadline_ns:
+            raise TimeoutError("control status frame exceeded its deadline")
         return bytes(result)
 
     def close(self) -> None:

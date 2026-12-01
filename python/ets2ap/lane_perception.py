@@ -16,6 +16,7 @@ class LaneEstimate:
     offset: float | None
     heading_rad: float | None
     confidence: float
+    center_x: float | None = None
 
 
 _SCAN_FRACTIONS = (0.56, 0.61, 0.66, 0.71, 0.76, 0.81, 0.86)
@@ -120,11 +121,11 @@ def detect_lane(rgb: bytes, *, width: int, height: int) -> LaneEstimate:
     brightness = sum(score for _, _, _, score in valid) / len(valid)
     coverage = len(valid) / len(_SCAN_FRACTIONS)
     confidence = min(1.0, 0.55 * coverage + 0.25 * width_progress + 0.20 * brightness)
-    return LaneEstimate(offset, heading, confidence)
+    return LaneEstimate(offset, heading, confidence, weighted_center)
 
 
 def detect_front_clear(rgb: bytes, *, width: int, height: int,
-                       lane_confidence: float) -> bool | None:
+                       lane_confidence: float, lane_center_x: float | None = None) -> bool | None:
     """Conservatively flag texture/edge activity in the near, centered lane ROI.
 
     This is a prototype occupancy heuristic, not a trained vehicle detector.
@@ -140,6 +141,21 @@ def detect_front_clear(rgb: bytes, *, width: int, height: int,
 
     x_start, x_end = round(width * 0.42), round(width * 0.58)
     y_start, y_end = round(height * 0.63), round(height * 0.82)
+    result = _check_corridor(rgb, width, x_start, x_end, y_start, y_end)
+    if result is not True or lane_center_x is None:
+        return result
+    if not math.isfinite(lane_center_x) or not 0 <= lane_center_x < width:
+        return None
+    shift = round(lane_center_x - width / 2)
+    if shift == 0:
+        return True
+    if x_start + shift < 0 or x_end + shift > width:
+        return None
+    return _check_corridor(rgb, width, x_start + shift, x_end + shift, y_start, y_end)
+
+
+def _check_corridor(rgb: bytes, width: int, x_start: int, x_end: int,
+                    y_start: int, y_end: int) -> bool | None:
 
     def luma(x: int, y: int) -> int:
         index = (y * width + x) * 3

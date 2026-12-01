@@ -73,6 +73,19 @@ def _safe_inputs(**changes: object) -> DriverInputs:
 
 
 class LanePerceptionTests(unittest.TestCase):
+    def test_obstacle_outside_center_corridor_in_shifted_lane(self):
+        clear = _frame(lane_shift=-8)
+        pixels = bytearray(clear)
+        for y in range(63, 72):
+            for x in range(62, 67):
+                index = (y * 160 + x) * 3
+                pixels[index:index + 3] = bytes((161, 0, 0))
+        for frame, expected in ((clear, True), (bytes(pixels), False)):
+            lane = detect_lane(frame, width=160, height=90)
+            self.assertIs(detect_front_clear(frame, width=160, height=90,
+                                             lane_confidence=lane.confidence,
+                                             lane_center_x=lane.center_x), expected)
+
     def test_tracks_two_converging_lane_markings_and_rightward_offset(self) -> None:
         lane = detect_lane(_frame(lane_shift=8), width=160, height=90)
         self.assertGreaterEqual(lane.confidence, 0.70)

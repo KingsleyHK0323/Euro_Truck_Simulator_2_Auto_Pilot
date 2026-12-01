@@ -143,7 +143,20 @@
           <TextBlock x:Name="SetupHeading" Text="{x:Static res:Strings.SetupTitle}" Style="{StaticResource PageTitle}" Focusable="True"/>
           <TextBlock Text="{x:Static res:Strings.SetupDescription}" Style="{StaticResource MutedText}" Margin="0,0,0,25"/>
           <Border Style="{StaticResource Card}" Margin="0,0,0,16"><StackPanel><TextBlock Text="{x:Static res:Strings.GameFolder}" Style="{StaticResource SectionTitle}"/><DockPanel><Button DockPanel.Dock="Right" Content="{x:Static res:Strings.Browse}" Click="Browse_Click" Padding="14,8" Margin="12,0,0,0"/><TextBox x:Name="GameFolderText" AutomationProperties.Name="{x:Static res:Strings.GameFolder}" IsReadOnly="True" VerticalContentAlignment="Center"/></DockPanel><TextBlock x:Name="FolderStatus" Text="{x:Static res:Strings.NoFolderSelected}" Style="{StaticResource MutedText}" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite"/></StackPanel></Border>
-          <Border Style="{StaticResource Card}" Margin="0,0,0,16"><StackPanel><TextBlock Text="{x:Static res:Strings.ConnectorInstallation}" Style="{StaticResource SectionTitle}"/><TextBlock Text="{x:Static res:Strings.ConnectorInstallationDescription}" Style="{StaticResource MutedText}" Margin="0,0,0,13"/><Button x:Name="InstallConnectorButton" Content="{x:Static res:Strings.InstallConnector}" IsEnabled="False" Click="InstallConnector_Click" HorizontalAlignment="Left" Padding="14,8"/><ProgressBar x:Name="InstallProgress" IsIndeterminate="True" Visibility="Collapsed" Height="6" Margin="0,12,0,0" AutomationProperties.Name="{x:Static res:Strings.ConnectorInstallProgress}"/><TextBlock x:Name="InstallStatus" Style="{StaticResource MutedText}" Margin="0,9,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/></StackPanel></Border>
+          <!-- Edited by: OpenAI-Codex_desktop_review -->
+          <Border Style="{StaticResource Card}" Margin="0,0,0,16">
+            <StackPanel>
+              <TextBlock Text="{x:Static res:Strings.ConnectorInstallation}" Style="{StaticResource SectionTitle}"/>
+              <TextBlock Text="{x:Static res:Strings.ConnectorInstallationDescription}" Style="{StaticResource MutedText}" Margin="0,0,0,13"/>
+              <WrapPanel>
+                <Button x:Name="InstallConnectorButton" Content="{x:Static res:Strings.InstallConnector}" IsEnabled="False" Click="InstallConnector_Click" Padding="14,8"/>
+                <Button x:Name="UninstallConnectorButton" Content="{x:Static res:Strings.UninstallConnector}" IsEnabled="False" Click="UninstallConnector_Click" Padding="14,8" Margin="10,0,0,0"/>
+              </WrapPanel>
+              <TextBlock Text="{x:Static res:Strings.GameSetupShortcutHint}" Style="{StaticResource MutedText}" Margin="0,12,0,0"/>
+              <ProgressBar x:Name="InstallProgress" IsIndeterminate="True" Visibility="Collapsed" Height="6" Margin="0,12,0,0" AutomationProperties.Name="{x:Static res:Strings.ConnectorInstallProgress}"/>
+              <TextBlock x:Name="InstallStatus" Style="{StaticResource MutedText}" Margin="0,9,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+          </Border>
           <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="{x:Static res:Strings.ControlService}" Style="{StaticResource SectionTitle}"/><TextBlock Text="{x:Static res:Strings.ServiceUnavailable}" Style="{StaticResource MutedText}"/></StackPanel></Border>
         </StackPanel>
         <StackPanel x:Name="SettingsPage" Visibility="Collapsed">

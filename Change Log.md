@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Match connector downloads to the installed desktop release. Add an in-game overlay to reconnect and check registration of the steering, throttle and brake inputs. (Edited by: OpenAI-Codex)
+
 - Compute lane heading from near to far so steering follows the road direction in mirrored simulator frames. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Reject lane candidates whose near boundary separation does not exceed the far separation. (Edited by: OpenAI-Codex_Responsible: Source_Code)

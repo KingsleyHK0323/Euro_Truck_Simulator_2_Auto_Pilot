@@ -8,6 +8,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>ETS2AP.Ui</AssemblyName>
     <RootNamespace>ETS2AP.Ui</RootNamespace>
+    <!-- Edited by: OpenAI-Codex_driver_authorization -->
+    <InformationalVersion Condition="'$(ConnectorReleaseVersion)' == ''">development</InformationalVersion>
+    <InformationalVersion Condition="'$(ConnectorReleaseVersion)' != ''">$(ConnectorReleaseVersion)</InformationalVersion>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="checks/**/*.cs" />

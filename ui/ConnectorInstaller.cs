@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_desktop_review
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -47,7 +48,7 @@ internal static class ConnectorInstaller
             if (!IsAdministrator()) throw new UnauthorizedAccessException("Administrator permission is required.");
             if (IsGameRunning()) throw new GameIsRunningException();
             DownloadedConnectorPackage package = new ConnectorReleaseClient()
-                .DownloadLatestAsync(CancellationToken.None).GetAwaiter().GetResult();
+                .DownloadMatchingAsync(CancellationToken.None).GetAwaiter().GetResult();
             Install(args[1], package);
             return 0;
         }
@@ -55,7 +56,7 @@ internal static class ConnectorInstaller
         {
             return GameRunningExitCode;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             ArgumentException or CryptographicException or InvalidOperationException or Win32Exception or
             HttpRequestException or TaskCanceledException or AggregateException)
         {
@@ -251,6 +252,9 @@ internal static class ConnectorInstaller
         string? BackupPath, string? OriginalSha256, string ContentSha256);
 
     internal static IDisposable LockDirectoryTreeForChecks(string path) =>
+        DirectoryTreeLease.Acquire(path, createLeaf: false);
+
+    internal static IDisposable LockDirectoryTreeForUninstall(string path) =>
         DirectoryTreeLease.Acquire(path, createLeaf: false);
 
     private sealed class DirectoryTreeLease : IDisposable

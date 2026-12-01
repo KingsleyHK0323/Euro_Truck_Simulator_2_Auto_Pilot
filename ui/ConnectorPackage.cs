@@ -13,68 +13,60 @@ internal sealed record ConnectorReleaseAsset(string Version, Uri DownloadUri, st
 internal static class ConnectorReleaseAssetSelector
 {
     private const string RepositoryPath = "/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases/download/";
-    private static readonly Regex TagPattern = new("^v(?<version>[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$", RegexOptions.CultureInvariant);
+    // Edited by: OpenAI-Codex_driver_authorization
+    private static readonly Regex StableVersion = new(@"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z", RegexOptions.CultureInvariant);
+    internal static bool IsStableVersion(string version) => StableVersion.IsMatch(version);
     private static readonly Regex DigestPattern = new("^sha256:(?<digest>[0-9a-fA-F]{64})$", RegexOptions.CultureInvariant);
-    public static ConnectorReleaseAsset SelectLatest(string releasesJson)
+    public static ConnectorReleaseAsset SelectMatching(string releasesJson, string version)
     {
         try
         {
             using JsonDocument document = JsonDocument.Parse(releasesJson, new JsonDocumentOptions { MaxDepth = 16 });
-            if (document.RootElement.ValueKind != JsonValueKind.Array)
-                throw new InvalidDataException("GitHub release response is not an array.");
+            JsonElement release = document.RootElement;
+            string tag = "v" + version;
+            if (!IsStableVersion(version) || release.ValueKind != JsonValueKind.Object ||
+                ReadString(release, "tag_name") != tag ||
+                release.GetProperty("draft").ValueKind != JsonValueKind.False ||
+                release.GetProperty("prerelease").ValueKind != JsonValueKind.False)
+                throw new InvalidDataException("Expected the published stable release matching the installed app.");
 
-            foreach (JsonElement release in document.RootElement.EnumerateArray())
-            {
-                if (release.ValueKind != JsonValueKind.Object ||
-                    !release.TryGetProperty("draft", out JsonElement draft) ||
-                    draft.ValueKind != JsonValueKind.False)
-                    continue;
+            string expectedName = $"ETS2AP_DLL_V{version}.zip";
+            if (!release.TryGetProperty("assets", out JsonElement assets) || assets.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("Matching release has no asset list.");
 
-                string tag = ReadString(release, "tag_name");
-                Match tagMatch = TagPattern.Match(tag);
-                if (!tagMatch.Success)
-                    throw new InvalidDataException("Latest published release has an unsupported tag.");
+            JsonElement[] matches = assets.EnumerateArray()
+                .Where(asset => asset.ValueKind == JsonValueKind.Object &&
+                    asset.TryGetProperty("name", out JsonElement name) &&
+                    name.ValueKind == JsonValueKind.String &&
+                    string.Equals(name.GetString(), expectedName, StringComparison.Ordinal))
+                .ToArray();
+            if (matches.Length != 1)
+                throw new InvalidDataException("Matching release must contain exactly one matching connector ZIP.");
 
-                string version = tagMatch.Groups["version"].Value;
-                string expectedName = $"ETS2AP_DLL_V{version}.zip";
-                if (!release.TryGetProperty("assets", out JsonElement assets) || assets.ValueKind != JsonValueKind.Array)
-                    throw new InvalidDataException("Latest published release has no asset list.");
+            JsonElement asset = matches[0];
+            string digestText = ReadString(asset, "digest");
+            Match digestMatch = DigestPattern.Match(digestText);
+            if (!digestMatch.Success)
+                throw new InvalidDataException("Connector ZIP has no valid SHA-256 digest.");
 
-                JsonElement[] matches = assets.EnumerateArray()
-                    .Where(asset => asset.ValueKind == JsonValueKind.Object &&
-                        asset.TryGetProperty("name", out JsonElement name) &&
-                        name.ValueKind == JsonValueKind.String &&
-                        string.Equals(name.GetString(), expectedName, StringComparison.Ordinal))
-                    .ToArray();
-                if (matches.Length != 1)
-                    throw new InvalidDataException("Latest published release must contain exactly one matching connector ZIP.");
+            long size = asset.GetProperty("size").GetInt64();
+            if (size is <= 0 or > ConnectorPackage.MaximumArchiveBytes)
+                throw new InvalidDataException("Connector ZIP size is outside the supported limit.");
 
-                JsonElement asset = matches[0];
-                string digestText = ReadString(asset, "digest");
-                Match digestMatch = DigestPattern.Match(digestText);
-                if (!digestMatch.Success)
-                    throw new InvalidDataException("Connector ZIP has no valid SHA-256 digest.");
+            string urlText = ReadString(asset, "browser_download_url");
+            if (!Uri.TryCreate(urlText, UriKind.Absolute, out Uri? downloadUri) ||
+                downloadUri.Scheme != Uri.UriSchemeHttps ||
+                !string.Equals(downloadUri.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
+                downloadUri.UserInfo.Length != 0 || downloadUri.Query.Length != 0 || downloadUri.Fragment.Length != 0)
+                throw new InvalidDataException("Connector ZIP download URL is not trusted.");
 
-                long size = asset.GetProperty("size").GetInt64();
-                if (size is <= 0 or > ConnectorPackage.MaximumArchiveBytes)
-                    throw new InvalidDataException("Connector ZIP size is outside the supported limit.");
+            string expectedPath = RepositoryPath + tag + "/" + expectedName;
+            if (!string.Equals(downloadUri.AbsolutePath, expectedPath, StringComparison.Ordinal))
+                throw new InvalidDataException("Connector ZIP URL does not match this repository and release.");
 
-                string urlText = ReadString(asset, "browser_download_url");
-                if (!Uri.TryCreate(urlText, UriKind.Absolute, out Uri? downloadUri) ||
-                    downloadUri.Scheme != Uri.UriSchemeHttps ||
-                    !string.Equals(downloadUri.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
-                    downloadUri.UserInfo.Length != 0 || downloadUri.Query.Length != 0 || downloadUri.Fragment.Length != 0)
-                    throw new InvalidDataException("Connector ZIP download URL is not trusted.");
+            return new ConnectorReleaseAsset(version, downloadUri,
+                digestMatch.Groups["digest"].Value.ToLowerInvariant(), size);
 
-                string expectedPath = RepositoryPath + tag + "/" + expectedName;
-                if (!string.Equals(downloadUri.AbsolutePath, expectedPath, StringComparison.Ordinal))
-                    throw new InvalidDataException("Connector ZIP URL does not match this repository and release.");
-
-                return new ConnectorReleaseAsset(version, downloadUri,
-                    digestMatch.Groups["digest"].Value.ToLowerInvariant(), size);
-            }
-
-            throw new InvalidDataException("No published connector release was found.");
         }
         catch (JsonException error)
         {

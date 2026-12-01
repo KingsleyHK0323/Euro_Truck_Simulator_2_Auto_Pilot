@@ -6,6 +6,7 @@ using System.Net.Http.Headers;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Reflection;
 
 namespace ETS2AP.Ui;
 
@@ -13,19 +14,29 @@ internal sealed record DownloadedConnectorPackage(string Version, string Sha256,
 
 internal sealed class ConnectorReleaseClient
 {
-    private const string ReleasesUrl = "https://api.github.com/repos/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases?per_page=30";
+    // Edited by: OpenAI-Codex_driver_authorization
+    private const string ReleaseTagUrl = "https://api.github.com/repos/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases/tags/v";
     private const int MaximumMetadataBytes = 2 * 1024 * 1024;
     private static readonly HttpClient DefaultClient = CreateClient();
     private readonly HttpClient _client;
+    private readonly string _version;
 
-    public ConnectorReleaseClient(HttpClient? client = null)
+    public ConnectorReleaseClient() : this(DefaultClient, typeof(ConnectorReleaseClient).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? string.Empty)
     {
-        _client = client ?? DefaultClient;
     }
 
-    public async Task<DownloadedConnectorPackage> DownloadLatestAsync(CancellationToken cancellationToken)
+    internal ConnectorReleaseClient(HttpClient client, string version)
     {
-        using var metadataRequest = new HttpRequestMessage(HttpMethod.Get, ReleasesUrl);
+        if (!ConnectorReleaseAssetSelector.IsStableVersion(version))
+            throw new InvalidDataException("This app has no stable connector release version.");
+        _client = client;
+        _version = version;
+    }
+
+    public async Task<DownloadedConnectorPackage> DownloadMatchingAsync(CancellationToken cancellationToken)
+    {
+        using var metadataRequest = new HttpRequestMessage(HttpMethod.Get, ReleaseTagUrl + _version);
         metadataRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         metadataRequest.Headers.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
         using HttpResponseMessage metadataResponse = await _client.SendAsync(metadataRequest,
@@ -34,7 +45,7 @@ internal sealed class ConnectorReleaseClient
         string releasesJson = Encoding.UTF8.GetString(await ReadBoundedAsync(
             await metadataResponse.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false),
             MaximumMetadataBytes, cancellationToken).ConfigureAwait(false));
-        ConnectorReleaseAsset asset = ConnectorReleaseAssetSelector.SelectLatest(releasesJson);
+        ConnectorReleaseAsset asset = ConnectorReleaseAssetSelector.SelectMatching(releasesJson, _version);
 
         using HttpResponseMessage packageResponse = await _client.GetAsync(asset.DownloadUri,
             HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);

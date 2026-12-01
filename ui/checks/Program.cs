@@ -525,27 +525,29 @@ internal static class Program
     private static void CheckConnectorReleaseMetadata()
     {
         const string digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        string json = JsonSerializer.Serialize(new object[]
-        {
-            new { draft = true, tag_name = "v2.0.0", assets = Array.Empty<object>() },
-            new
+        // Edited by: OpenAI-Codex_driver_authorization
+        string json = JsonSerializer.Serialize(new
             {
                 draft = false,
-                tag_name = "v1.2.3-beta.1",
+                prerelease = false,
+                tag_name = "v1.2.3",
                 assets = new[]
                 {
                     new
                     {
-                        name = "ETS2AP_DLL_V1.2.3-beta.1.zip",
-                        browser_download_url = "https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases/download/v1.2.3-beta.1/ETS2AP_DLL_V1.2.3-beta.1.zip",
+                        name = "ETS2AP_DLL_V1.2.3.zip",
+                        browser_download_url = "https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases/download/v1.2.3/ETS2AP_DLL_V1.2.3.zip",
                         size = 2048,
                         digest
                     }
                 }
-            }
-        });
-        var selected = ConnectorReleaseAssetSelector.SelectLatest(json);
-        Require(selected.Version == "1.2.3-beta.1", "Prerelease version was not selected from the newest published release.");
+            });
+        var selected = ConnectorReleaseAssetSelector.SelectMatching(json, "1.2.3");
+        Require(selected.Version == "1.2.3", "Release did not match the app version.");
+        Require(RejectRelease(json.Replace("1.2.3", "2.0.0", StringComparison.Ordinal)), "A different published release was accepted.");
+        Require(RejectRelease(json.Replace("\"prerelease\":false", "\"prerelease\":true", StringComparison.Ordinal)), "A prerelease was accepted.");
+        Require(RejectRelease(json.Replace("\"draft\":false", "\"draft\":true", StringComparison.Ordinal)), "A draft was accepted.");
+        Require(!ConnectorReleaseAssetSelector.IsStableVersion("1.2.3-beta.1"), "A prerelease app was allowed to select a connector.");
         Require(selected.Sha256 == digest["sha256:".Length..], "Release SHA-256 digest was not parsed.");
         Require(selected.Size == 2048, "Release asset size was not retained.");
 
@@ -562,7 +564,7 @@ internal static class Program
         Require(RejectRelease(insecureScheme), "A release asset without HTTPS was accepted.");
         string wrongRepository = json.Replace("https://github.com/KingsleyHK0323/", "https://github.com/UntrustedOwner/", StringComparison.Ordinal);
         Require(RejectRelease(wrongRepository), "A release asset from an untrusted repository was accepted.");
-        string mismatchedName = json.Replace("ETS2AP_DLL_V1.2.3-beta.1.zip", "ETS2AP_DLL_V9.9.9.zip", StringComparison.Ordinal);
+        string mismatchedName = json.Replace("ETS2AP_DLL_V1.2.3.zip", "ETS2AP_DLL_V9.9.9.zip", StringComparison.Ordinal);
         Require(RejectRelease(mismatchedName), "An asset name that does not match the release tag was accepted.");
     }
 
@@ -591,32 +593,30 @@ internal static class Program
 
     private static void CheckConnectorReleaseDownload()
     {
-        byte[] archive = BuildConnectorArchive("1.2.3-beta.1");
+        byte[] archive = BuildConnectorArchive("1.2.3");
         string digest = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
-        string releaseJson = JsonSerializer.Serialize(new[]
-        {
-            new
+        string releaseJson = JsonSerializer.Serialize(new
             {
                 draft = false,
-                tag_name = "v1.2.3-beta.1",
+                prerelease = false,
+                tag_name = "v1.2.3",
                 assets = new[]
                 {
                     new
                     {
-                        name = "ETS2AP_DLL_V1.2.3-beta.1.zip",
-                        browser_download_url = "https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases/download/v1.2.3-beta.1/ETS2AP_DLL_V1.2.3-beta.1.zip",
+                        name = "ETS2AP_DLL_V1.2.3.zip",
+                        browser_download_url = "https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases/download/v1.2.3/ETS2AP_DLL_V1.2.3.zip",
                         size = archive.Length,
                         digest = "sha256:" + digest
                     }
                 }
-            }
-        });
+            });
         using var handler = new FakeReleaseHandler(releaseJson, archive);
         using var client = new HttpClient(handler);
-        var downloader = new ConnectorReleaseClient(client);
-        DownloadedConnectorPackage package = downloader.DownloadLatestAsync(CancellationToken.None)
+        var downloader = new ConnectorReleaseClient(client, "1.2.3");
+        DownloadedConnectorPackage package = downloader.DownloadMatchingAsync(CancellationToken.None)
             .GetAwaiter().GetResult();
-        Require(package.Version == "1.2.3-beta.1" && package.Sha256 == digest,
+        Require(package.Version == "1.2.3" && package.Sha256 == digest,
             "Downloaded connector metadata did not match the GitHub release.");
         Require(package.Archive.SequenceEqual(archive), "Verified connector ZIP was not retained unchanged in memory.");
         Require(handler.RequestCount == 2, "The connector download did not make exactly two bounded GitHub requests.");
@@ -624,11 +624,11 @@ internal static class Program
         string invalidRelease = releaseJson.Replace(digest, new string('0', 64), StringComparison.Ordinal);
         using var badHandler = new FakeReleaseHandler(invalidRelease, archive);
         using var badClient = new HttpClient(badHandler);
-        var badDownloader = new ConnectorReleaseClient(badClient);
+        var badDownloader = new ConnectorReleaseClient(badClient, "1.2.3");
         bool rejected = false;
         try
         {
-            _ = badDownloader.DownloadLatestAsync(CancellationToken.None).GetAwaiter().GetResult();
+            _ = badDownloader.DownloadMatchingAsync(CancellationToken.None).GetAwaiter().GetResult();
         }
         catch (InvalidDataException) { rejected = true; }
         Require(rejected, "Connector ZIP with a mismatched release digest was accepted.");
@@ -749,7 +749,7 @@ internal static class Program
     {
         try
         {
-            _ = ConnectorReleaseAssetSelector.SelectLatest(json);
+            _ = ConnectorReleaseAssetSelector.SelectMatching(json, "1.2.3");
             return false;
         }
         catch (InvalidDataException) { return true; }
@@ -836,7 +836,7 @@ internal static class Program
             RequestCount++;
             if (RequestCount == 1)
                 Require(request.RequestUri?.AbsoluteUri ==
-                    "https://api.github.com/repos/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases?per_page=30",
+                    "https://api.github.com/repos/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases/tags/v1.2.3",
                     "Connector metadata request targeted an unexpected repository.");
             HttpContent content = request.RequestUri?.Host == "api.github.com"
                 ? new StringContent(releaseJson, Encoding.UTF8, "application/json")

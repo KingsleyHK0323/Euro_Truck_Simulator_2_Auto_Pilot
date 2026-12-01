@@ -27,6 +27,10 @@
   <data name="ConnectionChecklist" xml:space="preserve"><value>Connection checklist</value></data>
   <data name="Game" xml:space="preserve"><value>Game</value></data>
   <data name="Connector" xml:space="preserve"><value>Connector</value></data>
+  <data name="GameSetupAction" xml:space="preserve"><value>Connect game controls (Ctrl+Shift+F9)</value></data>
+  <data name="GameSetupChecking" xml:space="preserve"><value>Checking game connector…</value></data>
+  <data name="GameSetupRegistered" xml:space="preserve"><value>Game controls connected. Check steering, throttle and brake in ETS2.</value></data>
+  <data name="GameSetupMissing" xml:space="preserve"><value>No control connection. Close ETS2, run connector setup and restart ETS2.</value></data>
   <data name="ControlService" xml:space="preserve"><value>Control service</value></data>
   <data name="ControlLinkNotConfigured" xml:space="preserve"><value>Game executable is not configured.</value></data>
   <data name="ControlLinkDisconnected" xml:space="preserve"><value>Native control channel is disconnected.</value></data>
@@ -83,14 +87,24 @@
   <data name="FolderAccepted" xml:space="preserve"><value>Game folder found.</value></data>
   <data name="FolderInvalid" xml:space="preserve"><value>Choose the Euro Truck Simulator 2 folder containing bin\win_x64\eurotrucks2.exe.</value></data>
   <data name="ConnectorInstallation" xml:space="preserve"><value>Game connector</value></data>
-  <data name="ConnectorInstallationDescription" xml:space="preserve"><value>Download the checksum-verified connector from the project's GitHub Release and install it in the game folder. This does not change your control bindings.</value></data>
-  <data name="InstallConnector" xml:space="preserve"><value>Install connector</value></data>
+  <data name="ConnectorInstallationDescription" xml:space="preserve"><value>Install or update the checksum-verified connector matching this app from the project's GitHub Release. Your control bindings are not changed.</value></data>
+  <data name="InstallConnector" xml:space="preserve"><value>Install or update connector</value></data>
+  <data name="UninstallConnector" xml:space="preserve"><value>Remove connector</value></data>
+  <data name="ConnectorUninstallConfirm" xml:space="preserve"><value>Remove the connector for this app version? Matching official DLLs are moved to disabled backups in the plugins folder. Unrecognized or changed files are left untouched. Windows will request permission and the official package will be downloaded for verification.</value></data>
+  <data name="ConnectorUninstallWorking" xml:space="preserve"><value>Windows will ask for permission, then verify and remove matching connector files.</value></data>
+  <data name="ConnectorUninstallSuccess" xml:space="preserve"><value>Verified connector files were moved to disabled backups in the plugins folder.</value></data>
+  <data name="ConnectorUninstallUnverified" xml:space="preserve"><value>Existing connector files do not match this app's verified release. Nothing was moved; update the connector first or inspect the files manually.</value></data>
+  <data name="ConnectorUninstallAbsent" xml:space="preserve"><value>No connector files were found in the selected game folder.</value></data>
+  <data name="ConnectorUninstallPartial" xml:space="preserve"><value>Removal was interrupted and restoration was incomplete. Inspect the plugins folder and the disabled backups before retrying.</value></data>
+  <data name="ConnectorUninstallFailed" xml:space="preserve"><value>Connector removal failed. Check the game folder, connection and permissions, then inspect the plugins folder before retrying.</value></data>
+  <data name="ConnectorOperationMayContinue" xml:space="preserve"><value>The window stopped waiting. The elevated connector operation may still be running.</value></data>
+  <data name="GameSetupShortcutHint" xml:space="preserve"><value>In ETS2, press Ctrl+Shift+F9 to check the connector. Confirm your controller bindings in the game.</value></data>
   <data name="ConnectorUnavailable" xml:space="preserve"><value>Connector installation is unavailable in this build.</value></data>
   <data name="ConnectorInstallElevationPrompt" xml:space="preserve"><value>Windows will ask for permission, then download and install the connector from GitHub.</value></data>
   <data name="ConnectorInstallSuccess" xml:space="preserve"><value>Connector installed. Your control bindings were not changed.</value></data>
   <data name="ConnectorInstallFailed" xml:space="preserve"><value>Connector installation failed. Check the game folder and permissions, then try again.</value></data>
   <data name="ConnectorInstallCancelled" xml:space="preserve"><value>Connector installation was cancelled.</value></data>
-  <data name="ConnectorGameMustBeClosed" xml:space="preserve"><value>Close Euro Truck Simulator 2 before installing the connector.</value></data>
+  <data name="ConnectorGameMustBeClosed" xml:space="preserve"><value>Close Euro Truck Simulator 2 before installing or removing the connector.</value></data>
   <data name="ServiceUnavailable" xml:space="preserve"><value>The control service is not included in this build.</value></data>
   <data name="SettingsTitle" xml:space="preserve"><value>Settings</value></data>
   <data name="Appearance" xml:space="preserve"><value>Appearance</value></data>

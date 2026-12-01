@@ -161,7 +161,10 @@ jobs:
           python -m compileall -q ets2ap tests
           python -m unittest discover -s tests -v
       - name: Publish self-contained x64 WPF app
-        run: dotnet publish ui/ETS2AP.Ui.csproj --configuration Release --runtime win-x64 --self-contained true --output build/ui-publish
+        # Edited by: OpenAI-Codex_driver_authorization
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: dotnet publish ui/ETS2AP.Ui.csproj --configuration Release --runtime win-x64 --self-contained true --output build/ui-publish "-p:Version=$env:RELEASE_VERSION" "-p:ConnectorReleaseVersion=$env:RELEASE_VERSION"
       - name: Run WPF checks
         run: dotnet run --project ui/checks/ETS2AP.Ui.Checks.csproj --configuration Release
       - name: Build connector ZIP and MSI
@@ -176,6 +179,8 @@ jobs:
             -OutputDirectory ./build/release-assets
       - name: Smoke-test MSI install and uninstall
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           $msis = @(Get-ChildItem -LiteralPath ./build/release-assets -Filter '*.msi' -File)
           if ($msis.Count -ne 1) { throw 'Expected exactly one MSI release asset.' }
@@ -184,6 +189,11 @@ jobs:
           $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
           if ($install.ExitCode -notin @(0, 3010)) { throw "MSI install failed with exit code $($install.ExitCode)." }
           if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw 'Installed app executable was not found.' }
+          $appDll = [IO.Path]::ChangeExtension($target, '.dll')
+          $installedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($appDll).ProductVersion
+          if (($installedVersion -split '\+', 2)[0] -cne $env:RELEASE_VERSION) {
+            throw 'Installed app version differs from the packaging version.'
+          }
           $uninstall = Start-Process -FilePath msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
           if ($uninstall.ExitCode -notin @(0, 3010)) { throw "MSI uninstall failed with exit code $($uninstall.ExitCode)." }
           if (Test-Path -LiteralPath $target) { throw 'App executable remains after uninstall.' }

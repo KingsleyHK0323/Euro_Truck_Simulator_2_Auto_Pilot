@@ -32,6 +32,10 @@ public static class Strings
     public static string ConnectionChecklist => Get(nameof(ConnectionChecklist));
     public static string Game => Get(nameof(Game));
     public static string Connector => Get(nameof(Connector));
+    public static string GameSetupAction => Get(nameof(GameSetupAction));
+    public static string GameSetupChecking => Get(nameof(GameSetupChecking));
+    public static string GameSetupRegistered => Get(nameof(GameSetupRegistered));
+    public static string GameSetupMissing => Get(nameof(GameSetupMissing));
     public static string ControlService => Get(nameof(ControlService));
     public static string ControlLinkNotConfigured => Get(nameof(ControlLinkNotConfigured));
     public static string ControlLinkDisconnected => Get(nameof(ControlLinkDisconnected));
@@ -92,6 +96,16 @@ public static class Strings
     public static string ConnectorInstallation => Get(nameof(ConnectorInstallation));
     public static string ConnectorInstallationDescription => Get(nameof(ConnectorInstallationDescription));
     public static string InstallConnector => Get(nameof(InstallConnector));
+    public static string UninstallConnector => Get(nameof(UninstallConnector));
+    public static string ConnectorUninstallConfirm => Get(nameof(ConnectorUninstallConfirm));
+    public static string ConnectorUninstallWorking => Get(nameof(ConnectorUninstallWorking));
+    public static string ConnectorUninstallSuccess => Get(nameof(ConnectorUninstallSuccess));
+    public static string ConnectorUninstallUnverified => Get(nameof(ConnectorUninstallUnverified));
+    public static string ConnectorUninstallAbsent => Get(nameof(ConnectorUninstallAbsent));
+    public static string ConnectorUninstallPartial => Get(nameof(ConnectorUninstallPartial));
+    public static string ConnectorUninstallFailed => Get(nameof(ConnectorUninstallFailed));
+    public static string ConnectorOperationMayContinue => Get(nameof(ConnectorOperationMayContinue));
+    public static string GameSetupShortcutHint => Get(nameof(GameSetupShortcutHint));
     public static string ConnectorUnavailable => Get(nameof(ConnectorUnavailable));
     public static string ConnectorInstallElevationPrompt => Get(nameof(ConnectorInstallElevationPrompt));
     public static string ConnectorInstallSuccess => Get(nameof(ConnectorInstallSuccess));

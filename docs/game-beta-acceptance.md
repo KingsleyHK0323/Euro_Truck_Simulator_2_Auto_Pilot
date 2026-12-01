@@ -2,6 +2,10 @@
 
 Record the candidate commit, installer and connector SHA-256, ETS2 build, Windows version, input device, bindings and game profile used for each result. Run on an authorized game test host with a separate test profile. Leave an untested device or configuration explicitly unverified.
 
+With the desktop app open, start the configured ETS2 installation. Click **Connect game controls** or press Ctrl+Shift+F9 with the game focused. Record the registration message and separately verify steering direction, throttle, brake and manual takeover in the game's controls screen. Repeat after a game restart and with the connector removed. Record windowed and exclusive-fullscreen results separately. (Edited by: OpenAI-Codex)
+
+The setup action only connects the input device. Keep setup separate from authorizing steering or setting a target speed. ETS2LA uses separate Assist and SET actions for these driving functions. See the [ETS2LA input guide](https://docs.ets2la.com/docs/Inputs%20and%20Settings/UserInput/) and its [controller input mappings](https://github.com/ETS2LA/controller/blob/main/docs/CONTROLS.md#driving).
+
 | Check | Required observation |
 | --- | --- |
 | Install and start | Windows Installer installs the app. ETS2 loads the matching connector DLL. The desktop app identifies the game and shows changing telemetry in the test drive. |

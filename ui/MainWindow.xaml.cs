@@ -40,6 +40,7 @@ public partial class MainWindow : Window
     private string? _uiExecutable;
     private bool _isClosing;
     private bool _installingConnector;
+    private bool _perceptionCaptureInitialized;
     private bool _hasObservedServiceConnection;
     private bool _serviceConnected;
     private bool? _lastTelemetryFresh;
@@ -53,6 +54,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InitializeGameControlSetup();
         _navigationExpiryTimer.Tick += NavigationExpiryTimer_Tick;
         _navigationExpiryTimer.Tick += StatusExpiryTimer_Tick;
         _navigationExpiryTimer.Tick += DriverAssistTimer_Tick;
@@ -145,6 +147,24 @@ public partial class MainWindow : Window
 
     private void Window_SourceInitialized(object? sender, EventArgs e)
     {
+        _perceptionCaptureInitialized = true;
+        if (string.IsNullOrWhiteSpace(_preferences.GameFolder))
+        {
+            IReadOnlyList<string> detected = SteamGameLocator.FindInstallations();
+            if (detected.Count == 1)
+            {
+                SetSelectedGameFolder(detected[0]);
+                return;
+            }
+        }
+        RestartPerceptionCapture();
+    }
+
+    private void RestartPerceptionCapture()
+    {
+        _perceptionCapture?.Dispose();
+        _perceptionCapture = null;
+        if (_isClosing || !_perceptionCaptureInitialized) return;
         try
         {
             _perceptionCapture = new PerceptionCaptureService(this, TrustedControlServerImage());
@@ -162,22 +182,64 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFolderDialog { Title = Strings.GameFolder };
         if (dialog.ShowDialog(this) != true) return;
-        GameFolderText.Text = dialog.FolderName;
-        _preferences.GameFolder = dialog.FolderName;
+        SetSelectedGameFolder(dialog.FolderName);
+    }
+
+    private void SetSelectedGameFolder(string folder)
+    {
+        bool changed = !string.Equals(_preferences.GameFolder, folder, StringComparison.OrdinalIgnoreCase);
+        GameFolderText.Text = folder;
+        _preferences.GameFolder = folder;
         _preferences.Save();
         UpdateFolderStatus();
-        RestartPythonService();
+        if (changed)
+        {
+            RestartPerceptionCapture();
+            RestartPythonService();
+        }
+    }
+
+    private bool EnsureGameFolderSelected()
+    {
+        if (IsGameFolder(GameFolderText.Text)) return true;
+        IReadOnlyList<string> detected = SteamGameLocator.FindInstallations();
+        if (detected.Count == 1) SetSelectedGameFolder(detected[0]);
+        else
+        {
+            var dialog = new OpenFolderDialog { Title = Strings.GameFolder };
+            if (dialog.ShowDialog(this) != true) return false;
+            if (!IsGameFolder(dialog.FolderName))
+            {
+                FolderStatus.Text = Strings.FolderInvalid;
+                return false;
+            }
+            SetSelectedGameFolder(dialog.FolderName);
+        }
+        return IsGameFolder(GameFolderText.Text);
+    }
+
+    private static bool IsGameFolder(string folder)
+    {
+        try
+        {
+            return !string.IsNullOrWhiteSpace(folder) &&
+                File.Exists(Path.Combine(folder, "bin", "win_x64", "eurotrucks2.exe"));
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     private async void InstallConnector_Click(object sender, RoutedEventArgs e)
     {
-        string gameFolder = GameFolderText.Text;
-        if (!File.Exists(Path.Combine(gameFolder, "bin", "win_x64", "eurotrucks2.exe")))
+        if (!EnsureGameFolderSelected())
         {
-            InstallStatus.Text = Strings.FolderInvalid;
+            InstallStatus.Text = Strings.ConnectorInstallCancelled;
             UpdateFolderStatus();
             return;
         }
+        string gameFolder = GameFolderText.Text;
         if (ConnectorInstaller.IsGameRunning())
         {
             InstallStatus.Text = Strings.ConnectorGameMustBeClosed;
@@ -186,6 +248,7 @@ public partial class MainWindow : Window
 
         _installingConnector = true;
         InstallConnectorButton.IsEnabled = false;
+        UninstallConnectorButton.IsEnabled = false;
         InstallProgress.Visibility = Visibility.Visible;
         try
         {
@@ -204,7 +267,7 @@ public partial class MainWindow : Window
         }
         catch (OperationCanceledException)
         {
-            InstallStatus.Text = Strings.ConnectorInstallCancelled;
+            InstallStatus.Text = Strings.ConnectorOperationMayContinue;
         }
         catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException or
             ArgumentException or CryptographicException or InvalidOperationException or Win32Exception)
@@ -219,17 +282,73 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void UninstallConnector_Click(object sender, RoutedEventArgs e)
+    {
+        if (!EnsureGameFolderSelected())
+        {
+            InstallStatus.Text = Strings.ConnectorInstallCancelled;
+            return;
+        }
+        if (ConnectorInstaller.IsGameRunning())
+        {
+            InstallStatus.Text = Strings.ConnectorGameMustBeClosed;
+            return;
+        }
+        if (MessageBox.Show(this, Strings.ConnectorUninstallConfirm, Strings.ConnectorInstallation,
+                MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        _installingConnector = true;
+        InstallConnectorButton.IsEnabled = false;
+        UninstallConnectorButton.IsEnabled = false;
+        InstallProgress.Visibility = Visibility.Visible;
+        try
+        {
+            InstallStatus.Text = Strings.ConnectorUninstallWorking;
+            int result = await ConnectorUninstaller.LaunchElevatedAsync(GameFolderText.Text, _serviceCancellation.Token);
+            InstallStatus.Text = result switch
+            {
+                0 => Strings.ConnectorUninstallSuccess,
+                ConnectorInstaller.GameRunningExitCode => Strings.ConnectorGameMustBeClosed,
+                ConnectorUninstaller.UnverifiedFilesExitCode => Strings.ConnectorUninstallUnverified,
+                ConnectorUninstaller.NothingInstalledExitCode => Strings.ConnectorUninstallAbsent,
+                ConnectorUninstaller.IncompleteRollbackExitCode => Strings.ConnectorUninstallPartial,
+                _ => Strings.ConnectorUninstallFailed
+            };
+        }
+        catch (Win32Exception error) when (error.NativeErrorCode == 1223)
+        {
+            InstallStatus.Text = Strings.ConnectorInstallCancelled;
+        }
+        catch (OperationCanceledException)
+        {
+            InstallStatus.Text = Strings.ConnectorOperationMayContinue;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException or
+            ArgumentException or CryptographicException or InvalidOperationException or Win32Exception)
+        {
+            InstallStatus.Text = Strings.ConnectorUninstallFailed;
+        }
+        finally
+        {
+            _installingConnector = false;
+            InstallProgress.Visibility = Visibility.Collapsed;
+            UpdateFolderStatus();
+        }
+    }
+
     private void UpdateFolderStatus()
     {
         if (string.IsNullOrWhiteSpace(GameFolderText.Text))
         {
             FolderStatus.Text = Strings.NoFolderSelected;
-            InstallConnectorButton.IsEnabled = false;
+            InstallConnectorButton.IsEnabled = !_installingConnector;
+            UninstallConnectorButton.IsEnabled = !_installingConnector;
             return;
         }
-        string executable = Path.Combine(GameFolderText.Text, "bin", "win_x64", "eurotrucks2.exe");
-        FolderStatus.Text = File.Exists(executable) ? Strings.FolderAccepted : Strings.FolderInvalid;
-        InstallConnectorButton.IsEnabled = !_installingConnector && File.Exists(executable);
+        FolderStatus.Text = IsGameFolder(GameFolderText.Text) ? Strings.FolderAccepted : Strings.FolderInvalid;
+        InstallConnectorButton.IsEnabled = !_installingConnector;
+        UninstallConnectorButton.IsEnabled = !_installingConnector;
     }
 
     private void ThemePicker_SelectionChanged(object sender, SelectionChangedEventArgs e)

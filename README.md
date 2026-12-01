@@ -15,7 +15,7 @@ Download the published Windows app and its matching connector from [GitHub Relea
 
 The MSI includes the CPython 3.13 x64 embeddable runtime and the Python service modules; users do not need to install Python separately. The runtime's license is installed alongside it. The WPF app starts the status service from its bundled runtime, while automatic ETS2 control remains unavailable.
 
-Install the app by opening the MSI with Windows Installer. After installing and launching the app, choose **Install connector** to download and verify the matching connector package before installing its DLL into the selected ETS2 plugins folder.
+Install the app by opening the MSI with Windows Installer. With ETS2 closed, use the desktop Setup page to install the connector from the same GitHub Release as the installed app. Start ETS2 with the desktop app open, then click **Connect game controls** or press **Ctrl+Shift+F9** while ETS2 is focused. The connector registers steering, throttle and brake through the SCS Input SDK. Existing custom profiles need compatible semantic bindings. A successful registration confirms the device connection only. (Edited by: OpenAI-Codex)
 
 The connector ZIP includes the SCS Telemetry and Input SDK MIT license notice beside the DLL payload.
 

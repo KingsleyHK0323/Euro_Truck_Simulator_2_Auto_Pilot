@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Keep simulator steering and pedals neutral when a control observation has the wrong type or lane confidence exceeds its defined range. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Report an inconclusive front-clear evaluation when either scene label has no correct prediction. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Add a five-second desktop opt-in window bound to the current game and service connections. Send timestamped consent only with fresh input observations and report engagement only after native confirmation. (Edited by: OpenAI-Codex_Responsible: Source_Code)

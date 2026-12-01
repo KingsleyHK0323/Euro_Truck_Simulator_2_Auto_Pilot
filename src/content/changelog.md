@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Report an inconclusive front-clear evaluation when either scene label has no correct prediction. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Add a five-second desktop opt-in window bound to the current game and service connections. Send timestamped consent only with fresh input observations and report engagement only after native confirmation. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Accept explicit UI v1.3 driving requests only for the advertised ready revision and native connection. Recheck telemetry, perception and authorization before forwarding commands, and revoke consent on loss of readiness. (Edited by: OpenAI-Codex_Responsible: Source_Code)

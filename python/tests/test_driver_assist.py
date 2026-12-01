@@ -128,6 +128,20 @@ class LanePerceptionTests(unittest.TestCase):
 
 
 class DriverControlTests(unittest.TestCase):
+    def test_malformed_input_always_yields_zero_output(self):
+        for field, value in (("manual_input_active", None), ("game_focused", "false"),
+                             ("input_monitor_healthy", 1), ("ui_authorized", "yes"),
+                             ("speed_mps", True), ("speed_limit_mps", 10**500),
+                             ("telemetry_age_s", "fresh"), ("capture_age_s", False),
+                             ("lane_confidence", 1.01), ("lane_confidence", True),
+                             ("lane_offset", "0"), ("lane_heading_rad", 10**500)):
+            with self.subTest(field=field):
+                cmd = compute_driver_command(_safe_inputs(**{field: value}))
+                self.assertEqual((cmd.engage, cmd.steering, cmd.throttle, cmd.brake),
+                                 (False, 0.0, 0.0, 0.0))
+        for target in (True, "16", 10**500):
+            self.assertEqual(compute_driver_command(_safe_inputs(), target).reason, "INVALID_CONFIG")
+
     def test_commands_are_neutral_until_all_safety_inputs_are_valid(self) -> None:
         for changed in (
             {"telemetry_age_s": 0.30},

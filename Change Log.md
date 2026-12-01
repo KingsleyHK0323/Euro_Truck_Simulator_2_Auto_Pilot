@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Reject lane candidates whose near boundary separation does not exceed the far separation. (Edited by: OpenAI-Codex_Responsible: Source_Code)
+
 - Check the estimated lane center as well as the camera center before reporting clear road in offset lanes. (Edited by: OpenAI-Codex_Responsible: Source_Code)
 
 - Check individual RGB channels for front-obstacle edges so a color boundary can be detected even when it matches the road's brightness. (Edited by: OpenAI-Codex_Responsible: Source_Code)

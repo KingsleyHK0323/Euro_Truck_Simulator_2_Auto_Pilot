@@ -73,6 +73,14 @@ def _safe_inputs(**changes: object) -> DriverInputs:
 
 
 class LanePerceptionTests(unittest.TestCase):
+    def test_parallel_vertical_stripes_do_not_establish_lane_perspective(self):
+        row = bytearray([48, 48, 48] * 160)
+        for x in (54, 55, 104, 105):
+            row[3*x:3*x+3] = bytes((224, 224, 224))
+        lane = detect_lane(bytes(row) * 90, width=160, height=90)
+        self.assertIsNone(lane.offset)
+        self.assertLess(lane.confidence, 0.70)
+
     def test_obstacle_outside_center_corridor_in_shifted_lane(self):
         clear = _frame(lane_shift=-8)
         pixels = bytearray(clear)

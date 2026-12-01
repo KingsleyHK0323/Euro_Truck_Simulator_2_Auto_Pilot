@@ -105,6 +105,9 @@ def detect_lane(rgb: bytes, *, width: int, height: int) -> LaneEstimate:
     widths = [right_x - left_x for _, left_x, right_x, _ in valid]
     if any(not width * 0.12 <= lane_width <= width * 0.72 for lane_width in widths):
         return LaneEstimate(None, None, 0.0)
+    # At this camera orientation a usable lane must widen toward the vehicle.
+    if widths[-1] <= widths[0]:
+        return LaneEstimate(None, None, 0.0)
 
     centers = [(y, (left_x + right_x) / 2) for y, left_x, right_x, _ in valid]
     weighted_center = sum(center_x for _, center_x in centers) / len(centers)

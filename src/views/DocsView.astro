@@ -51,7 +51,8 @@ const sections = [
                     <a href={`${communityLinks.releases}/download/${previewTag}/${name}`}>{name}</a>
                     <details>
                       <summary aria-label={`SHA-256 · ${name}`}>SHA-256</summary>
-                      <code>{sha256}</code>
+                      <p>PowerShell<br /><code>{`Get-FileHash -LiteralPath '.\\${name}' -Algorithm SHA256`}</code></p>
+                      <p>SHA-256<br /><code>{sha256}</code></p>
                     </details>
                   </li>
                 ))}

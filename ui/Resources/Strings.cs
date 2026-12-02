@@ -39,6 +39,14 @@ public static class Strings
     public static string GameSetupFinish => Get(nameof(GameSetupFinish));
     public static string GameSetupInputsFormat => Get(nameof(GameSetupInputsFormat));
     public static string GameSetupInputsUnavailable => Get(nameof(GameSetupInputsUnavailable));
+    public static string GameSetupMovementUnavailable => Get(nameof(GameSetupMovementUnavailable));
+    public static string GameSetupMovementNeutral => Get(nameof(GameSetupMovementNeutral));
+    public static string GameSetupMovementInstructions => Get(nameof(GameSetupMovementInstructions));
+    public static string GameSetupMovementSteering => Get(nameof(GameSetupMovementSteering));
+    public static string GameSetupMovementPedals => Get(nameof(GameSetupMovementPedals));
+    public static string GameSetupMovementObserved => Get(nameof(GameSetupMovementObserved));
+    public static string GameSetupMovementPending => Get(nameof(GameSetupMovementPending));
+    public static string GameSetupMovementComplete => Get(nameof(GameSetupMovementComplete));
     public static string LocalInputsNoData => Get(nameof(LocalInputsNoData));
     public static string LocalInputsFormat => Get(nameof(LocalInputsFormat));
     public static string LocalRawError => Get(nameof(LocalRawError));

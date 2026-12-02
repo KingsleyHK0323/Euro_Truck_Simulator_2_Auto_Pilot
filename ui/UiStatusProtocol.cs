@@ -16,6 +16,7 @@ internal sealed record UiStatus(string State, string? ErrorCode, long Revision,
     // Edited by: OpenAI-Codex_resume_ui
     internal ulong? TelemetrySnapshotTimestampNs { get; init; }
     internal GameControlInputs? ControlInputs { get; init; }
+    internal UiStatusEventIdentity? EventIdentity { get; init; }
     internal string? MessageVersion { get; init; }
     internal string? NegotiatedVersion { get; init; }
     internal bool HasAgreedVersion =>
@@ -29,6 +30,12 @@ internal sealed record PerceptionStatus(bool FrameValid, double? FrameAgeS,
 
 internal sealed record NativeControlStatus(string Connection, string? State, string? Reason);
 internal sealed record GameControlInputs(double? Steering, double? Throttle, double? Brake);
+internal readonly record struct UiStatusEventIdentity(long Epoch, long Generation, long Sequence)
+{
+    internal static bool Matches(UiStatus? status, long epoch, long generation, long sequence) =>
+        epoch > 0 && generation > 0 && sequence > 0 && status?.EventIdentity is UiStatusEventIdentity identity &&
+        identity.Epoch == epoch && identity.Generation == generation && identity.Sequence == sequence;
+}
 
 internal static class UiStatusProtocol
 {

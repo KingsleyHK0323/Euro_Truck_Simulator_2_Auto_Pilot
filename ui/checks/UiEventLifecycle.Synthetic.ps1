@@ -199,6 +199,7 @@ internal void Close()=>Window_Closed(null,EventArgs.Empty);
 
 readonly NavigationTimeDisplay _navigationTime=new();
 internal UiStatus? RawLatest=>_latestStatus;
+internal long UiSequence=>_uiSequence;
 UiPipeClientExtract? _service;
 UiStatus? _latestStatus;
 bool _statusExpired,_hasObservedServiceConnection,_serviceConnected,_restartInProgress;
@@ -310,6 +311,22 @@ var mismatch=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.2");
 var c=new UiPipeClientExtract();var w=new MainWindowExtract(c);w.PrepareForEventProbe();
 w.OnEvent(c,new PipeEvent(1,1,1,PipeEventKind.Status,report));
 C(w.Speed=="36"&&w.Automation=="engaged","matching status displays");
+var nestedClient=new UiPipeClientExtract();var nestedWindow=new MainWindowExtract(nestedClient);
+nestedWindow.PrepareForEventProbe();UiStatus nestedReport=report with{SpeedMps=20};bool nestedFired=false;
+try
+{
+ FakeTransport.OnSetText=()=>{
+  FakeTransport.OnSetText=null;nestedFired=true;
+  nestedWindow.OnEvent(nestedClient,new PipeEvent(1,1,2,PipeEventKind.Status,nestedReport));
+ };
+ nestedWindow.OnEvent(nestedClient,new PipeEvent(1,1,1,PipeEventKind.Status,report));
+ C(nestedFired&&nestedWindow.UiSequence==2&&ReferenceEquals(nestedWindow.RawLatest,nestedReport),
+   "a reentrant newer event cannot be replaced when the generation clear returns");
+ nestedWindow.OnEvent(nestedClient,new PipeEvent(1,1,2,PipeEventKind.Status,report));
+ C(nestedWindow.UiSequence==2&&ReferenceEquals(nestedWindow.RawLatest,nestedReport),
+   "the newer sequence is not accepted twice after the generation clear");
+}
+finally{FakeTransport.OnSetText=null;}
 int beforeMismatch=w.Activity.Count;
 w.OnEvent(c,new PipeEvent(1,1,2,PipeEventKind.Status,mismatch));
 string engagedCopy=w.Copy();
@@ -379,12 +396,18 @@ var heldMismatch=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinu
 FakeTransport.Sessions.Enqueue(new Session(Now(Ack("1.2")),Now(Status("1.3")),heldMismatch.Task));
 var negotiatedClient=new UiPipeClientExtract();var negotiatedWindow=new MainWindowExtract(negotiatedClient);
 negotiatedWindow.PrepareForEventProbe();
-negotiatedClient.StatusChanged+=item=>negotiatedWindow.OnEvent(negotiatedClient,item);
+bool negotiatedBound=false;
+negotiatedClient.StatusChanged+=item=>{
+ if(item.Kind==PipeEventKind.Status&&item.Status?.EventIdentity is UiStatusEventIdentity origin)
+  negotiatedBound=origin.Epoch==item.Epoch&&origin.Generation==item.Generation&&origin.Sequence==item.Sequence;
+ negotiatedWindow.OnEvent(negotiatedClient,item);
+};
 Task negotiatedWorker=negotiatedClient.RunAsync(FakeTransport.Cancel.Token);
 try
 {
  C(!negotiatedWorker.IsCompleted&&negotiatedWindow.Speed=="--"&&negotiatedWindow.Automation=="unknown",
    "RunAsync applies negotiated-version mismatch policy");
+ C(negotiatedBound,"published status carries its original event identity");
  string negotiatedCopy=negotiatedWindow.Copy();
  negotiatedClient.RequestDisengage(negotiatedClient.CurrentEpoch,1);
  C(negotiatedClient.DisengageSent.Task.Wait(TimeSpan.FromSeconds(3))&&

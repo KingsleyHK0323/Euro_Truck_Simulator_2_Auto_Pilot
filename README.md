@@ -27,7 +27,7 @@ The development MSI includes the same connector ZIP published separately by the 
 
 Start ETS2 with the desktop app open, then click **Connect game controls** or press **Ctrl+Shift+F9** while ETS2 is focused. The connector registers steering, throttle and brake through the SCS Input SDK. Existing custom profiles need compatible semantic bindings. A successful registration confirms the device connection only.
 
-In development builds with the control readout, keep ETS2 focused and unpaused. Turn left and right, then press and release each pedal. The setup panel shows the input percentages ETS2 reports. Left steering is positive. An unavailable reading means the app has no current value for that input. Select **Done** to close the panel. **Ctrl+Shift+F9** opens it again.
+With ETS2 focused and unpaused, begin with the steering centered and both pedals released. Turn left, return to center, turn right and return to center. Press and release the accelerator and brake one at a time. The panel shows the percentages ETS2 reports and marks each movement it observes. Left steering is positive. Local keyboard and controller observations appear separately. After returning to the game from another window, begin at rest again. Select **Done** to close the panel. **Ctrl+Shift+F9** opens it again. (Edited by: OpenAI-Codex)
 
 The connector ZIP includes the SCS Telemetry and Input SDK MIT license notice beside the DLL payload.
 

@@ -83,12 +83,15 @@ public partial class MainWindow
             Margin = new Thickness(12, 4, 12, 0), Visibility = Visibility.Collapsed };
         var inputLine = new TextBlock { Text = Strings.GameSetupInputsUnavailable,
             Margin = new Thickness(12, 4, 12, 8) };
+        var progressLine = new TextBlock { Text = Strings.GameSetupMovementUnavailable, MaxWidth = 580,
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 12, 8), Visibility = Visibility.Collapsed };
         var localLine = new TextBlock { Text = Strings.LocalInputsNoData, MaxWidth = 420,
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 12, 8) };
         var content = new StackPanel();
         content.Children.Add(action);
         content.Children.Add(confirmation);
         content.Children.Add(inputLine);
+        content.Children.Add(progressLine);
         content.Children.Add(localLine);
         var panel = new Window
         {
@@ -100,21 +103,49 @@ public partial class MainWindow
             HwndSource.FromHwnd(new WindowInteropHelper(panel).Handle)?.AddHook(KeepGameFocus);
         var prompt = new GameControlSetupPrompt();
         var inputs = new GameControlInputDisplay();
+        var progress = new GameControlMovementProgress();
         bool shortcutHeld = false;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         var inputTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
 
         void HidePanel()
         {
+            progress.Invalidate();
             inputLine.Text = Strings.GameSetupInputsUnavailable;
+            progressLine.Text = Strings.GameSetupMovementUnavailable;
             localLine.Text = Strings.LocalInputsNoData;
             if (panel.IsVisible) panel.Hide();
+        }
+
+        void ShowProgress(bool available)
+        {
+            if (prompt.Phase != GameControlSetupPhase.Succeeded)
+            {
+                progressLine.Visibility = Visibility.Collapsed;
+                return;
+            }
+            progressLine.Visibility = Visibility.Visible;
+            if (!available) { progressLine.Text = Strings.GameSetupMovementUnavailable; return; }
+            if (!progress.NeutralCaptured) { progressLine.Text = Strings.GameSetupMovementNeutral; return; }
+            string Mark(bool observed) => observed ? Strings.GameSetupMovementObserved : Strings.GameSetupMovementPending;
+            try
+            {
+                string steering = string.Format(CultureInfo.CurrentCulture, Strings.GameSetupMovementSteering,
+                    Mark(progress.SteeringLeft), Mark(progress.SteeringLeftReturned),
+                    Mark(progress.SteeringRight), Mark(progress.SteeringRightReturned));
+                string pedals = string.Format(CultureInfo.CurrentCulture, Strings.GameSetupMovementPedals,
+                    Mark(progress.ThrottlePressed), Mark(progress.ThrottleReleased),
+                    Mark(progress.BrakePressed), Mark(progress.BrakeReleased));
+                progressLine.Text = Strings.GameSetupMovementInstructions + Environment.NewLine + steering +
+                    Environment.NewLine + pedals + (progress.Complete ? Environment.NewLine + Strings.GameSetupMovementComplete : "");
+            }
+            catch (FormatException) { progressLine.Text = Strings.GameSetupMovementUnavailable; }
         }
 
         void RefreshGameInputs()
         {
             if (_isClosing || !panel.IsVisible || !prompt.IsVisible(true) ||
-                !TryGetSetupGame(out nint gameWindow, out long instance) || !prompt.MatchesGame(instance))
+                !TryGetSetupGame(out nint gameWindow, out long instance, out uint gamePid) || !prompt.MatchesGame(instance))
             {
                 HidePanel();
                 return;
@@ -133,9 +164,19 @@ public partial class MainWindow
                 clockHealthy = false;
             }
             UiStatus? status = _latestStatus;
+            UiPipeClient? service = _service;
+            long epoch = _uiEpoch, generation = _uiGeneration, sequence = _uiSequence;
+            GameControlSetupPhase phase = prompt.Phase;
+            bool StillCurrent() => !_isClosing && panel.IsVisible && prompt.IsVisible(true) &&
+                prompt.Phase == phase && prompt.MatchesGame(instance) && GetForegroundWindow() == gameWindow &&
+                ReferenceEquals(status, _latestStatus) && ReferenceEquals(service, _service) &&
+                _uiEpoch == epoch && _uiGeneration == generation && _uiSequence == sequence && !_tokenFault && !_generationClosed &&
+                !_statusExpired && _serviceLaunchReady && service is not null && service.IsLive(epoch, generation) &&
+                !_navigationTime.ClockFaulted;
             bool live = !_tokenFault && !_generationClosed && !_statusExpired && _serviceLaunchReady &&
-                _service is not null && _service.IsLive(_uiEpoch, _uiGeneration);
-            GameControlInputs? projected = inputs.Project(status, nowNs, true, live, clockHealthy);
+                service is not null && service.IsLive(epoch, generation);
+            bool bound = UiStatusEventIdentity.Matches(status, epoch, generation, sequence);
+            GameControlInputs? projected = inputs.Project(bound ? status : null, nowNs, true, live, clockHealthy);
             if (GetForegroundWindow() != gameWindow)
             {
                 HidePanel();
@@ -144,21 +185,37 @@ public partial class MainWindow
             localLine.Text = clockHealthy
                 ? _perceptionCapture?.LocalInputs.Describe(gameWindow, nowNs) ?? Strings.LocalInputsNoData
                 : Strings.LocalInputsNoData;
-            if (!ReferenceEquals(status, _latestStatus) ||
-                _service is null || !_service.IsLive(_uiEpoch, _uiGeneration) || _navigationTime.ClockFaulted)
+            if (!StillCurrent())
             {
+                progress.Invalidate();
                 inputLine.Text = Strings.GameSetupInputsUnavailable;
+                ShowProgress(false);
                 return;
             }
             try { inputLine.Text = GameControlInputDisplay.Format(projected, Strings.GameSetupInputsFormat,
                 CultureInfo.CurrentCulture); }
             catch (FormatException) { inputLine.Text = Strings.GameSetupInputsUnavailable; }
+            if (prompt.Phase == GameControlSetupPhase.Succeeded && live && bound)
+                progress.Observe(new GameControlMovementSession(epoch, generation, gamePid, instance), status, projected, nowNs);
+            else
+                progress.Invalidate();
+            bool progressAvailable = prompt.Phase == GameControlSetupPhase.Succeeded && live && bound &&
+                status?.Control is { Connection: "connected" } &&
+                projected is { Steering: not null, Throttle: not null, Brake: not null };
+            ShowProgress(progressAvailable);
+            if (!StillCurrent())
+            {
+                progress.Invalidate();
+                inputLine.Text = Strings.GameSetupInputsUnavailable;
+                ShowProgress(false);
+            }
         }
 
         void StartCheck()
         {
-            if (_isClosing || _installingConnector || !TryGetSetupGame(out _, out long instance) ||
+            if (_isClosing || _installingConnector || !TryGetSetupGame(out _, out long instance, out _) ||
                 !prompt.TryStart(instance, Environment.TickCount64)) return;
+            progress.Invalidate();
             action.Content = Strings.GameSetupChecking;
             if (!HasCurrentGameControlConnection())
                 RestartPythonService();
@@ -171,7 +228,7 @@ public partial class MainWindow
         };
         timer.Tick += (_, _) =>
         {
-            if (_isClosing || !TryGetSetupGame(out nint hwnd, out long instance))
+            if (_isClosing || !TryGetSetupGame(out nint hwnd, out long instance, out _))
             {
                 HidePanel();
                 shortcutHeld = false;
@@ -214,10 +271,20 @@ public partial class MainWindow
         Closed += (_, _) => { timer.Stop(); inputTimer.Stop(); panel.Close(); };
     }
 
-    private bool HasCurrentGameControlConnection() =>
-        !_generationClosed && !_tokenFault && !_statusExpired &&
-        _latestStatus is { HasAgreedVersion: true, Control.Connection: "connected" } status &&
-        IsStatusFresh(status);
+    private bool HasCurrentGameControlConnection()
+    {
+        UiStatus? status = _latestStatus;
+        UiPipeClient? service = _service;
+        long epoch = _uiEpoch, generation = _uiGeneration, sequence = _uiSequence;
+        if (!UiStatusEventIdentity.Matches(status, epoch, generation, sequence))
+            return false;
+        bool StillCurrent() => !_isClosing && !_generationClosed && !_tokenFault && !_statusExpired &&
+            _serviceLaunchReady && ReferenceEquals(status, _latestStatus) && ReferenceEquals(service, _service) &&
+            _uiEpoch == epoch && _uiGeneration == generation && _uiSequence == sequence &&
+            service is not null && service.IsLive(epoch, generation) &&
+            status is { HasAgreedVersion: true, Control.Connection: "connected" };
+        return StillCurrent() && IsStatusFresh(status) && StillCurrent();
+    }
 
     private static nint KeepGameFocus(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
     {
@@ -226,12 +293,13 @@ public partial class MainWindow
         return 3; // MA_NOACTIVATE: deliver the click without activating the panel.
     }
 
-    private bool TryGetSetupGame(out nint hwnd, out long instance)
+    private bool TryGetSetupGame(out nint hwnd, out long instance, out uint pid)
     {
         hwnd = GetForegroundWindow();
         instance = 0;
+        pid = 0;
         if (hwnd == 0 || string.IsNullOrWhiteSpace(_preferences.GameFolder) ||
-            GetWindowThreadProcessId(hwnd, out uint pid) == 0 || pid == 0 || pid > int.MaxValue)
+            GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == 0 || pid > int.MaxValue)
             return false;
         try
         {

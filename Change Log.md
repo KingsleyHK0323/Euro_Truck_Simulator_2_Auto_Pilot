@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Show which steering and pedal movements ETS2 has reported during control setup. Each check begins with all three axes at rest and uses fresh observations from the same game and desktop connection. (Edited by: OpenAI-Codex_desktop_review)
+
+- Add a Windows Installer upgrade check from the published v0.0.3 MSI. A manual candidate build can verify the old product was removed and that the new product, desktop and offline connector work together. (Edited by: OpenAI-Codex_Source_Code)
+
 - Include the matching connector ZIP inside the Windows MSI. The desktop Setup page can install, update or remove the connector offline using the version and SHA-256 recorded at installation. (Edited by: OpenAI-Codex, OpenAI-Codex_Source_Code)
 
 - Exercise the capture loop when ETS2 loses focus during controller polling. Drop the captured frame and its local input observation together. (Edited by: OpenAI-Codex)

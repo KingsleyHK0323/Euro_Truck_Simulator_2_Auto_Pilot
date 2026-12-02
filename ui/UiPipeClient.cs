@@ -59,11 +59,16 @@ internal sealed class UiPipeClient
     internal bool TryAdvanceEpoch(out long next) => TryNext(ref _serviceEpoch, out next, false);
     private bool IsCurrentEpoch(long epoch) => !IsTokenFaulted && CurrentEpoch == epoch;
 
+    internal static UiStatus BindStatusToEvent(UiStatus status, long epoch, long generation, long sequence) =>
+        status with { EventIdentity = new UiStatusEventIdentity(epoch, generation, sequence) };
+
     private bool Publish(long epoch, long generation, PipeEventKind kind, UiStatus? status)
     {
         if (!IsCurrentEpoch(epoch)) return false;
         if (!TryNext(ref _sequence, out long sequence)) return false;
         if (!IsCurrentEpoch(epoch)) return false;
+        if (kind == PipeEventKind.Status && status is not null)
+            status = BindStatusToEvent(status, epoch, generation, sequence);
         try { StatusChanged?.Invoke(new PipeEvent(epoch, generation, sequence, kind, status)); }
         catch (Exception error)
         {

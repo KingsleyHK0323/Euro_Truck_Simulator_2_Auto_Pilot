@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Preview only (nothing is published): x.y.z[-prerelease] or Unreleased"
+        description: "Preview only: Unreleased, Unreleased/0.0.4 (test a v0.0.3 MSI upgrade), or x.y.z[-prerelease]"
         required: true
         default: "Unreleased"
 
@@ -27,6 +27,7 @@ jobs:
       tag: ${{ steps.v.outputs.tag }}
       version: ${{ steps.v.outputs.version }}
       publish: ${{ steps.v.outputs.publish }}
+      upgrade: ${{ steps.v.outputs.upgrade }}
     env:
       EVENT_NAME: ${{ github.event_name }}
       REF_NAME: ${{ github.ref_name }}
@@ -41,6 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           pattern='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          UPGRADE=false
           if [ "$EVENT_NAME" = "push" ]; then
             TAG="$REF_NAME"
             printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' \
@@ -53,8 +55,18 @@ jobs:
             CHANGELOG_VERSION="$INPUT_VERSION"
             if [ "$CHANGELOG_VERSION" = "Unreleased" ]; then
               VERSION="0.0.0-preview.${GITHUB_RUN_NUMBER}"
+            elif [[ "$INPUT_VERSION" == Unreleased/* ]]; then
+              VERSION="${INPUT_VERSION#Unreleased/}"
+              numeric='^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,4})$'
+              [[ "$VERSION" =~ $numeric ]] || { echo "::error::Expected Unreleased/MAJOR.MINOR.PATCH"; exit 1; }
+              major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+              if (( major > 255 || minor > 255 || patch > 65535 || (major == 0 && minor == 0 && patch <= 3) )); then
+                echo "::error::The upgrade candidate must fit MSI limits and be newer than 0.0.3"; exit 1
+              fi
+              CHANGELOG_VERSION=Unreleased
+              UPGRADE=true
             else
-              printf '%s' "$CHANGELOG_VERSION" | grep -Eq "$pattern" \
+              [[ "$CHANGELOG_VERSION" =~ $pattern ]] \
                 || { echo "::error::Invalid version input"; exit 1; }
               VERSION="$CHANGELOG_VERSION"
             fi
@@ -65,6 +77,7 @@ jobs:
             echo "version=$VERSION"
             echo "changelog_version=$CHANGELOG_VERSION"
             echo "publish=$PUBLISH"
+            echo "upgrade=$UPGRADE"
           } >> "$GITHUB_OUTPUT"
 
       - name: Require the tagged commit to be on Source_Code
@@ -193,6 +206,27 @@ jobs:
           dotnet run --project ui/checks/ETS2AP.Ui.Checks.csproj --configuration Release --no-build -- `
             --release-connector $env:RELEASE_VERSION $zip ./build/native/plugin/Release/ets2ap_plugin.dll
           exit $LASTEXITCODE
+      - name: Download the pinned v0.0.3 MSI for the upgrade preview
+        if: github.event_name == 'workflow_dispatch' && needs.prepare.outputs.upgrade == 'true'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $name = 'ETS2AP_V0.0.3_x64_en-US.msi'
+          $url = 'https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases/download/v0.0.3/ETS2AP_V0.0.3_x64_en-US.msi'
+          $dest = Join-Path $env:RUNNER_TEMP $name
+          if (Test-Path -LiteralPath $dest) { throw 'Baseline download path already exists.' }
+          Write-Host "Downloading $url"
+          curl.exe --fail --silent --show-error --location --max-redirs 4 --proto '=https' --proto-redir '=https' `
+            --connect-timeout 15 --max-time 240 --output $dest `
+            --write-out 'HTTP %{http_code}, %{size_download} bytes in %{time_total}s\n' $url
+          if ($LASTEXITCODE -ne 0) { throw "Baseline download failed (curl $LASTEXITCODE)." }
+      - name: Install the verified v0.0.3 baseline
+        if: github.event_name == 'workflow_dispatch' && needs.prepare.outputs.upgrade == 'true'
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./packaging/windows/check-msi-upgrade.ps1 -Phase InstallBaseline
       - name: Install MSI and check the installed version
         id: install_msi
         timeout-minutes: 5
@@ -213,6 +247,13 @@ jobs:
           if (($installedVersion -split '\+', 2)[0] -cne $env:RELEASE_VERSION) {
             throw 'Installed app version differs from the packaging version.'
           }
+      - name: Verify the Windows Installer major upgrade
+        if: github.event_name == 'workflow_dispatch' && needs.prepare.outputs.upgrade == 'true'
+        timeout-minutes: 2
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./packaging/windows/check-msi-upgrade.ps1 -Phase VerifyUpgrade
       - name: Exercise installed connector helpers offline
         timeout-minutes: 5
         shell: pwsh

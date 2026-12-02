@@ -459,7 +459,16 @@ public partial class MainWindow : Window
         if (_tokenFault || e.Epoch != _uiEpoch || e.Generation <= 0 || e.Sequence <= 0) return;
         if (e.Generation < _uiGeneration || (e.Generation == _uiGeneration && e.Sequence <= _uiSequence)) return;
         bool next = e.Generation > _uiGeneration;
-        if (next) { _uiGeneration = e.Generation; _uiSequence = 0; _generationClosed = false; ApplyStatus(null); }
+        if (next)
+        {
+            _uiGeneration = e.Generation;
+            _uiSequence = 0;
+            _generationClosed = false;
+            ApplyStatus(null);
+            if (_isClosing || !ReferenceEquals(sender, _service) || sender.IsTokenFaulted || _tokenFault ||
+                !_serviceLaunchReady || e.Epoch != _uiEpoch || e.Generation != _uiGeneration ||
+                e.Sequence <= _uiSequence || _generationClosed) return;
+        }
         if (!next && e.Kind == PipeEventKind.Starting) { _uiSequence = e.Sequence; return; }
         if (_generationClosed && e.Kind == PipeEventKind.Status) return;
         _uiSequence = e.Sequence;

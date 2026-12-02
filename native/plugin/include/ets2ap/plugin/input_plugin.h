@@ -29,6 +29,8 @@ public:
                       InputPluginOptions options = {});
     void Shutdown() noexcept;
     bool SetCommand(const InputCommand& command) noexcept;
+    bool SetCommand(const InputCommand& command, std::uint64_t expected_activity) noexcept;
+    std::uint64_t DeviceActivity() const noexcept { return activity_.load(std::memory_order_acquire); }
     std::optional<std::uint64_t> NowNs() const noexcept;
     void Neutralize() noexcept;
 
@@ -49,6 +51,9 @@ private:
     std::atomic<std::uint64_t> revision_{0};
     std::atomic<std::uint64_t> packed_command_{0};
     std::atomic<std::uint64_t> command_timestamp_ns_{0};
+    // Odd values permit events. Every observed activity edge invalidates earlier commands.
+    std::atomic<std::uint64_t> activity_{0};
+    std::atomic<std::uint64_t> command_activity_{0};
     std::atomic<std::uint64_t> neutral_generation_{0};
     std::atomic<bool> forced_neutral_{true};
     std::atomic<bool> initialized_{false};
@@ -56,6 +61,7 @@ private:
     std::uint64_t frame_command_{};
     std::uint64_t frame_timestamp_ns_{};
     std::uint64_t frame_generation_{};
+    std::uint64_t frame_activity_{};
     std::uint64_t last_event_ns_{};
     bool frame_neutral_latched_{};
     std::uint64_t last_command_timestamp_ns_{};

@@ -21,7 +21,9 @@ ControlHostOptions GlobalOptions() {
         return GlobalTelemetryPlugin().ControlSnapshot(now_ns).speed_mps;
     };
     // Production calibration is intentionally empty until ETS2 measurements are validated.
-    options.apply_output = [](const input::ControlSnapshot& snapshot, std::uint64_t timestamp_ns) {
+    options.device_activity = [] { return GlobalInputPlugin().DeviceActivity(); };
+    options.apply_output = [](const input::ControlSnapshot& snapshot, std::uint64_t timestamp_ns,
+                              std::uint64_t activity) {
         const bool engaged = snapshot.state == input::ControlState::Engaged;
         const InputCommand command{
             engaged ? static_cast<float>(snapshot.steering) : 0.0f,
@@ -29,7 +31,7 @@ ControlHostOptions GlobalOptions() {
             engaged ? static_cast<float>(snapshot.brake) : 0.0f,
             engaged,
             timestamp_ns};
-        return GlobalInputPlugin().SetCommand(command);
+        return GlobalInputPlugin().SetCommand(command, activity);
     };
     options.force_neutral = [] { GlobalInputPlugin().Neutralize(); };
     options.invalidate_input_connection = [] { GlobalKeyboardInputReportState().Disconnect(); };
@@ -59,7 +61,7 @@ bool ControlHost::Start() noexcept {
         if (running_.load(std::memory_order_acquire)) return true;
 
         const std::lock_guard operation_lock(operation_mutex_);
-        if (!options_.now_ns || !options_.apply_output || !options_.force_neutral ||
+        if (!options_.now_ns || !options_.device_activity || !options_.apply_output || !options_.force_neutral ||
             options_.tick_interval < kMinimumTickInterval ||
             options_.tick_interval > kMaximumTickInterval) {
             ForceNeutralLocked();
@@ -228,9 +230,18 @@ void ControlHost::RefreshPhysicalInputLocked() noexcept {
     }
 
     const bool topology_changed = sampled_input_topology_ && next.topology != physical_input_status_.topology;
+    std::uint64_t activity{};
+    try { activity = options_.device_activity(); }
+    catch (...) { activity = 0; }
+    const bool activity_changed = sampled_input_topology_ && activity != device_activity_;
+    device_activity_ = activity;
+    if ((activity & 1ULL) == 0) {
+        next.healthy = false;
+        next.manual_input_active = true;
+    }
     const bool lost_health = physical_input_status_.healthy && !next.healthy;
     sampled_input_topology_ = true;
-    if (topology_changed) {
+    if (topology_changed || activity_changed) {
         next.healthy = false;
         next.manual_input_active = true;
         // Disconnect invalidates the old authenticated grant and forces a new pipe handshake.
@@ -357,7 +368,7 @@ bool ControlHost::PublishLocked(std::uint64_t now_ns) noexcept {
     }
 
     try {
-        if (options_.apply_output && options_.apply_output(snapshot, now_ns)) return true;
+        if (options_.apply_output && options_.apply_output(snapshot, now_ns, device_activity_)) return true;
     } catch (...) {
     }
 

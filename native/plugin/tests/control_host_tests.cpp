@@ -161,7 +161,8 @@ ControlHostOptions OptionsFor(std::atomic<std::uint64_t>& now_ns,
     options.now_ns = [&now_ns] {
         return std::optional<std::uint64_t>{now_ns.load(std::memory_order_acquire)};
     };
-    options.apply_output = [&output](const ControlSnapshot& snapshot, std::uint64_t) {
+    options.device_activity = [] { return 1ULL; };
+    options.apply_output = [&output](const ControlSnapshot& snapshot, std::uint64_t, std::uint64_t) {
         {
             const std::lock_guard lock(output.mutex);
             output.snapshots.push_back(snapshot);
@@ -743,6 +744,40 @@ ETS2AP_TEST(ControlHostRevokesAnIdleControllerGrantOnRemovalAndInventoryRecovery
     host.Stop();
 }
 
+ETS2AP_TEST(ControlHostRequiresFreshConsentAfterSkippedSdkActivityEdges) {
+    std::atomic<std::uint64_t> now{kStartNs};
+    std::atomic<std::uint64_t> device_activity{1};
+    std::atomic<bool> consent{false};
+    CapturedOutput output;
+    auto options = OptionsFor(now, output);
+    options.device_activity = [&] { return device_activity.load(); };
+    options.invalidate_input_connection = [&] { consent.store(false); };
+    options.ui_authorized = [&] { return consent.load(); };
+    ControlHost host(std::move(options));
+    CHECK(host.Start());
+    CHECK(host.Connect());
+    const auto send = [&](std::uint64_t seq, bool engage, std::uint32_t flags = 0) {
+        const auto time = now.fetch_add(1) + 1;
+        return host.AcceptCommand(Packet(seq, time, 0, engage ? 0.5 : 0.0, 0, engage, flags),
+                                  SafeGates()).outcome;
+    };
+    consent.store(true);
+    CHECK_EQ(send(1, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(2, true), CommandOutcome::Accepted);
+    device_activity.store(3); // Both SDK edges occurred between host observations.
+    CHECK(WaitForSnapshot(output, [](const ControlSnapshot& s) {
+        return s.last_accepted_sequence == 2 && s.state == ControlState::ManualOverrideLatched &&
+               s.steering == 0 && s.throttle == 0 && s.brake == 0;
+    }));
+    CHECK(!consent.load());
+    CHECK_EQ(send(3, false, InputMonitorHealthy), CommandOutcome::Accepted);
+    CHECK_EQ(send(4, true), CommandOutcome::SafetyBlocked);
+    consent.store(true);
+    CHECK_EQ(send(5, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(6, true), CommandOutcome::Accepted);
+    host.Stop();
+}
+
 ETS2AP_TEST(ControlHostLosingHealthyInputMonitorNeutralizesOutputs) {
     std::atomic<std::uint64_t> now_ns{kStartNs};
     std::atomic<bool> monitor_healthy{true};
@@ -882,7 +917,7 @@ ETS2AP_TEST(ControlHostRejectsSlowSchedulerAndFailedOutputSink) {
 
     CapturedOutput failed_output;
     auto failed_options = OptionsFor(now_ns, failed_output);
-    failed_options.apply_output = [](const ControlSnapshot&, std::uint64_t) { return false; };
+    failed_options.apply_output = [](const ControlSnapshot&, std::uint64_t, std::uint64_t) { return false; };
     ControlHost failed_host(std::move(failed_options));
     CHECK(!failed_host.Start());
     CHECK(!failed_host.IsRunning());

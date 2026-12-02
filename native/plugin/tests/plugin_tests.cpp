@@ -133,6 +133,8 @@ class FakeInputSdk {
     active_->registration.device = *device;
     active_->registration.inputs.assign(device->inputs, device->inputs + device->input_count);
     active_->registration.device.inputs = active_->registration.inputs.data();
+    if (active_->result == SCS_RESULT_ok && device->input_active_callback)
+      device->input_active_callback(1, device->callback_context);
     return active_->result;
   }
   scs_input_init_params_v100_t params_{};
@@ -491,6 +493,8 @@ ETS2AP_TEST(InputPluginRegistersSemanticMixesWithoutPlayerBinding) {
     CHECK_EQ(sdk.last_log, std::string("ETS2AP: SCS input device active"));
     activity(0, sdk.registration.device.callback_context);
     CHECK_EQ(sdk.last_log, std::string("ETS2AP: SCS input device inactive"));
+    CHECK(!plugin.SetCommand({0.2f, 0.0f, 0.0f, true, now_ns}));
+    activity(1, sdk.registration.device.callback_context);
   }
   CHECK_EQ(std::string(sdk.registration.device.name), std::string("ets2ap_autopilot"));
   CHECK_EQ(sdk.registration.inputs.size(), std::size_t{3});

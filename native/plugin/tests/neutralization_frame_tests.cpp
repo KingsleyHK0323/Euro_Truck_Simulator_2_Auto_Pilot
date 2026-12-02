@@ -23,11 +23,14 @@ public:
 
     const scs_input_init_params_v100_t* Params() const noexcept { return &params_; }
     scs_input_device_t device{};
+    bool activate_on_registration{true};
 
 private:
     static SCSAPI_RESULT RegisterDevice(const scs_input_device_t* source) {
         if (!active_ || !source) return SCS_RESULT_generic_error;
         active_->device = *source;
+        if (active_->activate_on_registration && source->input_active_callback)
+            source->input_active_callback(1, source->callback_context);
         return SCS_RESULT_ok;
     }
     scs_input_init_params_v100_t params_{};
@@ -178,4 +181,62 @@ ETS2AP_TEST(InputPluginExpiresNonzeroBrakeAfterExactDeadline) {
     ++now_ns;
     ExpectEvent(sdk, 0, 2, 0.0f);
     plugin.Shutdown();
+}
+
+ETS2AP_TEST(InputPluginFastSdkReactivationRequiresNewCommandFromNewActivity) {
+    FrameTestSdk sdk;
+    ets2ap::plugin::InputPlugin plugin;
+    std::uint64_t now_ns = 1'000'000'000ULL;
+    ets2ap::plugin::InputPluginOptions options{};
+    options.now_ns = [&] { return std::optional{now_ns}; };
+    CHECK_EQ(plugin.Init(SCS_INPUT_VERSION_1_00, sdk.Params(), options), SCS_RESULT_ok);
+    const auto activity = sdk.device.input_active_callback;
+    CHECK(activity != nullptr);
+    if (!activity || !sdk.device.input_event_callback) return;
+    const auto initial = plugin.DeviceActivity();
+    CHECK(plugin.SetCommand({0.25f, 0.7f, 0, true, now_ns}, initial));
+    ExpectEvent(sdk, SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame, 0, 0.25f);
+    activity(0, sdk.device.callback_context);
+    ++now_ns;
+    CHECK(!plugin.SetCommand({0.3f, 0, 0, true, now_ns}));
+    CHECK(plugin.SetCommand({0, 0, 0, false, now_ns}));
+    activity(1, sdk.device.callback_context);
+    const auto current = plugin.DeviceActivity();
+    CHECK_NE(initial, current);
+    ++now_ns;
+    CHECK(!plugin.SetCommand({0.4f, 0.5f, 0, true, now_ns}, initial));
+    ExpectEvent(sdk, 0, 1, 0.0f);
+    ExpectEvent(sdk, SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame, 0, 0.0f);
+    CHECK(plugin.SetCommand({0.4f, 0.5f, 0, true, now_ns}, current));
+    ExpectEvent(sdk, SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame, 0, 0.4f);
+    activity(0, sdk.device.callback_context);
+    activity(1, sdk.device.callback_context);
+    ExpectEvent(sdk, 0, 1, 0.0f);
+    ExpectEvent(sdk, SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame, 0, 0.0f);
+    plugin.Shutdown();
+}
+
+ETS2AP_TEST(InputPluginWaitsForExplicitSdkActivationOnEveryRegistration) {
+    FrameTestSdk sdk;
+    sdk.activate_on_registration = false;
+    ets2ap::plugin::InputPlugin plugin;
+    std::uint64_t now = 1'000'000'000ULL;
+    ets2ap::plugin::InputPluginOptions options{};
+    options.now_ns = [&] { return std::optional{now}; };
+    for (int registration = 0; registration < 2; ++registration) {
+        CHECK_EQ(plugin.Init(SCS_INPUT_VERSION_1_00, sdk.Params(), options), SCS_RESULT_ok);
+        const auto inactive = plugin.DeviceActivity();
+        CHECK_EQ(inactive & 1ULL, 0ULL);
+        CHECK(plugin.SetCommand({0, 0, 0, false, ++now}));
+        CHECK(!plugin.SetCommand({0.2f, 0.5f, 0, true, ++now}, inactive));
+        ExpectEvent(sdk, SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame, 0, 0.0f);
+        CHECK_EQ(plugin.DeviceActivity(), inactive);
+        sdk.device.input_active_callback(1, sdk.device.callback_context);
+        CHECK(!plugin.SetCommand({0.2f, 0.5f, 0, true, ++now}, inactive));
+        ExpectEvent(sdk, SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame, 0, 0.0f);
+        CHECK(plugin.SetCommand({0.2f, 0.5f, 0, true, ++now}));
+        ExpectEvent(sdk, SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame, 0, 0.2f);
+        plugin.Shutdown();
+        CHECK_EQ(plugin.DeviceActivity() & 1ULL, 0ULL);
+    }
 }

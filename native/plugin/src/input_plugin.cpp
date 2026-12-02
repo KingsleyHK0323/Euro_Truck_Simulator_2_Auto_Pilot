@@ -66,6 +66,10 @@ scs_result_t InputPlugin::Init(scs_u32_t version, const scs_input_init_params_t*
 
     options_ = std::move(options);
     if (!options_.now_ns) options_.now_ns = QpcNowNs;
+    // Begin a distinct, inactive registration before the SDK can notify synchronously.
+    auto previous_activity = DeviceActivity();
+    while (!activity_.compare_exchange_weak(previous_activity, (previous_activity | 1ULL) + 1,
+            std::memory_order_acq_rel, std::memory_order_acquire)) {}
     const scs_log_t log = init->common.log;
     log_.store(log, std::memory_order_release);
     Neutralize();
@@ -99,14 +103,22 @@ scs_result_t InputPlugin::Init(scs_u32_t version, const scs_input_init_params_t*
 void InputPlugin::Shutdown() noexcept {
     forced_neutral_.store(true, std::memory_order_release);
     initialized_.store(false, std::memory_order_release);
+    auto state = DeviceActivity();
+    while ((state & 1ULL) != 0 && !activity_.compare_exchange_weak(
+               state, state + 1, std::memory_order_acq_rel, std::memory_order_acquire)) {}
     Neutralize();
     log_ = nullptr;
 }
 
 bool InputPlugin::SetCommand(const InputCommand& command) noexcept {
+    return SetCommand(command, DeviceActivity());
+}
+
+bool InputPlugin::SetCommand(const InputCommand& command, std::uint64_t expected_activity) noexcept {
     try {
         std::lock_guard lock(writer_mutex_);
-        if (!initialized_.load(std::memory_order_acquire) || !ValidCommand(command)) {
+        if (!initialized_.load(std::memory_order_acquire) || !ValidCommand(command) ||
+            (command.engaged && ((expected_activity & 1ULL) == 0 || expected_activity != DeviceActivity()))) {
             forced_neutral_.store(true, std::memory_order_release);
             NeutralizeLocked();
             return false;
@@ -126,6 +138,7 @@ bool InputPlugin::SetCommand(const InputCommand& command) noexcept {
         if (!command.engaged) neutral_generation_.fetch_add(1, std::memory_order_acq_rel);
         packed_command_.store(Pack(effective), std::memory_order_release);
         command_timestamp_ns_.store(command.timestamp_ns, std::memory_order_release);
+        command_activity_.store(expected_activity, std::memory_order_release);
         last_command_timestamp_ns_ = command.timestamp_ns;
         revision_.fetch_add(1, std::memory_order_release);
         forced_neutral_.store(!command.engaged, std::memory_order_release);
@@ -172,12 +185,14 @@ void InputPlugin::CaptureFrame() noexcept {
     const auto packed = packed_command_.load(std::memory_order_acquire);
     const auto timestamp = command_timestamp_ns_.load(std::memory_order_acquire);
     const auto generation = neutral_generation_.load(std::memory_order_acquire);
+    const auto activity = command_activity_.load(std::memory_order_acquire);
     const auto after = revision_.load(std::memory_order_acquire);
     if (before != after || (after & 1ULL) != 0 ||
         forced_neutral_.load(std::memory_order_acquire)) return;
     if ((packed & (1ULL << kEngagedShift)) == 0 || timestamp == 0) return;
     frame_timestamp_ns_ = timestamp;
     frame_generation_ = generation;
+    frame_activity_ = activity;
     frame_command_ = packed;
 }
 
@@ -207,6 +222,11 @@ InputCommand InputPlugin::Unpack(std::uint64_t packed) noexcept {
 SCSAPI_VOID InputPlugin::OnActivity(scs_u8_t active, scs_context_t context) noexcept {
     auto* plugin = static_cast<InputPlugin*>(context);
     if (!plugin) return;
+    auto state = plugin->DeviceActivity();
+    while (((state & 1ULL) != 0) != (active != 0)) {
+        if (plugin->activity_.compare_exchange_weak(state, state + 1,
+                std::memory_order_acq_rel, std::memory_order_acquire)) break;
+    }
     if (const auto log = plugin->log_.load(std::memory_order_acquire)) {
         try {
             log(SCS_LOG_TYPE_message, active ? "ETS2AP: SCS input device active"
@@ -235,6 +255,7 @@ SCSAPI_RESULT InputPlugin::OnInputEvent(scs_input_event_t* event_info, scs_u32_t
             *event_time < plugin->frame_timestamp_ns_ ||
             *event_time - plugin->frame_timestamp_ns_ > kCommandTimeoutNs ||
             plugin->forced_neutral_.load(std::memory_order_acquire) ||
+            plugin->frame_activity_ != plugin->DeviceActivity() ||
             plugin->frame_generation_ != plugin->neutral_generation_.load(std::memory_order_acquire)) {
             plugin->frame_neutral_latched_ = true;
         } else {

@@ -22,7 +22,8 @@ namespace ets2ap::plugin {
 
 struct ControlHostOptions {
     std::function<std::optional<std::uint64_t>()> now_ns{};
-    std::function<bool(const input::ControlSnapshot&, std::uint64_t)> apply_output{};
+    std::function<bool(const input::ControlSnapshot&, std::uint64_t, std::uint64_t)> apply_output{};
+    std::function<std::uint64_t()> device_activity{};
     std::function<void()> force_neutral{};
     std::function<PhysicalInputStatus()> sample_physical_input{};
     std::chrono::milliseconds tick_interval{10};
@@ -66,6 +67,7 @@ private:
     input::ControlCore core_{};
     PhysicalInputStatus physical_input_status_{};
     bool sampled_input_topology_{};
+    std::uint64_t device_activity_{};
     std::jthread worker_{};
     std::atomic<bool> running_{false};
     std::uint64_t last_clock_ns_{};

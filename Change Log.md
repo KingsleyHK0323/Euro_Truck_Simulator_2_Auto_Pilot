@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Wait for ETS2 to activate its input device before accepting a driving command. Deactivation cancels the previous authorization, including when the game reactivates the device between two control checks. Neutral commands remain available during setup. (Edited by: OpenAI-Codex_native_readiness, OpenAI-Codex)
+
 - Recover a moved ETS2 installation at desktop startup when Steam lists one valid copy. A working custom game folder takes precedence. (Edited by: OpenAI-Codex)
 
 - On loss of the verified game or control connection, offer the same setup button to retry. The next registration uses fresh three-axis readings. A brief gap in axis readings alone clears the movement checks while the control connection remains registered. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)

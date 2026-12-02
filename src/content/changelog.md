@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Show **Done** in game setup after ETS2 reports the steering and both pedal movements during the current check. If the readings expire as the player selects **Done**, the panel stays open. Players can skip an incomplete check and reopen it with Ctrl+Shift+F9. A reported loss of game focus clears the check. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)
+
+- Verify the ETS2 executable before creating the connector directory. The installed Windows helpers now distinguish an invalid game folder from a valid installation with nothing to remove. (Edited by: OpenAI-Codex)
+
 - When Setup detects a missing or damaged connector package, it now directs the player to repair the app with Windows Installer or reinstall the matching official MSI. Install and Remove both stop before changing the game files. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)
 
 - Exercise the installed desktop's Setup buttons during Windows packaging, including cancelling removal, replacing an older connector and checking the original backup. (Edited by: OpenAI-Codex_desktop_review, OpenAI-Codex)

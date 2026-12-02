@@ -9,6 +9,10 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     [string]::IsNullOrWhiteSpace($env:ETS2AP_SMOKE_GAME)) {
     throw 'This check requires the isolated GitHub-hosted Windows package job.'
 }
+if ($PSBoundParameters.ContainsKey('WindowPid') -and $PSVersionTable.PSEdition -eq 'Desktop') {
+    # Load inbox cmdlets from the observer's Windows PowerShell installation.
+    $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+}
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'The desktop connector check requires an already elevated runner.'

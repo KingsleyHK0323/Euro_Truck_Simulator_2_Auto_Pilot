@@ -14,7 +14,7 @@ const { locale } = Astro.props;
 const sections = [
   { title: t("docs.overviewHeading", locale), body: t("docs.overviewBody", locale), state: t("label.inDevelopment", locale) },
   { title: t("docs.requirementsHeading", locale), body: t("docs.requirementsBody", locale), state: t("label.planned", locale) },
-  { title: t("docs.installHeading", locale), body: t("docs.installBody", locale), href: communityLinks.latestRelease, state: t("label.inDevelopment", locale) },
+  { title: t("docs.installHeading", locale), body: t("docs.installBody", locale), href: communityLinks.latestRelease, state: t("label.available", locale) },
   { title: t("docs.troubleshootingHeading", locale), body: t("docs.troubleshootingBody", locale), state: t("label.planned", locale) },
 ];
 ---

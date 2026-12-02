@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Give the Windows desktop executable and assembly a file version that increases from the v0.0.3 installation. During upgrade checks, compare installed desktop and Python files with the build used to create the MSI. (Edited by: OpenAI-Codex, OpenAI-Codex_Source_Code)
+
+- Hide the setup overlay if ETS2 loses foreground focus while a control reading is being displayed. (Edited by: OpenAI-Codex_desktop_review)
+
 - Show which steering and pedal movements ETS2 has reported during control setup. Each check begins with all three axes at rest and uses fresh observations from the same game and desktop connection. (Edited by: OpenAI-Codex_desktop_review)
 
 - Add a Windows Installer upgrade check from the published v0.0.3 MSI. A manual candidate build can verify the old product was removed and that the new product, desktop and offline connector work together. (Edited by: OpenAI-Codex_Source_Code)

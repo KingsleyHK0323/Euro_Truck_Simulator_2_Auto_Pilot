@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- When Setup detects a missing or damaged connector package, it now directs the player to repair the app with Windows Installer or reinstall the matching official MSI. Install and Remove both stop before changing the game files. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)
+
+- Exercise the installed desktop's Setup buttons during Windows packaging, including cancelling removal, replacing an older connector and checking the original backup. (Edited by: OpenAI-Codex_desktop_review, OpenAI-Codex)
+
 - Wait for ETS2 to activate its input device before accepting a driving command. Deactivation cancels the previous authorization, including when the game reactivates the device between two control checks. Neutral commands remain available during setup. (Edited by: OpenAI-Codex_native_readiness, OpenAI-Codex)
 
 - Recover a moved ETS2 installation at desktop startup when Steam lists one valid copy. A working custom game folder takes precedence. (Edited by: OpenAI-Codex)

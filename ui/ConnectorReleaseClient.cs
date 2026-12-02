@@ -11,7 +11,32 @@ using Microsoft.Win32;
 
 namespace ETS2AP.Ui;
 
-internal sealed record DownloadedConnectorPackage(string Version, string Sha256, byte[] Archive);
+internal sealed class InstalledConnectorRepairException(string message, Exception? cause = null)
+    : IOException(message, cause)
+{
+    internal const int ExitCode = 14;
+}
+
+internal sealed record DownloadedConnectorPackage(string Version, string Sha256, byte[] Archive)
+{
+    internal bool FromMsi { get; init; }
+
+    internal IReadOnlyDictionary<string, byte[]> ReadVerifiedFiles()
+    {
+        try
+        {
+            if (Sha256.Length != 64 || !Sha256.All(Uri.IsHexDigit) ||
+                !CryptographicOperations.FixedTimeEquals(SHA256.HashData(Archive), Convert.FromHexString(Sha256)))
+                throw new InvalidDataException("Connector package digest is invalid.");
+            return ConnectorPackage.ReadValidated(Archive, Version);
+        }
+        catch (Exception error) when (FromMsi && error is (InvalidDataException or IOException or FormatException))
+        {
+            // This validation only touches package bytes, never files in the selected game folder.
+            throw new InstalledConnectorRepairException("The installed connector package failed verification.", error);
+        }
+    }
+}
 
 internal sealed class ConnectorReleaseClient
 {
@@ -33,13 +58,26 @@ internal sealed class ConnectorReleaseClient
             return await new ConnectorReleaseClient(DefaultClient, version).DownloadMatchingAsync(cancellationToken)
                 .ConfigureAwait(false);
         if (source.Value != "msi-v1")
-            throw new InvalidDataException("Unsupported installed connector package source.");
+            throw new InstalledConnectorRepairException("Unsupported installed connector package source.");
 
+        try
+        {
+            return await ReadInstalledPackageAsync(version, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new InstalledConnectorRepairException("The installed connector package or its registration is invalid.", error);
+        }
+    }
+
+    private static async Task<DownloadedConnectorPackage> ReadInstalledPackageAsync(string version, CancellationToken cancellationToken)
+    {
         using RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using RegistryKey key = machine.OpenSubKey(@"Software\Kingsley\ETS2 Auto Pilot")
             ?? throw new InvalidDataException("Installed connector registration is missing.");
         string RegisteredString(string name) =>
-            key.GetValueKind(name) == RegistryValueKind.String && key.GetValue(name) is string value
+            key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames) is string value &&
+            key.GetValueKind(name) == RegistryValueKind.String
                 ? value : throw new InvalidDataException($"Invalid installed connector registration: {name}.");
 
         string root = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
@@ -58,7 +96,7 @@ internal sealed class ConnectorReleaseClient
             .ConfigureAwait(false);
         if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(archive), Convert.FromHexString(digest)))
             throw new InvalidDataException("Installed connector ZIP does not match its registered SHA-256.");
-        return new DownloadedConnectorPackage(version, digest, archive);
+        return new DownloadedConnectorPackage(version, digest, archive) { FromMsi = true };
     }
 
     internal ConnectorReleaseClient(HttpClient client, string version)

@@ -134,6 +134,7 @@ public static class Strings
     public static string ConnectorInstallElevationPrompt => Get(nameof(ConnectorInstallElevationPrompt));
     public static string ConnectorInstallSuccess => Get(nameof(ConnectorInstallSuccess));
     public static string ConnectorInstallFailed => Get(nameof(ConnectorInstallFailed));
+    public static string ConnectorRepairRequired => Get(nameof(ConnectorRepairRequired));
     public static string ConnectorInstallCancelled => Get(nameof(ConnectorInstallCancelled));
     public static string ConnectorGameMustBeClosed => Get(nameof(ConnectorGameMustBeClosed));
     public static string ServiceUnavailable => Get(nameof(ServiceUnavailable));

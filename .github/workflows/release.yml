@@ -1,5 +1,6 @@
 # Edited by: Anthropic-Claude_Code
 # Edited by: OpenAI-Codex_Responsible: Source_Code
+# Edited by: OpenAI-Codex_desktop_review
 # Builds release assets on Windows and publishes only pushed stable tags.
 name: Release
 
@@ -267,14 +268,17 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: ./packaging/windows/check-msi-upgrade.ps1 -Phase VerifyUpgrade
       - name: Exercise installed connector helpers offline
+        id: connector_check
         timeout-minutes: 5
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: ./packaging/windows/check-installed-connector.ps1
       - name: Observe the installed desktop and its bundled Python service
-        timeout-minutes: 4
+        timeout-minutes: 5
         shell: pwsh
+        env:
+          ETS2AP_SMOKE_GAME: ${{ steps.connector_check.outputs.game }}
         run: ./packaging/windows/check-installed-desktop.ps1
       - name: Summarize installation failure before cleanup
         if: failure() && steps.msi_logs.outcome == 'success'

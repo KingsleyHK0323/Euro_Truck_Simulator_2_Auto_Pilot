@@ -1,8 +1,59 @@
 # Edited by: OpenAI-Codex_Responsible: Source_Code
 # Edited by: OpenAI-Codex_Source_Code
+# Edited by: OpenAI-Codex_desktop_review
 param([int]$WindowPid, [long]$WindowStartTicks)
 
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:RUNNER_OS -ne 'Windows' -or [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP) -or
+    [string]::IsNullOrWhiteSpace($env:ETS2AP_SMOKE_GAME)) {
+    throw 'This check requires the isolated GitHub-hosted Windows package job.'
+}
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'The desktop connector check requires an already elevated runner.'
+}
+
+function Assert-RegularPath([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    while ($null -ne $item) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected reparse point: $item" }
+        if ($item -is [IO.FileInfo]) { $item = $item.Directory } else { $item = $item.Parent }
+    }
+}
+
+$tempRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd([char[]]@('\', '/'))
+$game = [IO.Path]::GetFullPath($env:ETS2AP_SMOKE_GAME).TrimEnd([char[]]@('\', '/'))
+$gameName = [IO.Path]::GetFileName($game)
+if ([IO.Path]::GetDirectoryName($game) -ine $tempRoot -or
+    $gameName -cnotmatch '\AETS2AP-connector-[0-9a-f]{32}\z') {
+    throw 'The synthetic game must be the direct runner-temp child from the connector check.'
+}
+$marker = Join-Path $game '.ets2ap-ci-owned'
+$win64 = Join-Path $game 'bin\win_x64'
+$plugins = Join-Path $win64 'plugins'
+$gameExe = Join-Path $win64 'eurotrucks2.exe'
+$active = Join-Path $plugins 'ets2ap_plugin.dll'
+$sentinel = Join-Path $plugins 'other-plugin.dll'
+$builtDll = Join-Path $PSScriptRoot '..\..\build\native\plugin\Release\ets2ap_plugin.dll'
+foreach ($path in @($game, $marker, $win64, $plugins, $gameExe, $sentinel, $builtDll)) {
+    Assert-RegularPath $path
+}
+if ([IO.File]::ReadAllText($marker) -cne $gameName -or
+    [BitConverter]::ToString([IO.File]::ReadAllBytes($gameExe)) -cne '4D-5A' -or
+    [IO.File]::ReadAllText($sentinel) -cne 'Leave this unrelated plugin alone.' -or
+    (Test-Path -LiteralPath $active)) {
+    throw 'The synthetic game fixture differs from the expected connector-check state.'
+}
+$dllHash = (Get-FileHash -LiteralPath $builtDll -Algorithm SHA256).Hash
+$sentinelHash = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
+$disabledBefore = @(Get-ChildItem -LiteralPath $plugins -File -Force -Filter '*-ets2ap_plugin.dll.disabled')
+if ($disabledBefore.Count -ne 1 -or
+    (Get-FileHash -LiteralPath $disabledBefore[0].FullName -Algorithm SHA256).Hash -ne $dllHash) {
+    throw 'The connector-check removal fixture is missing or changed.'
+}
+Assert-RegularPath $disabledBefore[0].FullName
+
 $root = Join-Path $env:ProgramFiles 'ETS2 Auto Pilot'
 $exe = Join-Path $root 'ETS2AP.Ui.exe'
 $python = Join-Path $root 'runtime\python.exe'
@@ -10,6 +61,20 @@ $python = Join-Path $root 'runtime\python.exe'
 # Run UI Automation out of process so an unresponsive provider cannot block cleanup.
 if ($PSBoundParameters.ContainsKey('WindowPid')) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $uiaClient = [Windows.Automation.AutomationElement].Assembly.Location
+    $uiaTypes = ([Windows.Automation.AutomationElement]::AutomationIdProperty).GetType().Assembly.Location
+    Add-Type -ReferencedAssemblies @($uiaClient, $uiaTypes) -TypeDefinition @'
+using System;
+using System.Threading.Tasks;
+using System.Windows.Automation;
+public static class ETS2APDesktopAutomation
+{
+    public static Task Invoke(AutomationElement element)
+    {
+        return Task.Run(new Action(() => ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke()));
+    }
+}
+'@
     $ui = [Diagnostics.Process]::GetProcessById($WindowPid)
     if ($ui.StartTime.ToUniversalTime().Ticks -ne $WindowStartTicks -or $ui.MainModule.FileName -ine $exe) {
         throw 'Window process identity changed.'
@@ -24,6 +89,7 @@ if ($PSBoundParameters.ContainsKey('WindowPid')) {
     ))
     $scope = [Windows.Automation.TreeScope]::Descendants
     $stage = 'no main window handle was observed'
+    $observed = $false
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 35) {
         $ui.Refresh()
@@ -40,7 +106,8 @@ if ($PSBoundParameters.ContainsKey('WindowPid')) {
                     $issue = $window.FindFirst($scope, $reported)
                     if ($issue) {
                         Write-Output "Installed window PID $WindowPid displayed: $($issue.Current.Name)"
-                        exit 0
+                        $observed = $true
+                        break
                     }
                 }
             } catch [Windows.Automation.ElementNotAvailableException] {
@@ -49,7 +116,184 @@ if ($PSBoundParameters.ContainsKey('WindowPid')) {
         }
         Start-Sleep -Milliseconds 250
     }
-    throw "Installed desktop status unverified: $stage (session $($ui.SessionId), interactive=$([Environment]::UserInteractive))."
+    if (-not $observed) {
+        throw "Installed desktop status unverified: $stage (session $($ui.SessionId), interactive=$([Environment]::UserInteractive))."
+    }
+
+    function Find-ById($Parent, [string]$Id) {
+        $condition = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
+        return $Parent.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+    }
+    function Wait-ById($Parent, [string]$Id) {
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $element = Find-ById $Parent $Id
+            if ($element) { return $element }
+            Start-Sleep -Milliseconds 100
+        } while ($wait.Elapsed.TotalSeconds -lt 15)
+        throw "The installed window did not expose $Id."
+    }
+    function Wait-EnabledById($Parent, [string]$Id) {
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $element = Find-ById $Parent $Id
+            if ($element -and $element.Current.IsEnabled) { return $element }
+            Start-Sleep -Milliseconds 100
+        } while ($wait.Elapsed.TotalSeconds -lt 15)
+        throw "The installed window did not enable $Id."
+    }
+    function Invoke-Button($Button) {
+        if (-not $Button -or -not $Button.Current.IsEnabled -or $Button.Current.ProcessId -ne $WindowPid) {
+            throw 'The expected UI button is unavailable or belongs to another process.'
+        }
+        return [ETS2APDesktopAutomation]::Invoke($Button)
+    }
+    function Wait-Invocation($Task, [string]$Stage) {
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($Task.IsCompleted) { $Task.GetAwaiter().GetResult(); return }
+            Start-Sleep -Milliseconds 100
+        } while ($wait.Elapsed.TotalSeconds -lt 20)
+        throw "UI Automation invocation did not complete: $Stage."
+    }
+    function Wait-Status([string]$Expected) {
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        $last = '(not present)'
+        do {
+            $ui.Refresh()
+            if ($ui.HasExited) { throw 'Desktop exited during connector setup.' }
+            $element = Find-ById $window 'InstallStatus'
+            if ($element) {
+                $last = $element.Current.Name
+                if ($last -ceq $Expected) { return }
+            }
+            Start-Sleep -Milliseconds 100
+        } while ($wait.Elapsed.TotalSeconds -lt 25)
+        throw "Connector UI did not report the expected result; last status: $last"
+    }
+    function Wait-Confirmation() {
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        $desktopRoot = [Windows.Automation.AutomationElement]::RootElement
+        $processCondition = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ProcessIdProperty, $WindowPid)
+        $titleCondition = [Windows.Automation.PropertyCondition]::new($name, 'Game connector')
+        $windowCondition = [Windows.Automation.AndCondition]::new($processCondition, $titleCondition)
+        $body = [Windows.Automation.PropertyCondition]::new($name,
+            "Remove the connector for this app version? Matching official DLLs are moved to disabled backups in the plugins folder. Unrecognized or changed files are left untouched. Windows will request permission to verify and remove the connector.")
+        do {
+            $ui.Refresh()
+            if ($ui.HasExited) { throw 'Desktop exited before the confirmation was handled.' }
+            $dialogs = $desktopRoot.FindAll([Windows.Automation.TreeScope]::Children, $windowCondition)
+            foreach ($dialog in $dialogs) {
+                if ($dialog.FindFirst([Windows.Automation.TreeScope]::Descendants, $body)) { return $dialog }
+            }
+            Start-Sleep -Milliseconds 100
+        } while ($wait.Elapsed.TotalSeconds -lt 15)
+        throw 'The expected connector removal confirmation was not observed.'
+    }
+    function Confirm-Removal([bool]$Yes) {
+        $remove = Wait-EnabledById $window 'UninstallConnectorButton'
+        $invoke = Invoke-Button $remove
+        $dialog = Wait-Confirmation
+        $buttonId = if ($Yes) { '6' } else { '7' }
+        $buttonName = if ($Yes) { 'Yes' } else { 'No' }
+        $idCondition = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::AutomationIdProperty, $buttonId)
+        $nameCondition = [Windows.Automation.PropertyCondition]::new($name, $buttonName)
+        $choices = [Windows.Automation.OrCondition]::new($idCondition, $nameCondition)
+        $buttonType = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+        $choice = $dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.AndCondition]::new($buttonType, $choices))
+        $confirm = Invoke-Button $choice
+        Wait-Invocation $confirm "confirmation $buttonName"
+        Wait-Invocation $invoke 'remove connector'
+    }
+    function Assert-InstalledPlugin {
+        if (-not (Test-Path -LiteralPath $active -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $active -Algorithm SHA256).Hash -ne $dllHash -or
+            (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -ne $sentinelHash) {
+            throw 'The connector DLL or the unrelated plugin did not match the expected bytes.'
+        }
+    }
+    function Assert-DisabledPlugins([int]$ExpectedCount) {
+        $disabled = @(Get-ChildItem -LiteralPath $plugins -File -Force -Filter '*-ets2ap_plugin.dll.disabled')
+        if ((Test-Path -LiteralPath $active) -or $disabled.Count -ne $ExpectedCount -or
+            (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -ne $sentinelHash) {
+            throw 'Desktop removal changed an unrelated plugin or did not disable the connector.'
+        }
+        foreach ($file in $disabled) {
+            Assert-RegularPath $file.FullName
+            if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $dllHash) {
+                throw 'A disabled connector differs from the native build.'
+            }
+        }
+        return $disabled
+    }
+
+    $setup = Wait-EnabledById $window 'SetupNav'
+    $navigate = Invoke-Button $setup
+    Wait-Invocation $navigate 'open Setup'
+    $folder = Wait-ById $window 'GameFolderText'
+    $value = $folder.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    if ($value.Current.Value -ine $game) { throw 'Setup did not load the isolated synthetic game folder.' }
+    $install = Wait-EnabledById $window 'InstallConnectorButton'
+    $installAction = Invoke-Button $install
+    Wait-Status 'Connector installed. Your control bindings were not changed.'
+    Wait-Invocation $installAction 'install connector'
+    Assert-InstalledPlugin
+
+    Confirm-Removal $false
+    Assert-InstalledPlugin
+    $disabledOnCancel = @(Get-ChildItem -LiteralPath $plugins -File -Force -Filter '*-ets2ap_plugin.dll.disabled')
+    if ($disabledOnCancel.Count -ne 1 -or -not (Test-Path -LiteralPath $disabledBefore[0].FullName -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $disabledBefore[0].FullName -Algorithm SHA256).Hash -ne $dllHash) {
+        throw 'Cancelling removal changed a pre-existing disabled connector.'
+    }
+    Confirm-Removal $true
+    Wait-Status 'Verified connector files were moved to disabled backups in the plugins folder.'
+    $firstRemoval = @(Assert-DisabledPlugins 2)
+    if (-not (Test-Path -LiteralPath $disabledBefore[0].FullName -PathType Leaf)) {
+        throw 'The original disabled connector was not preserved.'
+    }
+
+    # The preceding removal message differs from installation success, so the next success cannot be stale.
+    $beforeUpdate = Find-ById $window 'InstallStatus'
+    if (-not $beforeUpdate -or $beforeUpdate.Current.Name -cne
+        'Verified connector files were moved to disabled backups in the plugins folder.') {
+        throw 'The update did not begin from the observed removal status.'
+    }
+    $backupsBeforeUpdate = @(Get-ChildItem -LiteralPath $win64 -Directory -Force -Filter 'ETS2AP_Backups_*')
+    if ($backupsBeforeUpdate.Count -ne 1) { throw 'The existing replacement backup was not found.' }
+    $oldBytes = [Text.Encoding]::ASCII.GetBytes('MZ-synthetic-ui-update')
+    $oldFile = [IO.File]::Open($active, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $oldFile.Write($oldBytes, 0, $oldBytes.Length) } finally { $oldFile.Dispose() }
+    $updateAction = Invoke-Button (Wait-EnabledById $window 'InstallConnectorButton')
+    Wait-Status 'Connector installed. Your control bindings were not changed.'
+    Wait-Invocation $updateAction 'update connector'
+    Assert-InstalledPlugin
+    $backupsAfterUpdate = @(Get-ChildItem -LiteralPath $win64 -Directory -Force -Filter 'ETS2AP_Backups_*')
+    $newBackups = @($backupsAfterUpdate | Where-Object { $_.FullName -ine $backupsBeforeUpdate[0].FullName })
+    if ($backupsAfterUpdate.Count -ne 2 -or $newBackups.Count -ne 1) {
+        throw 'The Setup update did not create exactly one new replacement backup.'
+    }
+    $updateBackup = Join-Path $newBackups[0].FullName 'ets2ap_plugin.dll'
+    Assert-RegularPath $updateBackup
+    if ([BitConverter]::ToString([IO.File]::ReadAllBytes($updateBackup)) -cne [BitConverter]::ToString($oldBytes)) {
+        throw 'The Setup update backup differs from the injected synthetic DLL.'
+    }
+
+    Confirm-Removal $true
+    Wait-Status 'Verified connector files were moved to disabled backups in the plugins folder.'
+    $finalRemoval = @(Assert-DisabledPlugins 3)
+    foreach ($file in $firstRemoval) {
+        if (-not (Test-Path -LiteralPath $file.FullName -PathType Leaf)) {
+            throw 'A previous disabled connector was not preserved by the second removal.'
+        }
+    }
+    Write-Output 'Installed Setup buttons installed, updated and removed the matching connector; backups, confirmation and unrelated plugin checks passed.'
+    exit 0
 }
 
 function Get-BundledChildren([Diagnostics.Process]$Desktop) {
@@ -84,11 +328,88 @@ function Stop-OwnedProcess([Diagnostics.Process]$Process) {
     }
 }
 
+function Assert-ChildNames([string]$Directory, [string[]]$Expected) {
+    Assert-RegularPath $Directory
+    $entries = @(Get-ChildItem -LiteralPath $Directory -Force)
+    if ($entries.Count -ne $Expected.Count) { throw "Unexpected fixture contents: $Directory" }
+    foreach ($entry in $entries) {
+        Assert-RegularPath $entry.FullName
+        if ($entry.Name -notin $Expected) { throw "Unexpected fixture entry: $($entry.FullName)" }
+    }
+}
+
+function Remove-VerifiedGameFixture {
+    # Recheck the absolute direct-child target and every entry before deleting test-owned files.
+    Assert-RegularPath $game
+    Assert-RegularPath $marker
+    if ([IO.Path]::GetDirectoryName($game) -ine $tempRoot -or
+        $gameName -cnotmatch '\AETS2AP-connector-[0-9a-f]{32}\z' -or
+        [IO.File]::ReadAllText($marker) -cne $gameName) { throw 'Fixture ownership changed.' }
+    $backups = @(Get-ChildItem -LiteralPath $win64 -Directory -Force -Filter 'ETS2AP_Backups_*')
+    $disabled = @(Get-ChildItem -LiteralPath $plugins -File -Force -Filter '*-ets2ap_plugin.dll.disabled')
+    if ($backups.Count -ne 2 -or $disabled.Count -ne 3) {
+        throw 'Fixture backup count or name changed.'
+    }
+    foreach ($backup in $backups) {
+        if ($backup.Name -cnotmatch '\AETS2AP_Backups_[0-9]{8}T[0-9]{9}Z_[0-9a-f]{32}\z') {
+            throw 'Fixture backup count or name changed.'
+        }
+        Assert-ChildNames $backup.FullName @('ets2ap_plugin.dll')
+    }
+    $backupDlls = @($backups | ForEach-Object { Join-Path $_.FullName 'ets2ap_plugin.dll' })
+    Assert-ChildNames $game @('.ets2ap-ci-owned', 'bin')
+    Assert-ChildNames (Join-Path $game 'bin') @('win_x64')
+    Assert-ChildNames $win64 @('eurotrucks2.exe', 'plugins', $backups[0].Name, $backups[1].Name)
+    Assert-ChildNames $plugins @('other-plugin.dll', $disabled[0].Name, $disabled[1].Name, $disabled[2].Name)
+    if ([BitConverter]::ToString([IO.File]::ReadAllBytes($gameExe)) -cne '4D-5A' -or
+        (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -ne $sentinelHash) {
+        throw 'Fixture bytes changed before cleanup.'
+    }
+    $backupContents = @($backupDlls | ForEach-Object { [IO.File]::ReadAllText($_) })
+    if ($backupContents -cnotcontains 'MZ-synthetic-old-connector' -or
+        $backupContents -cnotcontains 'MZ-synthetic-ui-update') { throw 'Fixture backup bytes changed before cleanup.' }
+    foreach ($file in $disabled) {
+        if ($file.Name -cnotmatch '\A\.ets2ap-removed-[0-9a-f]{32}-ets2ap_plugin\.dll\.disabled\z' -or
+            (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $dllHash) {
+            throw 'A disabled fixture connector changed before cleanup.'
+        }
+    }
+    foreach ($file in @($marker, $gameExe, $sentinel) + $backupDlls + @($disabled | ForEach-Object FullName)) {
+        [IO.File]::Delete($file)
+    }
+    foreach ($directory in @($plugins, $backups[0].FullName, $backups[1].FullName, $win64, (Join-Path $game 'bin'), $game)) {
+        [IO.Directory]::Delete($directory, $false)
+    }
+}
+
 $desktop = $null
 $service = $null
 $observer = $null
+$cleanupSafe = $true
+$settingsCreated = $false
+$settingsHash = $null
+$fixtureVerified = $false
+$localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+if ([string]::IsNullOrWhiteSpace($localAppData) -or -not [IO.Path]::IsPathRooted($localAppData)) {
+    throw 'Local application data is unavailable.'
+}
+Assert-RegularPath $localAppData
+$settingsDirectory = Join-Path $localAppData 'ETS2AP'
+$settingsFile = Join-Path $settingsDirectory 'ui-settings.json'
 $failures = [Collections.Generic.List[string]]::new()
 try {
+    if (Test-Path -LiteralPath $settingsDirectory) {
+        throw 'A pre-existing ETS2AP settings directory is not a test fixture; it will not be changed.'
+    }
+    $null = New-Item -ItemType Directory -Path $settingsDirectory -ErrorAction Stop
+    $settingsCreated = $true
+    Assert-RegularPath $settingsDirectory
+    $json = @{ Theme = 0; GameFolder = $game } | ConvertTo-Json -Compress
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($json)
+    $file = [IO.File]::Open($settingsFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
+    $settingsHash = (Get-FileHash -LiteralPath $settingsFile -Algorithm SHA256).Hash
+
     $desktop = Start-Process -FilePath $exe -WorkingDirectory $root -PassThru
     $null = $desktop.Handle
     Write-Output "Launched $exe (PID $($desktop.Id), session $($desktop.SessionId), interactive=$([Environment]::UserInteractive))."
@@ -110,8 +431,9 @@ try {
     $arguments = "-NoProfile -NonInteractive -Mta -File `"$PSCommandPath`" -WindowPid $($desktop.Id) -WindowStartTicks $($desktop.StartTime.ToUniversalTime().Ticks)"
     $observer = Start-Process -FilePath $powershell -ArgumentList $arguments -NoNewWindow -PassThru
     $null = $observer.Handle
-    if (-not $observer.WaitForExit(45000)) { throw 'UI Automation observer timed out; installed UI status unverified.' }
+    if (-not $observer.WaitForExit(180000)) { throw 'UI Automation observer timed out; installed UI status unverified.' }
     if ($observer.ExitCode -ne 0) { throw "Installed UI status check failed (observer exit $($observer.ExitCode))." }
+    $fixtureVerified = $true
     if ($service.HasExited -or $desktop.HasExited) { throw 'Desktop or captured Python exited before shutdown.' }
     $desktop.Refresh()
     if (-not $desktop.CloseMainWindow() -or -not $desktop.WaitForExit(15000)) {
@@ -125,15 +447,37 @@ try {
     $failures.Add($_.Exception.Message)
 } finally {
     foreach ($process in @($observer, $desktop, $service)) {
-        try { Stop-OwnedProcess $process } catch { $failures.Add($_.Exception.Message) }
+        try { Stop-OwnedProcess $process } catch { $cleanupSafe = $false; $failures.Add($_.Exception.Message) }
     }
     if ($desktop) {
         try {
             foreach ($orphan in (Get-BundledChildren $desktop)) {
                 $failures.Add("Bundled Python PID $($orphan.Id) survived desktop shutdown.")
-                try { Stop-OwnedProcess $orphan } catch { $failures.Add($_.Exception.Message) }
+                try { Stop-OwnedProcess $orphan } catch { $cleanupSafe = $false; $failures.Add($_.Exception.Message) }
                 finally { $orphan.Dispose() }
             }
+        } catch { $cleanupSafe = $false; $failures.Add($_.Exception.Message) }
+    }
+    if ($settingsCreated) {
+        try {
+            if (-not $cleanupSafe) { throw 'A test process could not be retired; preserving test settings.' }
+            Assert-RegularPath $settingsDirectory
+            if (Test-Path -LiteralPath $settingsFile) {
+                Assert-RegularPath $settingsFile
+                if (-not $settingsHash -or (Get-FileHash -LiteralPath $settingsFile -Algorithm SHA256).Hash -ne $settingsHash) {
+                    throw 'Test settings changed; preserving them for inspection.'
+                }
+                [IO.File]::Delete($settingsFile)
+            }
+            [IO.Directory]::Delete($settingsDirectory, $false)
+        } catch { $failures.Add($_.Exception.Message) }
+    }
+    if ($fixtureVerified) {
+        try {
+            if (-not $cleanupSafe -or -not $desktop.HasExited -or -not $service.HasExited -or -not $observer.HasExited) {
+                throw 'A test process is still running; preserving the synthetic game fixture.'
+            }
+            Remove-VerifiedGameFixture
         } catch { $failures.Add($_.Exception.Message) }
     }
     foreach ($process in @($observer, $desktop, $service)) {

@@ -127,6 +127,7 @@
   <data name="ConnectorInstallElevationPrompt" xml:space="preserve"><value>Windows will ask for permission, then verify and install the matching connector.</value></data>
   <data name="ConnectorInstallSuccess" xml:space="preserve"><value>Connector installed. Your control bindings were not changed.</value></data>
   <data name="ConnectorInstallFailed" xml:space="preserve"><value>Connector installation failed. Check the game folder and permissions, then try again.</value></data>
+  <data name="ConnectorRepairRequired" xml:space="preserve"><value>The app's installed connector package is missing or failed verification. Use Windows Installer to repair ETS2 Auto Pilot or reinstall the official MSI for this app version, then try again.</value></data>
   <data name="ConnectorInstallCancelled" xml:space="preserve"><value>Connector installation was cancelled.</value></data>
   <data name="ConnectorGameMustBeClosed" xml:space="preserve"><value>Close Euro Truck Simulator 2 before installing or removing the connector.</value></data>
   <data name="ServiceUnavailable" xml:space="preserve"><value>The control service is not included in this build.</value></data>

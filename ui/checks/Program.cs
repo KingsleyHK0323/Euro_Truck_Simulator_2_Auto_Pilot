@@ -89,6 +89,7 @@ internal static class Program
             ("Connector release metadata", CheckConnectorReleaseMetadata),
             ("Connector release download", CheckConnectorReleaseDownload),
             ("Connector archive validation", CheckConnectorArchiveValidation),
+            ("Installed connector repair result", CheckInstalledConnectorRepair),
             ("Connector install directory lock", CheckConnectorInstallDirectoryLock),
             ("Connector install transaction", CheckConnectorInstallTransaction),
             ("Verified connector removal", ConnectorUninstallChecks.Run),
@@ -614,6 +615,33 @@ internal static class Program
             "A package containing a traversal path was accepted.");
         Require(RejectPackage(BuildConnectorArchive("1.2.3-beta.1", name: "untrusted.dll"), "1.2.3-beta.1"),
             "A package containing an unapproved DLL name was accepted.");
+    }
+
+    private static void CheckInstalledConnectorRepair()
+    {
+        const string version = "1.2.3";
+        static DownloadedConnectorPackage Package(byte[] bytes) =>
+            new("1.2.3", Convert.ToHexString(SHA256.HashData(bytes)), bytes);
+        var valid = Package(BuildConnectorArchive(version));
+        Require((valid with { FromMsi = true }).ReadVerifiedFiles().ContainsKey("ets2ap_plugin.dll"),
+            "A valid installed package should pass the same manifest and DLL checks.");
+
+        var badPackages = new[] {
+            valid with { Sha256 = new string('0', 64) },
+            valid with { Version = "1.2.4" },
+            Package([0x50, 0x4b]),
+            Package(BuildConnectorArchive(version, declaredHash: new string('0', 64)))
+        };
+        foreach (var bad in badPackages)
+        {
+            foreach (bool fromMsi in new[] { true, false })
+            {
+                try { (bad with { FromMsi = fromMsi }).ReadVerifiedFiles(); }
+                catch (InstalledConnectorRepairException) when (fromMsi) { continue; }
+                catch (InvalidDataException) when (!fromMsi) { continue; }
+                throw new InvalidOperationException("A rejected package must report the failure for its source.");
+            }
+        }
     }
 
     private static void CheckConnectorReleaseDownload()

@@ -54,6 +54,7 @@ internal static class ConnectorUninstaller
             return RemoveVerifiedPackage(args[1], package, ConnectorInstaller.IsGameRunning);
         }
         catch (IncompleteRollbackException) { return IncompleteRollbackExitCode; }
+        catch (InstalledConnectorRepairException) { return InstalledConnectorRepairException.ExitCode; }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             ArgumentException or CryptographicException or InvalidOperationException or Win32Exception or
             HttpRequestException or TaskCanceledException or AggregateException or System.Security.SecurityException)
@@ -65,10 +66,7 @@ internal static class ConnectorUninstaller
     internal static int RemoveVerifiedPackage(string gameFolder, DownloadedConnectorPackage package,
         Func<bool> isGameRunning)
     {
-        if (package.Sha256.Length != 64 || package.Sha256.Any(character => !Uri.IsHexDigit(character)) ||
-            !CryptographicOperations.FixedTimeEquals(SHA256.HashData(package.Archive), Convert.FromHexString(package.Sha256)))
-            throw new InvalidDataException("Connector package digest is invalid.");
-        IReadOnlyDictionary<string, byte[]> expected = ConnectorPackage.ReadValidated(package.Archive, package.Version);
+        IReadOnlyDictionary<string, byte[]> expected = package.ReadVerifiedFiles();
         string gameRoot = Path.GetFullPath(gameFolder);
         string win64 = Path.Combine(gameRoot, "bin", "win_x64");
         string pluginDirectory = Path.Combine(win64, "plugins");

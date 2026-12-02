@@ -57,6 +57,7 @@ internal static class ConnectorInstaller
         {
             return GameRunningExitCode;
         }
+        catch (InstalledConnectorRepairException) { return InstalledConnectorRepairException.ExitCode; }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             ArgumentException or CryptographicException or InvalidOperationException or Win32Exception or
             HttpRequestException or TaskCanceledException or AggregateException or System.Security.SecurityException)
@@ -79,15 +80,7 @@ internal static class ConnectorInstaller
         Func<bool> isGameRunning)
     {
         string gameRoot = Path.GetFullPath(gameFolder);
-        if (package.Sha256.Length != 64 || package.Sha256.Any(character => !Uri.IsHexDigit(character)))
-            throw new InvalidDataException("Connector ZIP digest is invalid.");
-
-        string packageHash = Convert.ToHexString(SHA256.HashData(package.Archive)).ToLowerInvariant();
-        if (!CryptographicOperations.FixedTimeEquals(
-            Convert.FromHexString(packageHash), Convert.FromHexString(package.Sha256)))
-            throw new InvalidDataException("Connector ZIP digest verification failed.");
-
-        IReadOnlyDictionary<string, byte[]> files = ConnectorPackage.ReadValidated(package.Archive, package.Version);
+        IReadOnlyDictionary<string, byte[]> files = package.ReadVerifiedFiles();
 
         string pluginDirectory = Path.Combine(gameRoot, "bin", "win_x64", "plugins");
         using DirectoryTreeLease directoryLease = DirectoryTreeLease.Acquire(pluginDirectory, createLeaf: true);

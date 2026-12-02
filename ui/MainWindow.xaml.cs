@@ -242,6 +242,7 @@ public partial class MainWindow : Window
             InstallStatus.Text = result switch
             {
                 0 => Strings.ConnectorInstallSuccess,
+                InstalledConnectorRepairException.ExitCode => Strings.ConnectorRepairRequired,
                 ConnectorInstaller.GameRunningExitCode => Strings.ConnectorGameMustBeClosed,
                 _ => Strings.ConnectorInstallFailed
             };
@@ -294,6 +295,7 @@ public partial class MainWindow : Window
             InstallStatus.Text = result switch
             {
                 0 => Strings.ConnectorUninstallSuccess,
+                InstalledConnectorRepairException.ExitCode => Strings.ConnectorRepairRequired,
                 ConnectorInstaller.GameRunningExitCode => Strings.ConnectorGameMustBeClosed,
                 ConnectorUninstaller.UnverifiedFilesExitCode => Strings.ConnectorUninstallUnverified,
                 ConnectorUninstaller.NothingInstalledExitCode => Strings.ConnectorUninstallAbsent,

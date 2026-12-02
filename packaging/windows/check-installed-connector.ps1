@@ -1,5 +1,6 @@
 # Edited by: OpenAI-Codex_Responsible: Source_Code
 # Edited by: OpenAI-Codex_Source_Code
+# Edited by: OpenAI-Codex_desktop_review
 [CmdletBinding()]
 param()
 
@@ -7,7 +8,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:RUNNER_OS -ne 'Windows' -or ![Environment]::Is64BitProcess -or
-    [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP) -or
+    [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP) -or [string]::IsNullOrWhiteSpace($env:GITHUB_OUTPUT) -or
     $env:RELEASE_VERSION -notmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\z') {
     throw 'This check requires the GitHub-hosted Windows package job.'
 }
@@ -55,6 +56,12 @@ foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {
 $game = Join-Path $env:RUNNER_TEMP ("ETS2AP-connector-" + [Guid]::NewGuid().ToString('N'))
 if (Test-Path -LiteralPath $game) { throw 'Synthetic game folder already exists.' }
 [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($game), $acl)
+$ownerMarker = Join-Path $game '.ets2ap-ci-owned'
+$markerFile = [IO.File]::Open($ownerMarker, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+try {
+    $markerBytes = [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFileName($game))
+    $markerFile.Write($markerBytes, 0, $markerBytes.Length)
+} finally { $markerFile.Dispose() }
 $win64 = Join-Path $game 'bin\win_x64'
 $plugins = [IO.Directory]::CreateDirectory((Join-Path $win64 'plugins')).FullName
 Assert-RegularPath $plugins
@@ -107,8 +114,8 @@ function Assert-OriginalBackup {
 }
 Assert-OriginalBackup
 function Assert-Rejected {
-    Invoke-InstalledHelper install 1
-    Invoke-InstalledHelper uninstall 1
+    Invoke-InstalledHelper install 14
+    Invoke-InstalledHelper uninstall 14
     if ((Get-FileHash -LiteralPath $active).Hash -ne $dllHash) { throw 'Rejected input changed the installed DLL.' }
 }
 try {
@@ -150,4 +157,6 @@ if ((Test-Path -LiteralPath $active) -or $disabled.Count -ne 1 -or
 }
 Invoke-InstalledHelper uninstall 12
 Assert-OriginalBackup
+if ($game -match '[\r\n]') { throw 'Synthetic game path cannot be exported.' }
+[IO.File]::AppendAllText($env:GITHUB_OUTPUT, "game=$game`n", [Text.UTF8Encoding]::new($false))
 Write-Output "Installed $version helpers passed offline install, reinstall, replacement with backup, digest/version rejection and removal."

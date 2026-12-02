@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Recover a moved ETS2 installation at desktop startup when Steam lists one valid copy. A working custom game folder takes precedence. (Edited by: OpenAI-Codex)
+
+- On loss of the verified game or control connection, offer the same setup button to retry. The next registration uses fresh three-axis readings. A brief gap in axis readings alone clears the movement checks while the control connection remains registered. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)
+
 - Recheck the original driving command before every steering, accelerator and brake event. When the command expires or returns to neutral between two axes, the remaining axes in that frame stay neutral. A normal update starts on the next frame. (Edited by: OpenAI-Codex_native_readiness, OpenAI-Codex)
 
 - Give the Windows desktop executable and assembly a file version that increases from the v0.0.3 installation. During upgrade checks, compare installed desktop and Python files with the build used to create the MSI. (Edited by: OpenAI-Codex, OpenAI-Codex_Source_Code)

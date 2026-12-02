@@ -118,6 +118,27 @@ ETS2AP_TEST(InputPluginRechecksCachedFrameTimeBeforeEveryEvent) {
     }
 }
 
+// Edited by: OpenAI-Codex_native_readiness
+ETS2AP_TEST(InputPluginRetainsFreshFrameAcrossOrdinaryCommandUpdate) {
+    FrameTestSdk sdk;
+    ets2ap::plugin::InputPlugin plugin;
+    std::uint64_t now_ns = 1'000'000'000ULL;
+    ets2ap::plugin::InputPluginOptions options{};
+    options.now_ns = [&] { return std::optional{now_ns}; };
+    const auto initialized = plugin.Init(SCS_INPUT_VERSION_1_00, sdk.Params(), options);
+    CHECK_EQ(initialized, SCS_RESULT_ok);
+    if (initialized != SCS_RESULT_ok || !sdk.device.input_event_callback) return;
+    CHECK(plugin.SetCommand({0.25f, 0.7f, 0.0f, true, now_ns}));
+    ExpectEvent(sdk, SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame, 0, 0.25f);
+    ++now_ns;
+    CHECK(plugin.SetCommand({0.5f, 0.1f, 0.0f, true, now_ns}));
+    ExpectEvent(sdk, 0, 1, 0.7f);
+    ExpectEvent(sdk, 0, 2, 0.0f);
+    ExpectEvent(sdk, SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame, 0, 0.5f);
+    ExpectEvent(sdk, 0, 1, 0.1f);
+    plugin.Shutdown();
+}
+
 // The mock SDK permits registration again; actual game-side reinitialization is unverified.
 ETS2AP_TEST(InputPluginAllowsNormalSameObjectRestartWithMockSdk) {
     FrameTestSdk sdk;

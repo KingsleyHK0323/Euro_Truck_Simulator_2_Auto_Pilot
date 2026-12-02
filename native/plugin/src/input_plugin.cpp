@@ -71,6 +71,7 @@ scs_result_t InputPlugin::Init(scs_u32_t version, const scs_input_init_params_t*
     Neutralize();
     next_input_index_ = 0;
     frame_command_ = 0;
+    last_event_ns_ = 0;
     frame_neutral_latched_ = true;
 
     device_.name = "ets2ap_autopilot";
@@ -119,10 +120,10 @@ bool InputPlugin::SetCommand(const InputCommand& command) noexcept {
             return false;
         }
 
-        forced_neutral_.store(true, std::memory_order_release);
         auto effective = command;
         if (effective.brake > 0.0f) effective.throttle = 0.0f;
         revision_.fetch_add(1, std::memory_order_acq_rel);
+        if (!command.engaged) neutral_generation_.fetch_add(1, std::memory_order_acq_rel);
         packed_command_.store(Pack(effective), std::memory_order_release);
         command_timestamp_ns_.store(command.timestamp_ns, std::memory_order_release);
         last_command_timestamp_ns_ = command.timestamp_ns;
@@ -131,6 +132,7 @@ bool InputPlugin::SetCommand(const InputCommand& command) noexcept {
         return true;
     } catch (...) {
         forced_neutral_.store(true, std::memory_order_release);
+        neutral_generation_.fetch_add(1, std::memory_order_acq_rel);
         return false;
     }
 }
@@ -149,36 +151,34 @@ void InputPlugin::Neutralize() noexcept {
         std::lock_guard lock(writer_mutex_);
         NeutralizeLocked();
     } catch (...) {
-        // The atomic fail-safe keeps the callback output neutral if locking fails.
+        neutral_generation_.fetch_add(1, std::memory_order_acq_rel);
     }
 }
 
 void InputPlugin::NeutralizeLocked() noexcept {
     revision_.fetch_add(1, std::memory_order_acq_rel);
+    neutral_generation_.fetch_add(1, std::memory_order_acq_rel);
     packed_command_.store(0, std::memory_order_release);
     command_timestamp_ns_.store(0, std::memory_order_release);
     revision_.fetch_add(1, std::memory_order_release);
 }
 
-std::uint64_t InputPlugin::ReadPackedCommand() const noexcept {
-    if (!initialized_.load(std::memory_order_acquire)) return 0;
-    if (forced_neutral_.load(std::memory_order_acquire)) return 0;
+void InputPlugin::CaptureFrame() noexcept {
+    frame_command_ = 0;
+    if (!initialized_.load(std::memory_order_acquire)) return;
+    if (forced_neutral_.load(std::memory_order_acquire)) return;
     const auto before = revision_.load(std::memory_order_acquire);
-    if ((before & 1ULL) != 0) return 0;
+    if ((before & 1ULL) != 0) return;
     const auto packed = packed_command_.load(std::memory_order_acquire);
     const auto timestamp = command_timestamp_ns_.load(std::memory_order_acquire);
+    const auto generation = neutral_generation_.load(std::memory_order_acquire);
     const auto after = revision_.load(std::memory_order_acquire);
     if (before != after || (after & 1ULL) != 0 ||
-        forced_neutral_.load(std::memory_order_acquire)) return 0;
-    if ((packed & (1ULL << kEngagedShift)) == 0) return 0;
-    try {
-        const auto now = options_.now_ns ? options_.now_ns() : std::nullopt;
-        if (!now || timestamp == 0 || timestamp > *now || *now - timestamp > kCommandTimeoutNs)
-            return 0;
-    } catch (...) {
-        return 0;
-    }
-    return packed;
+        forced_neutral_.load(std::memory_order_acquire)) return;
+    if ((packed & (1ULL << kEngagedShift)) == 0 || timestamp == 0) return;
+    frame_timestamp_ns_ = timestamp;
+    frame_generation_ = generation;
+    frame_command_ = packed;
 }
 
 std::uint64_t InputPlugin::Pack(const InputCommand& command) noexcept {
@@ -223,14 +223,24 @@ SCSAPI_RESULT InputPlugin::OnInputEvent(scs_input_event_t* event_info, scs_u32_t
     if (!plugin || !event_info) return SCS_RESULT_not_found;
     if (flags & SCS_INPUT_EVENT_CALLBACK_FLAG_first_in_frame) {
         plugin->next_input_index_ = 0;
-        plugin->frame_command_ = plugin->ReadPackedCommand();
+        plugin->CaptureFrame();
         plugin->frame_neutral_latched_ = plugin->frame_command_ == 0;
     }
     if (plugin->next_input_index_ >= kInputs.size()) return SCS_RESULT_not_found;
 
     const auto index = plugin->next_input_index_++;
-    if (plugin->forced_neutral_.load(std::memory_order_acquire))
-        plugin->frame_neutral_latched_ = true;
+    if (!plugin->frame_neutral_latched_) {
+        const auto event_time = plugin->NowNs();
+        if (!event_time || *event_time < plugin->last_event_ns_ ||
+            *event_time < plugin->frame_timestamp_ns_ ||
+            *event_time - plugin->frame_timestamp_ns_ > kCommandTimeoutNs ||
+            plugin->forced_neutral_.load(std::memory_order_acquire) ||
+            plugin->frame_generation_ != plugin->neutral_generation_.load(std::memory_order_acquire)) {
+            plugin->frame_neutral_latched_ = true;
+        } else {
+            plugin->last_event_ns_ = *event_time;
+        }
+    }
     const auto packed = plugin->frame_neutral_latched_ ? 0 : plugin->frame_command_;
     const auto now = packed != 0 ? plugin->Unpack(packed) : InputCommand{};
     event_info->input_index = index;

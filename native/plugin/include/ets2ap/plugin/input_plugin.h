@@ -38,7 +38,7 @@ private:
     static SCSAPI_RESULT OnInputEvent(scs_input_event_t* event_info, scs_u32_t flags,
                                       scs_context_t context) noexcept;
     void NeutralizeLocked() noexcept;
-    std::uint64_t ReadPackedCommand() const noexcept;
+    void CaptureFrame() noexcept;
     static std::uint64_t Pack(const InputCommand& command) noexcept;
     static InputCommand Unpack(std::uint64_t packed) noexcept;
 
@@ -49,10 +49,14 @@ private:
     std::atomic<std::uint64_t> revision_{0};
     std::atomic<std::uint64_t> packed_command_{0};
     std::atomic<std::uint64_t> command_timestamp_ns_{0};
+    std::atomic<std::uint64_t> neutral_generation_{0};
     std::atomic<bool> forced_neutral_{true};
     std::atomic<bool> initialized_{false};
     scs_u32_t next_input_index_{};
     std::uint64_t frame_command_{};
+    std::uint64_t frame_timestamp_ns_{};
+    std::uint64_t frame_generation_{};
+    std::uint64_t last_event_ns_{};
     bool frame_neutral_latched_{};
     std::uint64_t last_command_timestamp_ns_{};
 };

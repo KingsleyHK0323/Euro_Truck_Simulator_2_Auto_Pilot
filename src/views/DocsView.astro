@@ -40,6 +40,7 @@ const sections = [
                   <li><a href={`${communityLinks.releases}/download/${previewTag}/${name}`}>{name}</a></li>
                 ))}
               </ul>
+              <p><a href={`${communityLinks.github}/blob/Source_Code/README.md#v003-preview`} hreflang="en">{t("docs.installHeading", locale)} · {previewTag} · README (EN)</a></p>
               <p><a href={localePath(locale, "changelog/")}>{t("status.changelogLink", locale)}</a></p>
             </>
           )}

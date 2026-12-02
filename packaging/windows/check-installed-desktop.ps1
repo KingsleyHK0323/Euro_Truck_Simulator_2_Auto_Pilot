@@ -87,7 +87,13 @@ public static class ETS2APDesktopAutomation
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr hwnd, int index);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, UIntPtr capacity, [Out] StringBuilder text, uint flags, uint timeout, out UIntPtr result);
-    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr child);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindow visit, IntPtr state);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
+    private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
 
     public static IntPtr FindConfirmation(IntPtr owner, uint expectedPid, out string stage)
     {
@@ -143,6 +149,88 @@ public static class ETS2APDesktopAutomation
     public static Task Invoke(AutomationElement element)
     {
         return Task.Run(new Action(() => ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke()));
+    }
+
+    private static int VirtualChoiceId(string id, string name)
+    {
+        int byId = id == "6" ? 6 : id == "7" ? 7 : 0;
+        name = (name ?? "").TrimStart('&');
+        int byName = name == "Yes" ? 6 : name == "No" ? 7 : 0;
+        int numeric;
+        if (byId == 0 && Int32.TryParse(id, out numeric)) return 0;
+        if (byId != 0 && byName != 0 && byId != byName)
+            throw new InvalidOperationException("Conflicting confirmation button ID and name.");
+        return byId != 0 ? byId : byName;
+    }
+
+    private static IntPtr ChoiceHandle(IntPtr dialog, int id)
+    {
+        IntPtr found = GetDlgItem(dialog, id);
+        if (found != IntPtr.Zero) return found;
+        bool duplicate = false;
+        EnumChildWindows(dialog, delegate(IntPtr hwnd, IntPtr unused) {
+            if (GetDlgCtrlID(hwnd) == id) {
+                duplicate = found != IntPtr.Zero;
+                found = hwnd;
+            }
+            return !duplicate;
+        }, IntPtr.Zero);
+        if (duplicate) throw new InvalidOperationException("Duplicate nested confirmation ID=" + id);
+        return found;
+    }
+
+    public static Task ClickConfirmation(IntPtr owner, IntPtr dialog, uint pid, bool yes, out string method)
+    {
+        int id = yes ? 6 : 7; // Standard MessageBox IDYES and IDNO.
+        string stage = "no dialog handle";
+        if (dialog == IntPtr.Zero || FindConfirmation(owner, pid, out stage) != dialog)
+            throw new InvalidOperationException("Confirmation identity changed: " + stage);
+        IntPtr child = ChoiceHandle(dialog, id);
+        if (child != IntPtr.Zero) {
+            var cls = new StringBuilder(128);
+            GetClassName(child, cls, cls.Capacity);
+            uint childPid;
+            GetWindowThreadProcessId(child, out childPid);
+            int actualId = GetDlgCtrlID(child);
+            bool enabled = IsWindowEnabled(child), visible = IsWindowVisible(child);
+            bool parentMatches = IsChild(dialog, child);
+            method = String.Format("native ID={0}, class={1}, enabled={2}, visible={3}, inDialog={4}, PID={5}",
+                actualId, cls, enabled, visible, parentMatches, childPid);
+            if (actualId != id || !String.Equals(cls.ToString(), "Button", StringComparison.OrdinalIgnoreCase) ||
+                !enabled || !visible || !parentMatches || childPid != pid ||
+                FindConfirmation(owner, pid, out stage) != dialog || ChoiceHandle(dialog, id) != child)
+                throw new InvalidOperationException("Rejected native confirmation button; expected ID=" + id + "; " + method);
+            const uint BM_CLICK = 0x00F5;
+            if (!PostMessage(child, BM_CLICK, IntPtr.Zero, IntPtr.Zero))
+                throw new InvalidOperationException("BM_CLICK failed; Win32 error=" + Marshal.GetLastWin32Error() + "; " + method);
+            return Task.FromResult(true);
+        }
+        if (ChoiceHandle(dialog, yes ? 7 : 6) != IntPtr.Zero)
+            throw new InvalidOperationException("Native confirmation button missing; expected ID=" + id + ", opposite button exists.");
+
+        // Some providers expose both buttons as virtual descendants without individual HWNDs.
+        var buttons = AutomationElement.FromHandle(dialog).FindAll(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+        var choices = new Dictionary<int, AutomationElement>();
+        var details = new List<string>();
+        foreach (AutomationElement button in buttons) {
+            var info = button.Current;
+            if (details.Count < 4 && info.ProcessId == pid) {
+                string label = (info.Name ?? "").Replace('\r', ' ').Replace('\n', ' ');
+                details.Add(String.Format("id={0}, name={1}, enabled={2}, offscreen={3}, virtual={4}",
+                    info.AutomationId, label.Substring(0, Math.Min(40, label.Length)), info.IsEnabled, info.IsOffscreen, info.NativeWindowHandle == 0));
+            }
+            if (info.ProcessId != pid || info.NativeWindowHandle != 0 || info.IsOffscreen || !info.IsEnabled) continue;
+            int key = VirtualChoiceId(info.AutomationId, info.Name);
+            if (key == 0) continue;
+            if (choices.ContainsKey(key)) throw new InvalidOperationException("Duplicate virtual confirmation ID=" + key);
+            choices.Add(key, button);
+        }
+        if (choices.Count != 2 || FindConfirmation(owner, pid, out stage) != dialog)
+            throw new InvalidOperationException(String.Format("Expected native ID={0} missing; scoped UIA buttons={1}, distinct choices={2}: {3}",
+                id, buttons.Count, choices.Count, String.Join("; ", details)));
+        method = "verified virtual UI Automation button ID=" + id;
+        return Invoke(choices[id]);
     }
 }
 '@
@@ -246,11 +334,8 @@ public static class ETS2APDesktopAutomation
     function Test-ConfirmationBody([string]$Observed, [string]$Expected) {
         return (($Observed -replace '\s+', ' ').Trim() -ceq $Expected)
     }
-    function Wait-ConfirmationButton($Dispatch, [bool]$Yes) {
+    function Wait-ConfirmationDialog($Dispatch, [IntPtr]$Owner) {
         $wait = [Diagnostics.Stopwatch]::StartNew()
-        $owner = [IntPtr]$window.Current.NativeWindowHandle
-        $buttonId = if ($Yes) { 6 } else { 7 }
-        $buttonName = if ($Yes) { 'Yes' } else { 'No' }
         $expected = 'Remove the connector for this app version? Matching official DLLs are moved to disabled backups in the plugins folder. Unrecognized or changed files are left untouched. Windows will request permission to verify and remove the connector.'
         $texts = [Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
@@ -277,20 +362,8 @@ public static class ETS2APDesktopAutomation
                     }
                     $stage = "owned dialog and title matched; full body unmatched ($source)"
                     if (Test-ConfirmationBody $body $expected) {
-                        $stage = "body matched; waiting for $buttonName"
-                        $child = [ETS2APDesktopAutomation]::GetDlgItem($hwnd, $buttonId)
-                        if ($child -ne [IntPtr]::Zero) {
-                            $button = [Windows.Automation.AutomationElement]::FromHandle($child)
-                            $check = ''
-                            if ($button.Current.ProcessId -eq $WindowPid -and $button.Current.IsEnabled -and
-                                $button.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
-                                $button.Current.Name.TrimStart('&') -ceq $buttonName -and
-                                [ETS2APDesktopAutomation]::FindConfirmation($owner, $WindowPid, [ref]$check) -eq $hwnd -and
-                                [ETS2APDesktopAutomation]::GetDlgItem($hwnd, $buttonId) -eq $child) {
-                                Write-Host "Verified owned connector dialog, full body ($source), and $buttonName button (ID $buttonId)."
-                                return $button
-                            }
-                        }
+                        Write-Host "Verified owned connector confirmation and full body ($source)."
+                        return $hwnd
                     }
                 } catch [Windows.Automation.ElementNotAvailableException] {
                     $stage = 'owned dialog or control became unavailable'
@@ -301,13 +374,24 @@ public static class ETS2APDesktopAutomation
         throw "Connector confirmation timed out: $stage; matching dialog seen=$seen; remove dispatch=$($Dispatch.Status)."
     }
     function Confirm-Removal([bool]$Yes) {
+        $owner = [IntPtr]$window.Current.NativeWindowHandle
         $remove = Wait-EnabledById $window 'UninstallConnectorButton'
         $invoke = Invoke-Button $remove
         Write-Host 'Dispatched the installed Remove button; waiting for its owned confirmation.'
-        $choice = Wait-ConfirmationButton $invoke $Yes
+        $dialog = Wait-ConfirmationDialog $invoke $owner
         $buttonName = if ($Yes) { 'Yes' } else { 'No' }
-        $confirm = Invoke-Button $choice
-        Wait-Invocation $confirm "confirmation $buttonName"
+        $method = ''
+        $confirm = [ETS2APDesktopAutomation]::ClickConfirmation($owner, $dialog, $WindowPid, $Yes, [ref]$method)
+        Write-Host "Dispatched $buttonName confirmation using $method."
+        $null = Wait-Invocation $confirm "confirmation $buttonName"
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        while ([ETS2APDesktopAutomation]::IsWindow($dialog)) {
+            if ($ui.HasExited) { throw 'Desktop exited during connector confirmation.' }
+            if ($wait.Elapsed.TotalSeconds -ge 15) { throw "Confirmation remained open after $buttonName ($method)." }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($ui.HasExited) { throw 'Desktop exited with the connector confirmation.' }
+        Write-Host "Observed $buttonName confirmation close."
         Wait-Invocation $invoke 'remove connector'
     }
     function Assert-InstalledPlugin {

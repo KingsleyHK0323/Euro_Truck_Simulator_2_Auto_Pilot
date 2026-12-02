@@ -69,10 +69,77 @@ if ($PSBoundParameters.ContainsKey('WindowPid')) {
     $uiaTypes = ([Windows.Automation.AutomationElement]::AutomationIdProperty).GetType().Assembly.Location
     Add-Type -ReferencedAssemblies @($uiaClient, $uiaTypes) -TypeDefinition @'
 using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Automation;
 public static class ETS2APDesktopAutomation
 {
+    private delegate bool EnumWindow(IntPtr hwnd, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint thread, EnumWindow visit, IntPtr state);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr hwnd, int index);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, UIntPtr capacity, [Out] StringBuilder text, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+
+    public static IntPtr FindConfirmation(IntPtr owner, uint expectedPid, out string stage)
+    {
+        uint ownerPid;
+        uint thread = GetWindowThreadProcessId(owner, out ownerPid);
+        if (thread == 0 || ownerPid != expectedPid) throw new InvalidOperationException("Main window identity changed.");
+        IntPtr match = IntPtr.Zero;
+        string observed = "no visible owned dialog";
+        bool ambiguous = false;
+        EnumThreadWindows(thread, delegate(IntPtr hwnd, IntPtr unused) {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            const uint GW_OWNER = 4;
+            if (pid != expectedPid || GetWindow(hwnd, GW_OWNER) != owner || !IsWindowVisible(hwnd)) return true;
+            observed = "owned window present; dialog class or title unmatched";
+            var text = new StringBuilder(256);
+            GetClassName(hwnd, text, text.Capacity);
+            if (text.ToString() != "#32770") return true;
+            GetWindowText(hwnd, text, text.Capacity);
+            if (text.ToString() != "Game connector") return true;
+            if (match != IntPtr.Zero) ambiguous = true;
+            match = hwnd;
+            return true;
+        }, IntPtr.Zero);
+        if (ambiguous) throw new InvalidOperationException("Multiple matching connector dialogs.");
+        if (match != IntPtr.Zero && IsWindowEnabled(owner)) {
+            stage = "matching dialog present; main window still enabled";
+            return IntPtr.Zero;
+        }
+        stage = match == IntPtr.Zero ? observed : "owned dialog and title verified";
+        return match;
+    }
+
+    public static string ReadStaticBody(IntPtr dialog)
+    {
+        var parts = new List<string>();
+        IntPtr child = IntPtr.Zero;
+        for (int i = 0; i < 8; i++) {
+            child = FindWindowEx(dialog, child, "Static", null);
+            if (child == IntPtr.Zero) return String.Join(" ", parts);
+            if (!IsWindowVisible(child)) continue;
+            // Restrict WM_GETTEXT to text styles; an icon Static can return binary data.
+            int style = GetWindowLong(child, -16) & 0x1f;
+            if (style != 0 && style != 1 && style != 2 && style != 11 && style != 12) continue;
+            var text = new StringBuilder(1024);
+            UIntPtr copied;
+            if (SendMessageTimeout(child, 0x000D, (UIntPtr)text.Capacity, text, 2, 150, out copied) == IntPtr.Zero ||
+                copied.ToUInt64() >= (ulong)(text.Capacity - 1)) return null;
+            parts.Add(text.ToString());
+        }
+        return null;
+    }
     public static Task Invoke(AutomationElement element)
     {
         return Task.Run(new Action(() => ((InvokePattern)element.GetCurrentPattern(InvokePattern.Pattern)).Invoke()));
@@ -176,40 +243,69 @@ public static class ETS2APDesktopAutomation
         } while ($wait.Elapsed.TotalSeconds -lt 25)
         throw "Connector UI did not report the expected result; last status: $last"
     }
-    function Wait-Confirmation() {
+    function Test-ConfirmationBody([string]$Observed, [string]$Expected) {
+        return (($Observed -replace '\s+', ' ').Trim() -ceq $Expected)
+    }
+    function Wait-ConfirmationButton($Dispatch, [bool]$Yes) {
         $wait = [Diagnostics.Stopwatch]::StartNew()
-        $desktopRoot = [Windows.Automation.AutomationElement]::RootElement
-        $processCondition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::ProcessIdProperty, $WindowPid)
-        $titleCondition = [Windows.Automation.PropertyCondition]::new($name, 'Game connector')
-        $windowCondition = [Windows.Automation.AndCondition]::new($processCondition, $titleCondition)
-        $body = [Windows.Automation.PropertyCondition]::new($name,
-            "Remove the connector for this app version? Matching official DLLs are moved to disabled backups in the plugins folder. Unrecognized or changed files are left untouched. Windows will request permission to verify and remove the connector.")
+        $owner = [IntPtr]$window.Current.NativeWindowHandle
+        $buttonId = if ($Yes) { 6 } else { 7 }
+        $buttonName = if ($Yes) { 'Yes' } else { 'No' }
+        $expected = 'Remove the connector for this app version? Matching official DLLs are moved to disabled backups in the plugins folder. Unrecognized or changed files are left untouched. Windows will request permission to verify and remove the connector.'
+        $texts = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
+        $stage = 'waiting for dialog'
+        $seen = $false
         do {
             $ui.Refresh()
             if ($ui.HasExited) { throw 'Desktop exited before the confirmation was handled.' }
-            $dialogs = $desktopRoot.FindAll([Windows.Automation.TreeScope]::Children, $windowCondition)
-            foreach ($dialog in $dialogs) {
-                if ($dialog.FindFirst([Windows.Automation.TreeScope]::Descendants, $body)) { return $dialog }
+            if ($Dispatch.IsFaulted -or $Dispatch.IsCanceled) {
+                throw "Remove button dispatch ended with $($Dispatch.Status): $($Dispatch.Exception)"
+            }
+            $hwnd = [ETS2APDesktopAutomation]::FindConfirmation($owner, $WindowPid, [ref]$stage)
+            if ($hwnd -ne [IntPtr]::Zero) {
+                $seen = $true
+                try {
+                    $dialog = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
+                    if ($dialog.Current.ProcessId -ne $WindowPid) { throw 'Confirmation process identity changed.' }
+                    $parts = foreach ($part in $dialog.FindAll($scope, $texts)) { $part.Current.Name }
+                    $body = $parts -join ' '
+                    $source = 'UI Automation Text'
+                    if (-not (Test-ConfirmationBody $body $expected)) {
+                        $body = [ETS2APDesktopAutomation]::ReadStaticBody($hwnd)
+                        $source = 'native Static text'
+                    }
+                    $stage = "owned dialog and title matched; full body unmatched ($source)"
+                    if (Test-ConfirmationBody $body $expected) {
+                        $stage = "body matched; waiting for $buttonName"
+                        $child = [ETS2APDesktopAutomation]::GetDlgItem($hwnd, $buttonId)
+                        if ($child -ne [IntPtr]::Zero) {
+                            $button = [Windows.Automation.AutomationElement]::FromHandle($child)
+                            $check = ''
+                            if ($button.Current.ProcessId -eq $WindowPid -and $button.Current.IsEnabled -and
+                                $button.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
+                                $button.Current.Name.TrimStart('&') -ceq $buttonName -and
+                                [ETS2APDesktopAutomation]::FindConfirmation($owner, $WindowPid, [ref]$check) -eq $hwnd -and
+                                [ETS2APDesktopAutomation]::GetDlgItem($hwnd, $buttonId) -eq $child) {
+                                Write-Host "Verified owned connector dialog, full body ($source), and $buttonName button (ID $buttonId)."
+                                return $button
+                            }
+                        }
+                    }
+                } catch [Windows.Automation.ElementNotAvailableException] {
+                    $stage = 'owned dialog or control became unavailable'
+                }
             }
             Start-Sleep -Milliseconds 100
         } while ($wait.Elapsed.TotalSeconds -lt 15)
-        throw 'The expected connector removal confirmation was not observed.'
+        throw "Connector confirmation timed out: $stage; matching dialog seen=$seen; remove dispatch=$($Dispatch.Status)."
     }
     function Confirm-Removal([bool]$Yes) {
         $remove = Wait-EnabledById $window 'UninstallConnectorButton'
         $invoke = Invoke-Button $remove
-        $dialog = Wait-Confirmation
-        $buttonId = if ($Yes) { '6' } else { '7' }
+        Write-Host 'Dispatched the installed Remove button; waiting for its owned confirmation.'
+        $choice = Wait-ConfirmationButton $invoke $Yes
         $buttonName = if ($Yes) { 'Yes' } else { 'No' }
-        $idCondition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::AutomationIdProperty, $buttonId)
-        $nameCondition = [Windows.Automation.PropertyCondition]::new($name, $buttonName)
-        $choices = [Windows.Automation.OrCondition]::new($idCondition, $nameCondition)
-        $buttonType = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
-        $choice = $dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.AndCondition]::new($buttonType, $choices))
         $confirm = Invoke-Button $choice
         Wait-Invocation $confirm "confirmation $buttonName"
         Wait-Invocation $invoke 'remove connector'

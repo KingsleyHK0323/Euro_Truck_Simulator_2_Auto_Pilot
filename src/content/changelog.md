@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Recheck the original driving command before every steering, accelerator and brake event. When the command expires or returns to neutral between two axes, the remaining axes in that frame stay neutral. A normal update starts on the next frame. (Edited by: OpenAI-Codex_native_readiness, OpenAI-Codex)
+
 - Give the Windows desktop executable and assembly a file version that increases from the v0.0.3 installation. During upgrade checks, compare installed desktop and Python files with the build used to create the MSI. (Edited by: OpenAI-Codex, OpenAI-Codex_Source_Code)
 
 - Hide the setup overlay if ETS2 loses foreground focus while a control reading is being displayed. (Edited by: OpenAI-Codex_desktop_review)

@@ -11,6 +11,10 @@
     <LicenseRtf Condition="'$(LicenseRtf)' == ''">$(MSBuildProjectDirectory)\..\..\build\license.rtf</LicenseRtf>
     <DefineConstants>$(DefineConstants);AppVersion=$(AppVersion);PublishDirectory=$(PublishDirectory);PythonRuntimeDirectory=$(PythonRuntimeDirectory);PythonModuleDirectory=$(PythonModuleDirectory);LicenseRtf=$(LicenseRtf)</DefineConstants>
   </PropertyGroup>
+  <!-- Edited by: OpenAI-Codex_Source_Code -->
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);ConnectorZip=$(ConnectorZip);ConnectorVersion=$(ConnectorVersion);ConnectorSha256=$(ConnectorSha256)</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="WixToolset.UI.wixext" Version="6.0.2" />
   </ItemGroup>

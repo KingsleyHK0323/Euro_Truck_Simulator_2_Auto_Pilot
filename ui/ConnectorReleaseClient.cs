@@ -7,6 +7,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Reflection;
+using Microsoft.Win32;
 
 namespace ETS2AP.Ui;
 
@@ -21,9 +22,43 @@ internal sealed class ConnectorReleaseClient
     private readonly HttpClient _client;
     private readonly string _version;
 
-    public ConnectorReleaseClient() : this(DefaultClient, typeof(ConnectorReleaseClient).Assembly
-        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? string.Empty)
+    internal static async Task<DownloadedConnectorPackage> GetMatchingForHelperAsync(CancellationToken cancellationToken)
     {
+        Assembly app = typeof(ConnectorReleaseClient).Assembly;
+        string version = app.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion.Split('+')[0] ?? string.Empty;
+        var source = app.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .SingleOrDefault(attribute => attribute.Key == "ConnectorPackageSource");
+        if (source is null)
+            return await new ConnectorReleaseClient(DefaultClient, version).DownloadMatchingAsync(cancellationToken)
+                .ConfigureAwait(false);
+        if (source.Value != "msi-v1")
+            throw new InvalidDataException("Unsupported installed connector package source.");
+
+        using RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using RegistryKey key = machine.OpenSubKey(@"Software\Kingsley\ETS2 Auto Pilot")
+            ?? throw new InvalidDataException("Installed connector registration is missing.");
+        string RegisteredString(string name) =>
+            key.GetValueKind(name) == RegistryValueKind.String && key.GetValue(name) is string value
+                ? value : throw new InvalidDataException($"Invalid installed connector registration: {name}.");
+
+        string root = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        if (!string.Equals(root, Path.TrimEndingDirectorySeparator(RegisteredString("InstallLocation")),
+                StringComparison.OrdinalIgnoreCase) || RegisteredString("ConnectorVersion") != version)
+            throw new InvalidDataException("Installed connector registration does not match this application.");
+        string digest = RegisteredString("ConnectorSha256");
+        if (digest.Length != 64 || !digest.All(Uri.IsHexDigit))
+            throw new InvalidDataException("Invalid installed connector digest.");
+
+        using var file = File.OpenRead(Path.Combine(root, "connector.zip"));
+        long length = file.Length;
+        if (length is <= 0 or > ConnectorPackage.MaximumArchiveBytes)
+            throw new InvalidDataException("Installed connector ZIP exceeds its size limit or is empty.");
+        byte[] archive = await ReadBoundedAsync(file, checked((int)length), cancellationToken)
+            .ConfigureAwait(false);
+        if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(archive), Convert.FromHexString(digest)))
+            throw new InvalidDataException("Installed connector ZIP does not match its registered SHA-256.");
+        return new DownloadedConnectorPackage(version, digest, archive);
     }
 
     internal ConnectorReleaseClient(HttpClient client, string version)
@@ -82,7 +117,7 @@ internal sealed class ConnectorReleaseClient
         while ((read = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
         {
             if (output.Length + read > maximumBytes)
-                throw new InvalidDataException("GitHub release metadata exceeds its size limit.");
+                throw new InvalidDataException("Connector data exceeds its size limit.");
             output.Write(buffer, 0, read);
         }
         return output.ToArray();

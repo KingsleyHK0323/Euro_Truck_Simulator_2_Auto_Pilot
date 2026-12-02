@@ -706,9 +706,9 @@ ETS2AP_TEST(ControlHostRevokesAnIdleControllerGrantOnRemovalAndInventoryRecovery
         CHECK(consent.Update({2, true, false, true, 30}, received, 30));
     };
     grant();
-    const auto send = [&](std::uint64_t sequence, bool engage) {
+    const auto send = [&](std::uint64_t sequence, bool engage, std::uint32_t flags = 0) {
         const auto time = clock.fetch_add(1) + 1;
-        return host.AcceptCommand(Packet(sequence, time, 0, engage ? 0.5 : 0.0, 0, engage),
+        return host.AcceptCommand(Packet(sequence, time, 0, engage ? 0.5 : 0.0, 0, engage, flags),
                                   SafeGates()).outcome;
     };
     CHECK_EQ(send(1, false), CommandOutcome::Accepted);
@@ -719,21 +719,27 @@ ETS2AP_TEST(ControlHostRevokesAnIdleControllerGrantOnRemovalAndInventoryRecovery
                snapshot.steering == 0.0 && snapshot.throttle == 0.0 && snapshot.brake == 0.0;
     }));
     CHECK(!consent.Update({3, true, false, true, 40}, received, 40));
-    CHECK_EQ(send(3, false), CommandOutcome::Accepted);
-    CHECK_EQ(send(4, true), CommandOutcome::SafetyBlocked);
+    // A legacy neutral heartbeat cannot clear the manual override latch.
+    CHECK_EQ(send(3, false), CommandOutcome::ManualOverride);
+    CHECK_EQ(host.Snapshot().last_accepted_sequence, 3ULL);
+    CHECK_EQ(send(4, false, InputMonitorHealthy), CommandOutcome::Accepted);
+    CHECK_EQ(send(5, true), CommandOutcome::SafetyBlocked);
     grant();
-    CHECK_EQ(send(5, false), CommandOutcome::Accepted);
-    CHECK_EQ(send(6, true), CommandOutcome::Accepted);
+    CHECK_EQ(send(6, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(7, true), CommandOutcome::Accepted);
     complete.store(false);
     CHECK(WaitForSnapshot(output, [](const ControlSnapshot& snapshot) {
-        return snapshot.last_accepted_sequence == 6 && snapshot.state == ControlState::ManualOverrideLatched;
+        return snapshot.last_accepted_sequence == 7 && snapshot.state == ControlState::ManualOverrideLatched;
     }));
     grant(); // A grant during incomplete sampling cannot survive recovery.
     complete.store(true);
-    (void)send(7, false);
+    CHECK_EQ(send(8, false), CommandOutcome::ManualOverride);
     CHECK(!consent.Snapshot(received).ui_authorized);
-    CHECK_EQ(send(8, false), CommandOutcome::Accepted);
-    CHECK_EQ(send(9, true), CommandOutcome::SafetyBlocked);
+    CHECK_EQ(send(9, false, InputMonitorHealthy), CommandOutcome::Accepted);
+    CHECK_EQ(send(10, true), CommandOutcome::SafetyBlocked);
+    grant();
+    CHECK_EQ(send(11, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(12, true), CommandOutcome::Accepted);
     host.Stop();
 }
 

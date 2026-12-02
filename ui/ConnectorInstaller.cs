@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
+// Edited by: OpenAI-Codex_Source_Code
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -47,8 +48,8 @@ internal static class ConnectorInstaller
         {
             if (!IsAdministrator()) throw new UnauthorizedAccessException("Administrator permission is required.");
             if (IsGameRunning()) throw new GameIsRunningException();
-            DownloadedConnectorPackage package = new ConnectorReleaseClient()
-                .DownloadMatchingAsync(CancellationToken.None).GetAwaiter().GetResult();
+            DownloadedConnectorPackage package = ConnectorReleaseClient.GetMatchingForHelperAsync(
+                CancellationToken.None).GetAwaiter().GetResult();
             Install(args[1], package);
             return 0;
         }
@@ -58,7 +59,7 @@ internal static class ConnectorInstaller
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             ArgumentException or CryptographicException or InvalidOperationException or Win32Exception or
-            HttpRequestException or TaskCanceledException or AggregateException)
+            HttpRequestException or TaskCanceledException or AggregateException or System.Security.SecurityException)
         {
             return 1;
         }

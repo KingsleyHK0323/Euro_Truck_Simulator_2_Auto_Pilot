@@ -24,6 +24,10 @@
       </Files>
       <Files Include="$(var.PythonRuntimeDirectory)\**" Directory="PythonRuntimeFolder" />
       <Files Include="$(var.PythonModuleDirectory)\**" Directory="PythonModulesFolder" />
+      <!-- Edited by: OpenAI-Codex_Source_Code -->
+      <Component Id="BundledConnectorArchive" Directory="INSTALLFOLDER" Guid="*">
+        <File Source="$(var.ConnectorZip)" Name="connector.zip" KeyPath="yes" />
+      </Component>
       <Component Id="ApplicationExecutable" Directory="INSTALLFOLDER" Guid="*">
         <File Id="ApplicationExecutableFile"
               Source="$(var.PublishDirectory)\ETS2AP.Ui.exe"
@@ -42,6 +46,10 @@
                        Type="string"
                        Value="[INSTALLFOLDER]"
                        KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\Kingsley\ETS2 Auto Pilot"
+                       Name="ConnectorVersion" Type="string" Value="$(var.ConnectorVersion)" />
+        <RegistryValue Root="HKLM" Key="Software\Kingsley\ETS2 Auto Pilot"
+                       Name="ConnectorSha256" Type="string" Value="$(var.ConnectorSha256)" />
       </Component>
     </Feature>
 

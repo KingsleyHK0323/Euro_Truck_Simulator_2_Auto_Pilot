@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Include the matching connector ZIP inside the Windows MSI. The desktop Setup page can install, update or remove the connector offline using the version and SHA-256 recorded at installation. (Edited by: OpenAI-Codex, OpenAI-Codex_Source_Code)
+
+- Exercise the capture loop when ETS2 loses focus during controller polling. Drop the captured frame and its local input observation together. (Edited by: OpenAI-Codex)
+
 - Show recent Windows keyboard, controller and unclassified HID observations beside the steering and pedal values reported by ETS2. Distinguish a disconnected controller from a failed XInput probe. (Edited by: OpenAI-Codex_Source_Code)
 
 - Revoke input authorization when the observed controller slots or Raw Input device counts change, and across a failed inventory and its recovery. A new desktop connection and player authorization are required before engagement. (Edited by: OpenAI-Codex_native_readiness)

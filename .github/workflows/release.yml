@@ -105,11 +105,11 @@ jobs:
 
           Open the MSI with Windows Installer to install the application.
 
-          Close ETS2 before installing the connector. In the desktop app, select **Install or update connector** to download the matching ZIP from GitHub Releases. The app verifies the release digest and package manifest before installing the DLL into the selected ETS2 plugins folder.
+          Close ETS2 before installing the connector. In the desktop app, select **Install or update connector** to install the matching connector included in the MSI. Installation and removal work offline. The app checks the ZIP digest, version, manifest and DLL before changing files in the selected game folder.
 
           ## Release assets
 
-          - `ETS2AP_DLL_V<version>.zip` — game connector downloaded by the app.
+          - `ETS2AP_DLL_V<version>.zip` — separate copy of the game connector included in the MSI.
           - `ETS2AP_V<version>_x64_en-US.msi` — Windows Installer package.
           INSTALL
             printf '\n\n## Contributors\n- Kingsley\n- Anthropic Claude Code\n- OpenAI Codex\n- Bots: github-actions[bot], dependabot[bot]\n\n**Full Changelog**: %s\n' "$LINK"
@@ -164,7 +164,7 @@ jobs:
         # Edited by: OpenAI-Codex_driver_authorization
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: dotnet publish ui/ETS2AP.Ui.csproj --configuration Release --runtime win-x64 --self-contained true --output build/ui-publish "-p:Version=$env:RELEASE_VERSION" "-p:ConnectorReleaseVersion=$env:RELEASE_VERSION"
+        run: dotnet publish ui/ETS2AP.Ui.csproj --configuration Release --runtime win-x64 --self-contained true --output build/ui-publish "-p:Version=$env:RELEASE_VERSION" "-p:ConnectorReleaseVersion=$env:RELEASE_VERSION" -p:BundleMsiConnector=true
       - name: Run WPF checks
         run: dotnet run --project ui/checks/ETS2AP.Ui.Checks.csproj --configuration Release
       - name: Build connector ZIP and MSI
@@ -213,6 +213,12 @@ jobs:
           if (($installedVersion -split '\+', 2)[0] -cne $env:RELEASE_VERSION) {
             throw 'Installed app version differs from the packaging version.'
           }
+      - name: Exercise installed connector helpers offline
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./packaging/windows/check-installed-connector.ps1
       - name: Observe the installed desktop and its bundled Python service
         timeout-minutes: 4
         shell: pwsh
@@ -227,7 +233,7 @@ jobs:
           $root = Join-Path $env:ProgramFiles 'ETS2 Auto Pilot'
           $uninstall = Start-Process -FilePath msiexec.exe -ArgumentList "/x `"$env:INSTALLED_MSI`" /qn /norestart" -Wait -PassThru
           if ($uninstall.ExitCode -notin @(0, 3010)) { throw "MSI uninstall failed with exit code $($uninstall.ExitCode)." }
-          foreach ($file in 'ETS2AP.Ui.exe', 'runtime\python.exe') {
+          foreach ($file in 'ETS2AP.Ui.exe', 'runtime\python.exe', 'connector.zip') {
             if (Test-Path -LiteralPath (Join-Path $root $file)) { throw "$file remains after uninstall." }
           }
       - name: Upload release assets

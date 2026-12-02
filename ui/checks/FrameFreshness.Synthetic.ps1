@@ -1,5 +1,6 @@
 # Edited by: OpenAI-Codex_Source_Code (OpenAI-Codex_Responsible: Source_Code)
 # Edited by: OpenAI-Codex_desktop_review
+# Edited by: OpenAI-Codex
 # Runs the production reader and the unmodified Tick body with synthetic inputs.
 $ErrorActionPreference = 'Stop'
 
@@ -35,6 +36,13 @@ internal static class InputMonitorSafety
 }
 
 internal sealed class SyntheticButtons { internal bool IsActive => false; }
+internal readonly record struct XInputPoll(bool Active, bool Succeeded);
+internal sealed class SyntheticLocalInputs
+{
+    internal nint Window { get; private set; }
+    internal void RecordPoll(nint window, ulong now, bool registered, XInputPoll poll) => Window = window;
+    internal void Reset() => Window = 0;
+}
 internal sealed class SyntheticDriverAssist { internal void ClockFault() { } }
 internal sealed class SyntheticPipe {
     internal void Publish(bool raw, bool manual, ulong observed, bool focused, bool valid, bool healthy) { }
@@ -62,19 +70,26 @@ internal sealed class SyntheticCapture
     private readonly SyntheticPipe _inputPipe = new();
     private readonly SyntheticDriverAssist _driverAssist = new();
     private readonly SyntheticPublisher _publisher = new();
+    internal SyntheticLocalInputs LocalInputs { get; } = new();
     private bool _disposed = false;
     private bool _rawInputHealthy = false;
-    private bool _xinputHealthy = false;
+    private bool _rawInputRegistered = false;
     private bool _unclassifiedHidObserved = false;
     private ulong _manualUntilNs = 0;
     private ulong _clock;
     private bool _focused;
     private bool _gdiSucceeds;
+    private bool _loseFocusDuringPoll;
 
     internal SyntheticCapture(GameFrameReader reader) { _gameFrameReader = reader; }
     private ulong NowNanoseconds() => _clock;
     private nint FindGameWindow(out bool focused) { focused = _focused; return (nint)1; }
-    private bool PollXInput(ulong now) => false;
+    private nint GetForegroundWindow() => _focused ? (nint)1 : 0;
+    private XInputPoll PollXInput()
+    {
+        if (_loseFocusDuringPoll) _focused = false;
+        return new XInputPoll(false, true);
+    }
     private bool TryCapture(nint window, byte[] rgb)
     {
         if (!_gdiSucceeds) return false;
@@ -84,11 +99,12 @@ internal sealed class SyntheticCapture
 
 __ACTUAL_TICK__
 
-    internal void Fire(ulong now, bool focused, bool gdiSucceeds)
+    internal void Fire(ulong now, bool focused, bool gdiSucceeds, bool loseFocusDuringPoll = false)
     {
         _clock = now;
         _focused = focused;
         _gdiSucceeds = gdiSucceeds;
+        _loseFocusDuringPoll = loseFocusDuringPoll;
         Tick(null, EventArgs.Empty);
     }
     internal ulong Timestamp => _publisher.Timestamp;
@@ -169,6 +185,17 @@ public static class FrameFreshnessSynthetic
 
     public static int Run()
     {
+        Check("focus lost during input polling clears the captured frame and local observation", () =>
+        {
+            using var f = new Fixture();
+            f.Write(2, SourceTime);
+            var capture = new SyntheticCapture(f.Reader);
+            capture.Fire(SourceTime, true, false);
+            Require(capture.FrameValid && capture.LocalInputs.Window == (nint)1, "Missing focused baseline.");
+            capture.Fire(SourceTime + Ms, true, false, loseFocusDuringPoll: true);
+            Require(!capture.FrameValid && capture.LocalInputs.Window == 0 &&
+                capture.Timestamp == SourceTime + Ms, "Focus loss retained a frame or an input observation.");
+        });
         Check("native timestamp and downstream age", () =>
         {
             using var f = new Fixture();

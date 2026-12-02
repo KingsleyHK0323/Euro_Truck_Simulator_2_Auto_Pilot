@@ -13,6 +13,8 @@
     <InformationalVersion Condition="'$(ConnectorReleaseVersion)' != ''">$(ConnectorReleaseVersion)</InformationalVersion>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Edited by: OpenAI-Codex_Source_Code -->
+    <AssemblyMetadata Include="ConnectorPackageSource" Value="msi-v1" Condition="'$(BundleMsiConnector)' == 'true'" />
     <Compile Remove="checks/**/*.cs" />
   </ItemGroup>
 </Project>

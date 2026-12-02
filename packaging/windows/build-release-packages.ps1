@@ -1,4 +1,5 @@
 # Edited by: OpenAI-Codex_Responsible: Source_Code
+# Edited by: OpenAI-Codex_Source_Code
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -220,6 +221,7 @@ $wixInputs = @(
     (Join-Path $sourceRoot 'NOTICE'),
     (Join-Path $PSScriptRoot 'Product.wxs'),
     $wixProject,
+    $connectorZip,
     $PSCommandPath
 )
 $wixInputHashes = ($wixInputs | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }) -join ''
@@ -235,6 +237,9 @@ $wixIntermediateRoot = [IO.Path]::GetFullPath((Join-Path $wixBuildRoot 'obj')) +
 $wixOutputRoot = [IO.Path]::GetFullPath((Join-Path $wixBuildRoot 'bin')) + [IO.Path]::DirectorySeparatorChar
 & dotnet build $wixProject --configuration Release `
     "-p:AppVersion=$msiVersion" `
+    "-p:ConnectorVersion=$Version" `
+    "-p:ConnectorSha256=$((Get-FileHash -LiteralPath $connectorZip -Algorithm SHA256).Hash)" `
+    "-p:ConnectorZip=$connectorZip" `
     "-p:BaseIntermediateOutputPath=$wixIntermediateRoot" `
     "-p:OutputPath=$wixOutputRoot" `
     "-p:PublishDirectory=$publishRoot" `

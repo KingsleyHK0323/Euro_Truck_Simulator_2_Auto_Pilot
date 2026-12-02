@@ -187,6 +187,7 @@ public partial class MainWindow
                 : Strings.LocalInputsNoData;
             if (!StillCurrent())
             {
+                if (GetForegroundWindow() != gameWindow) { HidePanel(); return; }
                 progress.Invalidate();
                 inputLine.Text = Strings.GameSetupInputsUnavailable;
                 ShowProgress(false);
@@ -205,6 +206,7 @@ public partial class MainWindow
             ShowProgress(progressAvailable);
             if (!StillCurrent())
             {
+                if (GetForegroundWindow() != gameWindow) { HidePanel(); return; }
                 progress.Invalidate();
                 inputLine.Text = Strings.GameSetupInputsUnavailable;
                 ShowProgress(false);

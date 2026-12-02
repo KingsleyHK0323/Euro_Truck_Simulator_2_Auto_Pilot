@@ -32,6 +32,23 @@ function Read-ProductCode([string]$Path, [string]$Version) {
         [guid]$properties.UpgradeCode -ne [guid]'aff75188-0501-4fa8-95f7-26e5d019a3ae') {
         throw "Unexpected MSI version or upgrade family in $Path."
     }
+    if ($Phase -eq 'InstallBaseline') {
+        $component = $db.OpenView('SELECT `ComponentId`, `KeyPath` FROM `Component` WHERE `Component` = ''ApplicationExecutable''')
+        $file = $db.OpenView('SELECT `Version` FROM `File` WHERE `File` = ''ApplicationExecutableFile''')
+        try {
+            [void]$component.Execute()
+            [void]$file.Execute()
+            $row = $component.Fetch()
+            $fileRow = $file.Fetch()
+            if (!$row -or !$fileRow -or $row.StringData(2) -cne 'ApplicationExecutableFile') {
+                throw "Missing desktop EXE key path in MSI $Version."
+            }
+            Write-Host "MSI $Version EXE component=$($row.StringData(1)) key=ApplicationExecutableFile File.Version=$($fileRow.StringData(1))"
+        } finally {
+            [void]$component.Close()
+            [void]$file.Close()
+        }
+    }
     return [guid]::ParseExact($properties.ProductCode, 'B').ToString('B').ToUpperInvariant()
 }
 $oldCode = Read-ProductCode $baseline '0.0.3'
@@ -50,10 +67,16 @@ if ($Phase -eq 'InstallBaseline') {
     Assert-ProductState $oldCode -1
     Assert-ProductState $newCode -1
     Write-Host "Installing ETS2AP_V0.0.3_x64_en-US.msi SHA-256 $actualHash"
-    $install = Start-Process msiexec.exe -ArgumentList "/i `"$baseline`" /qn /norestart" -Wait -PassThru
+    $log = Join-Path $env:RUNNER_TEMP 'ets2ap-msi-logs\baseline.log'
+    $install = Start-Process msiexec.exe -ArgumentList "/i `"$baseline`" /qn /norestart /L*v `"$log`"" -Wait -PassThru
     if ($install.ExitCode -notin @(0, 3010)) { throw "Baseline install returned $($install.ExitCode)." }
     Assert-ProductState $oldCode 5
     Assert-ProductState $newCode -1
+    foreach ($name in 'ETS2AP.Ui.exe', 'ETS2AP.Ui.dll') {
+        $old = Get-Item -LiteralPath (Join-Path $env:ProgramFiles "ETS2 Auto Pilot\$name")
+        $new = Get-Item -LiteralPath (Join-Path $PSScriptRoot "..\..\build\ui-publish\$name")
+        Write-Host "$name FileVersion: installed v0.0.3=$($old.VersionInfo.FileVersion), candidate publish=$($new.VersionInfo.FileVersion)"
+    }
 } else {
     Assert-ProductState $oldCode -1
     Assert-ProductState $newCode 5

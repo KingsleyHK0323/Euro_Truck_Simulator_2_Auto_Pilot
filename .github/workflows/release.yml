@@ -177,7 +177,13 @@ jobs:
         # Edited by: OpenAI-Codex_driver_authorization
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: dotnet publish ui/ETS2AP.Ui.csproj --configuration Release --runtime win-x64 --self-contained true --output build/ui-publish "-p:Version=$env:RELEASE_VERSION" "-p:ConnectorReleaseVersion=$env:RELEASE_VERSION" -p:BundleMsiConnector=true
+        shell: pwsh
+        run: |
+          # The v0.0.3 desktop was published with the SDK default version.
+          $desktopFileVersion = '1.' + $env:RELEASE_VERSION.Split('-')[0]
+          dotnet publish ui/ETS2AP.Ui.csproj --configuration Release --runtime win-x64 --self-contained true --output build/ui-publish `
+            "-p:FileVersion=$desktopFileVersion" "-p:Version=$env:RELEASE_VERSION" "-p:ConnectorReleaseVersion=$env:RELEASE_VERSION" -p:BundleMsiConnector=true
+          exit $LASTEXITCODE
       - name: Run WPF checks
         run: dotnet run --project ui/checks/ETS2AP.Ui.Checks.csproj --configuration Release
       - name: Build connector ZIP and MSI
@@ -220,6 +226,10 @@ jobs:
             --connect-timeout 15 --max-time 240 --output $dest `
             --write-out 'HTTP %{http_code}, %{size_download} bytes in %{time_total}s\n' $url
           if ($LASTEXITCODE -ne 0) { throw "Baseline download failed (curl $LASTEXITCODE)." }
+      - name: Prepare private Windows Installer logs
+        id: msi_logs
+        shell: pwsh
+        run: ./packaging/windows/release-msi-diagnostics.ps1 Prepare
       - name: Install the verified v0.0.3 baseline
         if: github.event_name == 'workflow_dispatch' && needs.prepare.outputs.upgrade == 'true'
         timeout-minutes: 5
@@ -238,7 +248,8 @@ jobs:
           if ($msis.Count -ne 1) { throw 'Expected exactly one MSI release asset.' }
           $msi = $msis[0].FullName
           $target = Join-Path $env:ProgramFiles 'ETS2 Auto Pilot\ETS2AP.Ui.exe'
-          $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
+          $log = Join-Path $env:RUNNER_TEMP 'ets2ap-msi-logs\candidate.log'
+          $install = Start-Process -FilePath msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart /L*v `"$log`"" -Wait -PassThru
           if ($install.ExitCode -notin @(0, 3010)) { throw "MSI install failed with exit code $($install.ExitCode)." }
           "msi=$msi" >> $env:GITHUB_OUTPUT
           if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw 'Installed app executable was not found.' }
@@ -247,6 +258,7 @@ jobs:
           if (($installedVersion -split '\+', 2)[0] -cne $env:RELEASE_VERSION) {
             throw 'Installed app version differs from the packaging version.'
           }
+          ./packaging/windows/check-installed-payload.ps1
       - name: Verify the Windows Installer major upgrade
         if: github.event_name == 'workflow_dispatch' && needs.prepare.outputs.upgrade == 'true'
         timeout-minutes: 2
@@ -264,6 +276,10 @@ jobs:
         timeout-minutes: 4
         shell: pwsh
         run: ./packaging/windows/check-installed-desktop.ps1
+      - name: Summarize installation failure before cleanup
+        if: failure() && steps.msi_logs.outcome == 'success'
+        shell: pwsh
+        run: ./packaging/windows/release-msi-diagnostics.ps1 Report
       - name: Uninstall MSI and check the desktop and runtime were removed
         if: ${{ always() && steps.install_msi.outputs.msi != '' }}
         timeout-minutes: 5

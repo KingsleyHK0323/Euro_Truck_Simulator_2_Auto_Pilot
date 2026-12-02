@@ -36,6 +36,7 @@ public static class Strings
     public static string GameSetupChecking => Get(nameof(GameSetupChecking));
     public static string GameSetupRegistered => Get(nameof(GameSetupRegistered));
     public static string GameSetupMissing => Get(nameof(GameSetupMissing));
+    public static string GameSetupNoFreshInputs => Get(nameof(GameSetupNoFreshInputs));
     public static string GameSetupFinish => Get(nameof(GameSetupFinish));
     public static string GameSetupInputsFormat => Get(nameof(GameSetupInputsFormat));
     public static string GameSetupInputsUnavailable => Get(nameof(GameSetupInputsUnavailable));

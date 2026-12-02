@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
+// Edited by: OpenAI-Codex
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -19,6 +20,26 @@ internal static class SteamGameLocator
     private static readonly Regex AppId = new(
         "(?m)^\\s*\\\"appid\\\"\\s*\\\"227300\\\"",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(250));
+
+    internal static bool IsGameFolder(string? folder)
+    {
+        try
+        {
+            return !string.IsNullOrWhiteSpace(folder) &&
+                File.Exists(Path.Combine(folder, "bin", "win_x64", "eurotrucks2.exe"));
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    internal static string? ResolveGameFolder(string? savedFolder, Func<IReadOnlyList<string>> findInstallations)
+    {
+        if (IsGameFolder(savedFolder)) return savedFolder;
+        var installations = findInstallations();
+        return installations is [var folder] && IsGameFolder(folder) ? folder : null;
+    }
 
     internal static IReadOnlyList<string> FindInstallations()
     {
@@ -69,7 +90,7 @@ internal static class SteamGameLocator
                     directory.Contains(Path.DirectorySeparatorChar) || directory.Contains(Path.AltDirectorySeparatorChar))
                     continue;
                 string gameRoot = Path.GetFullPath(Path.Combine(steamApps, "common", directory));
-                if (File.Exists(Path.Combine(gameRoot, "bin", "win_x64", "eurotrucks2.exe")))
+                if (IsGameFolder(gameRoot))
                     games.Add(gameRoot);
             }
             catch (Exception error) when (error is ArgumentException or NotSupportedException or

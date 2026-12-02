@@ -31,6 +31,7 @@
   <data name="GameSetupChecking" xml:space="preserve"><value>Checking game connector…</value></data>
   <data name="GameSetupRegistered" xml:space="preserve"><value>Game controls connected. Check steering, throttle and brake in ETS2.</value></data>
   <data name="GameSetupMissing" xml:space="preserve"><value>No control connection. Close ETS2, run connector setup and restart ETS2.</value></data>
+  <data name="GameSetupNoFreshInputs" xml:space="preserve"><value>No fresh three-axis reading. Resume ETS2 and click to retry.</value></data>
   <data name="GameSetupFinish" xml:space="preserve"><value>Done</value></data>
   <data name="GameSetupInputsFormat" xml:space="preserve"><value>Game input (may include injected): steering (+ left) {0} | throttle {1} | brake {2}</value></data>
   <data name="GameSetupInputsUnavailable" xml:space="preserve"><value>Game inputs unavailable</value></data>

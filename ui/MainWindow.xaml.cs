@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_guard_review
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex
 // Edited by: OpenAI-Codex_resume_ui
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_ownership_review
@@ -147,16 +148,8 @@ public partial class MainWindow : Window
 
     private void Window_SourceInitialized(object? sender, EventArgs e)
     {
+        TrySelectKnownGameFolder();
         _perceptionCaptureInitialized = true;
-        if (string.IsNullOrWhiteSpace(_preferences.GameFolder))
-        {
-            IReadOnlyList<string> detected = SteamGameLocator.FindInstallations();
-            if (detected.Count == 1)
-            {
-                SetSelectedGameFolder(detected[0]);
-                return;
-            }
-        }
         RestartPerceptionCapture();
     }
 
@@ -182,7 +175,7 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFolderDialog { Title = Strings.GameFolder };
         if (dialog.ShowDialog(this) != true) return;
-        if (!IsGameFolder(dialog.FolderName)) { FolderStatus.Text = Strings.FolderInvalid; return; }
+        if (!SteamGameLocator.IsGameFolder(dialog.FolderName)) { FolderStatus.Text = Strings.FolderInvalid; return; }
         SetSelectedGameFolder(dialog.FolderName);
     }
 
@@ -202,35 +195,26 @@ public partial class MainWindow : Window
 
     private bool EnsureGameFolderSelected()
     {
-        if (IsGameFolder(GameFolderText.Text)) return true;
-        IReadOnlyList<string> detected = SteamGameLocator.FindInstallations();
-        if (detected.Count == 1) SetSelectedGameFolder(detected[0]);
-        else
+        if (TrySelectKnownGameFolder()) return true;
+        var dialog = new OpenFolderDialog { Title = Strings.GameFolder };
+        if (dialog.ShowDialog(this) != true) { InstallStatus.Text = Strings.ConnectorInstallCancelled; return false; }
+        if (!SteamGameLocator.IsGameFolder(dialog.FolderName))
         {
-            var dialog = new OpenFolderDialog { Title = Strings.GameFolder };
-            if (dialog.ShowDialog(this) != true) { InstallStatus.Text = Strings.ConnectorInstallCancelled; return false; }
-            if (!IsGameFolder(dialog.FolderName))
-            {
-                FolderStatus.Text = Strings.FolderInvalid;
-                InstallStatus.Text = Strings.FolderInvalid;
-                return false;
-            }
-            SetSelectedGameFolder(dialog.FolderName);
-        }
-        return IsGameFolder(GameFolderText.Text);
-    }
-
-    private static bool IsGameFolder(string folder)
-    {
-        try
-        {
-            return !string.IsNullOrWhiteSpace(folder) &&
-                File.Exists(Path.Combine(folder, "bin", "win_x64", "eurotrucks2.exe"));
-        }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
-        {
+            FolderStatus.Text = Strings.FolderInvalid;
+            InstallStatus.Text = Strings.FolderInvalid;
             return false;
         }
+        SetSelectedGameFolder(dialog.FolderName);
+        return true;
+    }
+
+    private bool TrySelectKnownGameFolder()
+    {
+        string? folder = SteamGameLocator.ResolveGameFolder(GameFolderText.Text, SteamGameLocator.FindInstallations);
+        if (folder is null) return false;
+        if (!string.Equals(GameFolderText.Text, folder, StringComparison.OrdinalIgnoreCase))
+            SetSelectedGameFolder(folder);
+        return true;
     }
 
     private async void InstallConnector_Click(object sender, RoutedEventArgs e)
@@ -348,7 +332,7 @@ public partial class MainWindow : Window
             UninstallConnectorButton.IsEnabled = !_installingConnector;
             return;
         }
-        FolderStatus.Text = IsGameFolder(GameFolderText.Text) ? Strings.FolderAccepted : Strings.FolderInvalid;
+        FolderStatus.Text = SteamGameLocator.IsGameFolder(GameFolderText.Text) ? Strings.FolderAccepted : Strings.FolderInvalid;
         InstallConnectorButton.IsEnabled = !_installingConnector;
         UninstallConnectorButton.IsEnabled = !_installingConnector;
     }
@@ -815,6 +799,7 @@ public partial class MainWindow : Window
 
     private void ApplyStatus(UiStatus? status)
     {
+        _setupPrompt.ObserveStatus(status, UiPipeClient.QpcNanosecondsValue);
         DisengageButton.IsEnabled = status is not null && !_isClosing && !_generationClosed && !_tokenFault;
         if (status is not null && !IsStatusFresh(status))
         {
@@ -927,6 +912,7 @@ public partial class MainWindow : Window
 
     private void ApplyExpiredStatus()
     {
+        _setupPrompt.ObserveStatus(null, UiPipeClient.QpcNanosecondsValue);
         ConnectionTitle.Text = Strings.ServiceConnected;
         if (_statusExpired)
         {

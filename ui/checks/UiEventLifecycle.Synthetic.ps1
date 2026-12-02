@@ -1,6 +1,7 @@
 # Edited by: OpenAI-Codex_Responsible: Source_Code
 # Edited by: OpenAI-Codex_desktop_review
 # Edited by: OpenAI-Codex_ownership_review
+# Edited by: OpenAI-Codex_Source_Code
 # In-memory checks extract production methods and replace only external dependencies with fakes.
 $ErrorActionPreference = 'Stop'
 $lf = [string][char]10
@@ -29,6 +30,10 @@ function One([string]$source, [string]$old, [string]$new) {
 }
 
 $actualEvents = Slice $client 'internal enum PipeEventKind' 'internal sealed class UiPipeClient'
+$setup = [IO.File]::ReadAllText((Join-Path $root 'GameControlSetupShortcut.cs'))
+$movement = [IO.File]::ReadAllText((Join-Path $root 'GameControlMovementProgress.cs'))
+$setupTypes = (Slice $movement 'internal readonly record struct GameControlMovementSession' '// Only game-reported values') +
+    (Slice $setup 'internal enum GameControlSetupPhase' 'public partial class MainWindow')
 $actualClientCore = Slice $client '    private long _serviceEpoch' '    internal UiPipeClient(string trustedPythonImage)'
 $actualGate = Slice $window '    private bool InvalidateServiceEpoch' '    private void StartServiceConnection'
 $actualGate = One $actualGate 'private void OnEvent(UiPipeClient sender' 'internal void OnEvent(UiPipeClientExtract sender'
@@ -198,6 +203,8 @@ void SystemEvents_UserPreferenceChanged(object? sender,EventArgs e){}
 internal void Close()=>Window_Closed(null,EventArgs.Empty);
 
 readonly NavigationTimeDisplay _navigationTime=new();
+readonly GameControlSetupPrompt _setupPrompt=new();
+internal GameControlSetupPrompt SetupPrompt=>_setupPrompt;
 internal UiStatus? RawLatest=>_latestStatus;
 internal long UiSequence=>_uiSequence;
 UiPipeClientExtract? _service;
@@ -307,6 +314,29 @@ public static string Run()
 CultureInfo.CurrentCulture=CultureInfo.InvariantCulture;
 UiPipeClient.Clock=1_200_000_000UL;UiPipeClient.ClockThrows=false;
 var report=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
+{
+    var client=new UiPipeClientExtract();
+    var window=new MainWindowExtract(client);
+    window.PrepareForEventProbe();
+    var session=new GameControlMovementSession(1,1,42,100);
+    UiStatus StatusAt(long sequence)=>report with {
+        EventIdentity=new UiStatusEventIdentity(1,1,sequence), Control=new NativeControlStatus("connected","disengaged",null)
+    };
+    window.OnEvent(client,new PipeEvent(1,1,1,PipeEventKind.Status,StatusAt(1)));
+    var prompt=window.SetupPrompt;
+    prompt.ObserveGame(100);
+    C(prompt.TryStart(100,1,100) && prompt.Advance(2,session,null)==GameControlSetupTransition.Connected,
+        "setup registers on a current connection before axes arrive");
+    window.OnEvent(client,new PipeEvent(1,1,2,PipeEventKind.Status,StatusAt(2)));
+    C(prompt.Phase==GameControlSetupPhase.Succeeded,"fresh connected status without axes retains setup");
+    window.OnEvent(client,new PipeEvent(1,1,3,PipeEventKind.Status,StatusAt(3) with { Control=new("disconnected",null,null) }));
+    window.OnEvent(client,new PipeEvent(1,1,4,PipeEventKind.Status,StatusAt(4)));
+    C(prompt.Phase==GameControlSetupPhase.Ready && !prompt.Finish(),"status delivery revokes setup even between panel ticks");
+    C(prompt.TryStart(100,3,200) && prompt.Advance(4,session,201)==GameControlSetupTransition.Connected,
+        "setup retry can re-register");
+    window.OnEvent(client,new PipeEvent(1,1,5,PipeEventKind.Status,StatusAt(5) with { TimestampNs=1 }));
+    C(prompt.Phase==GameControlSetupPhase.Ready,"expired status revokes setup");
+}
 var mismatch=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.2");
 var c=new UiPipeClientExtract();var w=new MainWindowExtract(c);w.PrepareForEventProbe();
 w.OnEvent(c,new PipeEvent(1,1,1,PipeEventKind.Status,report));
@@ -760,7 +790,7 @@ return $"PASS {n} focused event lifecycle assertions; production methods extract
 '@
 
 $prefix='#nullable enable'+[char]10+'using System; using System.Linq; using System.Collections.Generic; using System.Collections.Concurrent; using System.Threading; using System.Threading.Tasks;'+[char]10
-$candidate=$prefix+$protocol+[char]10+$head+[char]10+$run+$middle+[char]10+$copy+$apply+$fresh+$expired+$refresh+$timer+$record+$connect+$start+$restart+$exit+$stop+$closing+$processExited+[char]10+'}'
+$candidate=$prefix+$protocol+[char]10+$setupTypes+[char]10+$head+[char]10+$run+$middle+[char]10+$copy+$apply+$fresh+$expired+$refresh+$timer+$record+$connect+$start+$restart+$exit+$stop+$closing+$processExited+[char]10+'}'
 $compiled=$candidate+[char]10+$tail
 $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($candidate)))
 $compiledHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($compiled)))

@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
+// Edited by: OpenAI-Codex_Source_Code
 namespace ETS2AP.Ui;
 
 internal readonly record struct GameControlMovementSession(long Epoch, long Generation, uint GamePid, long GameStartTicks);
@@ -11,6 +12,7 @@ internal sealed class GameControlMovementProgress
     private const double Neutral = 0.10, SteeringMoved = 0.25, PedalPressed = 0.30;
     private GameControlMovementSession? _activeSession, _sequenceSession;
     private GameControlInputs? _lastSample;
+    private UiStatus? _lastStatus;
     private ulong _lastNowNs, _lastSourceNs;
     private long _lastSequence;
     private int _steeringStage, _throttleStage, _brakeStage;
@@ -26,10 +28,12 @@ internal sealed class GameControlMovementProgress
     internal bool BrakePressed => _brakeStage >= 1;
     internal bool BrakeReleased => _brakeStage == 2;
     internal bool Complete => SteeringRightReturned && ThrottleReleased && BrakeReleased;
+    internal GameControlSetupDismissal Dismissal => Complete ? GameControlSetupDismissal.Done : GameControlSetupDismissal.Skip;
 
     internal void Invalidate()
     {
         _activeSession = null;
+        _lastStatus = null;
         ClearProgress();
     }
 
@@ -62,7 +66,7 @@ internal sealed class GameControlMovementProgress
         }
         bool repeatedEvent = identity.Sequence == _lastSequence;
         _lastSequence = identity.Sequence;
-        if (status.Control is not { Connection: "connected" } ||
+        if (status.Control is not { Connection: "connected" } || status.Perception?.GameFocused == false ||
             status.TelemetrySnapshotTimestampNs is not ulong source || source == 0 ||
             source > nowNs || nowNs - source > MaximumGapNs ||
             inputs is not { Steering: double steering, Throttle: double throttle, Brake: double brake } ||
@@ -83,6 +87,9 @@ internal sealed class GameControlMovementProgress
             Invalidate();
             return;
         }
+        if (_lastStatus is { } previous && !GameControlInputDisplay.HasCurrentAxisTiming(previous, nowNs))
+            ClearProgress();
+        _lastStatus = status;
         if (repeatedEvent)
         {
             if (source != _lastSourceNs || inputs != _lastSample) Invalidate();

@@ -1,6 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -82,15 +83,14 @@ internal static class ConnectorInstaller
         string gameRoot = Path.GetFullPath(gameFolder);
         IReadOnlyDictionary<string, byte[]> files = package.ReadVerifiedFiles();
 
-        string pluginDirectory = Path.Combine(gameRoot, "bin", "win_x64", "plugins");
-        using DirectoryTreeLease directoryLease = DirectoryTreeLease.Acquire(pluginDirectory, createLeaf: true);
+        string win64 = Path.Combine(gameRoot, "bin", "win_x64");
+        using DirectoryTreeLease directoryLease = DirectoryTreeLease.Acquire(win64);
         string canonicalGameRoot = directoryLease.GetLockedPath(gameRoot);
-        string canonicalWin64 = directoryLease.GetLockedPath(Path.Combine(gameRoot, "bin", "win_x64"));
-        string canonicalPluginDirectory = directoryLease.GetLockedPath(pluginDirectory);
+        string canonicalWin64 = directoryLease.GetLockedPath(win64);
         EnsureContained(canonicalGameRoot, canonicalWin64);
-        EnsureContained(canonicalGameRoot, canonicalPluginDirectory);
-        string gameExecutable = Path.Combine(canonicalWin64, "eurotrucks2.exe");
-        if (!File.Exists(gameExecutable)) throw new InvalidDataException("Selected folder is not an ETS2 installation.");
+        directoryLease.LockGamePlugins(canonicalWin64, createIfMissing: true);
+        string pluginDirectory = directoryLease.GetLockedPath(Path.Combine(canonicalWin64, "plugins"));
+        EnsureContained(canonicalGameRoot, pluginDirectory);
 
         string backupRoot = Path.Combine(canonicalWin64,
             $"ETS2AP_Backups_{DateTimeOffset.UtcNow:yyyyMMddTHHmmssfffZ}_{Guid.NewGuid():N}");
@@ -118,7 +118,7 @@ internal static class ConnectorInstaller
                     if (backupLease is null)
                     {
                         Directory.CreateDirectory(backupRoot);
-                        backupLease = DirectoryTreeLease.Acquire(backupRoot, createLeaf: false);
+                        backupLease = DirectoryTreeLease.Acquire(backupRoot);
                         EnsureContained(canonicalGameRoot, backupLease.GetLockedPath(backupRoot));
                     }
                     backup = Path.Combine(backupRoot, name);
@@ -246,12 +246,9 @@ internal static class ConnectorInstaller
         string? BackupPath, string? OriginalSha256, string ContentSha256);
 
     internal static IDisposable LockDirectoryTreeForChecks(string path) =>
-        DirectoryTreeLease.Acquire(path, createLeaf: false);
+        DirectoryTreeLease.Acquire(path);
 
-    internal static IDisposable LockDirectoryTreeForUninstall(string path) =>
-        DirectoryTreeLease.Acquire(path, createLeaf: false);
-
-    private sealed class DirectoryTreeLease : IDisposable
+    internal sealed class DirectoryTreeLease : IDisposable
     {
         private const uint FileReadAttributes = 0x00000080;
         private const uint FileShareRead = 0x00000001;
@@ -265,7 +262,7 @@ internal static class ConnectorInstaller
 
         private DirectoryTreeLease() { }
 
-        public static DirectoryTreeLease Acquire(string path, bool createLeaf)
+        public static DirectoryTreeLease Acquire(string path)
         {
             string fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
             string root = Path.GetPathRoot(fullPath)
@@ -281,13 +278,11 @@ internal static class ConnectorInstaller
                 string[] components = fullPath[root.Length..]
                     .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
                         StringSplitOptions.RemoveEmptyEntries);
-                for (int index = 0; index < components.Length; index++)
+                foreach (string component in components)
                 {
-                    current = Path.Combine(current, components[index]);
-                    bool last = index == components.Length - 1;
-                    if (!Directory.Exists(current) && !(last && createLeaf))
+                    current = Path.Combine(current, component);
+                    if (!Directory.Exists(current))
                         throw new InvalidDataException("A game installation directory is missing.");
-                    if (last && createLeaf) Directory.CreateDirectory(current);
                     lease.OpenAndLock(current);
                 }
                 return lease;
@@ -297,6 +292,24 @@ internal static class ConnectorInstaller
                 lease.Dispose();
                 throw;
             }
+        }
+
+        // Only an existing game installation may acquire a new plugins directory.
+        public bool LockGamePlugins(string win64, bool createIfMissing)
+        {
+            string binaries = GetLockedPath(win64);
+            if (!File.Exists(Path.Combine(binaries, "eurotrucks2.exe")))
+                throw new InvalidDataException("Selected folder is not an ETS2 installation.");
+
+            string plugins = Path.Combine(binaries, "plugins");
+            if (createIfMissing) Directory.CreateDirectory(plugins);
+            try { OpenAndLock(plugins); }
+            catch (Win32Exception error) when (!createIfMissing && error.NativeErrorCode is 2 or 3)
+            {
+                // Windows reports file or path not found for an absent plugin directory.
+                return false;
+            }
+            return true;
         }
 
         public string GetLockedPath(string path)
@@ -335,6 +348,11 @@ internal static class ConnectorInstaller
             {
                 handle.Dispose();
                 throw new InvalidDataException("Game installation paths cannot contain junctions or reparse points.");
+            }
+            if ((information.FileAttributes & (uint)FileAttributes.Directory) == 0)
+            {
+                handle.Dispose();
+                throw new InvalidDataException("Expected a game installation directory.");
             }
             if (!handles.TryAdd(fullPath, handle)) handle.Dispose();
         }

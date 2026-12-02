@@ -1,6 +1,7 @@
 # Edited by: OpenAI-Codex_Responsible: Source_Code
 # Edited by: OpenAI-Codex_Source_Code
 # Edited by: OpenAI-Codex_desktop_review
+# Edited by: OpenAI-Codex
 [CmdletBinding()]
 param()
 
@@ -62,13 +63,11 @@ try {
     $markerBytes = [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFileName($game))
     $markerFile.Write($markerBytes, 0, $markerBytes.Length)
 } finally { $markerFile.Dispose() }
-$win64 = Join-Path $game 'bin\win_x64'
-$plugins = [IO.Directory]::CreateDirectory((Join-Path $win64 'plugins')).FullName
-Assert-RegularPath $plugins
-[IO.File]::WriteAllBytes((Join-Path $win64 'eurotrucks2.exe'), [byte[]](0x4d, 0x5a))
+$win64 = [IO.Directory]::CreateDirectory((Join-Path $game 'bin\win_x64')).FullName
+Assert-RegularPath $win64
+$plugins = Join-Path $win64 'plugins'
 $sentinel = Join-Path $plugins 'other-plugin.dll'
-[IO.File]::WriteAllText($sentinel, 'Leave this unrelated plugin alone.')
-$sentinelHash = (Get-FileHash -LiteralPath $sentinel).Hash
+$sentinelHash = $null
 $active = Join-Path $plugins 'ets2ap_plugin.dll'
 
 function Invoke-InstalledHelper([string]$Action, [int]$ExpectedExit) {
@@ -88,14 +87,33 @@ function Invoke-InstalledHelper([string]$Action, [int]$ExpectedExit) {
             throw "Timed out waiting for $Action."
         }
         if ($process.ExitCode -ne $ExpectedExit) { throw "$Action returned $($process.ExitCode), expected $ExpectedExit." }
-        if ((Get-FileHash -LiteralPath $sentinel).Hash -ne $sentinelHash) { throw "$Action modified an unrelated file." }
+        if ($null -ne $sentinelHash -and (Get-FileHash -LiteralPath $sentinel).Hash -ne $sentinelHash) {
+            throw "$Action modified an unrelated file."
+        }
     } finally { $process.Dispose() }
 }
 
-foreach ($attempt in 1..2) {
-    Invoke-InstalledHelper install 0
-    if ((Get-FileHash -LiteralPath $active).Hash -ne $dllHash) { throw "Install $attempt DLL mismatch." }
-}
+Invoke-InstalledHelper install 1
+Invoke-InstalledHelper uninstall 1
+if (@(Get-ChildItem -LiteralPath $win64 -Force).Count -ne 0) { throw 'An invalid game folder was changed.' }
+[IO.File]::WriteAllBytes((Join-Path $win64 'eurotrucks2.exe'), [byte[]](0x4d, 0x5a))
+Invoke-InstalledHelper uninstall 12
+if (Test-Path -LiteralPath $plugins) { throw 'Removal created a plugins directory.' }
+$parkedSentinel = Join-Path $game 'other-plugin.dll'
+[IO.File]::WriteAllText($plugins, 'Leave this unrelated plugin alone.')
+$placeholderHash = (Get-FileHash -LiteralPath $plugins).Hash
+Invoke-InstalledHelper install 1
+Invoke-InstalledHelper uninstall 1
+if ((Get-FileHash -LiteralPath $plugins).Hash -ne $placeholderHash) { throw 'A file named plugins was modified.' }
+[IO.File]::Move($plugins, $parkedSentinel)
+Invoke-InstalledHelper install 0
+Assert-RegularPath $plugins
+if ((Get-FileHash -LiteralPath $active).Hash -ne $dllHash) { throw 'First install DLL mismatch.' }
+[IO.File]::Move($parkedSentinel, $sentinel)
+$sentinelHash = $placeholderHash
+Invoke-InstalledHelper install 0
+if ((Get-FileHash -LiteralPath $active).Hash -ne $dllHash) { throw 'Reinstall DLL mismatch.' }
+Write-Output 'Verified invalid-folder refusal, empty-game removal, preservation of a file named plugins and first installation into a new plugins directory.'
 if (@(Get-ChildItem -LiteralPath $win64 -Directory -Filter 'ETS2AP_Backups_*').Count -ne 0) {
     throw 'First install or identical reinstall created an unexpected replacement backup.'
 }

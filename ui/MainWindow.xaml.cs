@@ -820,6 +820,7 @@ public partial class MainWindow : Window
             ApplyExpiredStatus();
             return;
         }
+        _refreshVisibleGameSetup?.Invoke();
         if (status is null)
         {
             RecordStatus(null, telemetryFresh: false);
@@ -923,6 +924,7 @@ public partial class MainWindow : Window
             return;
         }
         _statusExpired = true;
+        _refreshVisibleGameSetup?.Invoke();
         if (!_hasObservedServiceConnection || !_serviceConnected)
             AddActivity(Strings.ActivityServiceConnected);
         _hasObservedServiceConnection = true;

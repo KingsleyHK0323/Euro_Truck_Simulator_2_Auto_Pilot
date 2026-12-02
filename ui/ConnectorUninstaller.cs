@@ -1,6 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex
 using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -71,10 +72,8 @@ internal static class ConnectorUninstaller
         string win64 = Path.Combine(gameRoot, "bin", "win_x64");
         string pluginDirectory = Path.Combine(win64, "plugins");
         if (isGameRunning()) return ConnectorInstaller.GameRunningExitCode;
-        if (!Directory.Exists(pluginDirectory)) return NothingInstalledExitCode;
-        using IDisposable lease = ConnectorInstaller.LockDirectoryTreeForUninstall(pluginDirectory);
-        if (!File.Exists(Path.Combine(win64, "eurotrucks2.exe")))
-            throw new InvalidDataException("Selected folder is not an ETS2 installation.");
+        using var lease = ConnectorInstaller.DirectoryTreeLease.Acquire(win64);
+        if (!lease.LockGamePlugins(win64, createIfMissing: false)) return NothingInstalledExitCode;
 
         var open = new List<OwnedFile>();
         try

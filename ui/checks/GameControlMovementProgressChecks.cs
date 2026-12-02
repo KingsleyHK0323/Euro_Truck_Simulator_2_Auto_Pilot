@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
+// Edited by: OpenAI-Codex_Source_Code
 using ETS2AP.Ui;
 
 internal static class GameControlMovementProgressChecks
@@ -11,6 +12,8 @@ internal static class GameControlMovementProgressChecks
     internal static void Run()
     {
         var normal = new Scenario();
+        Require(normal.Progress.Dismissal == GameControlSetupDismissal.Skip,
+            "A connected player without a movement sample can skip.");
         normal.Next(new GameControlInputs(0.10, 0.10, 0.10));
         Require(normal.Progress.NeutralCaptured && !normal.Progress.SteeringLeft, "All axes need a neutral start.");
         normal.Next(Left);
@@ -23,10 +26,61 @@ internal static class GameControlMovementProgressChecks
             "Steering returns and throttle press are tracked separately.");
         normal.Next(Neutral);
         normal.Next(new GameControlInputs(0, 0, 0.30));
-        Require(normal.Progress.ThrottleReleased && normal.Progress.BrakePressed && !normal.Progress.Complete,
+        Require(normal.Progress.ThrottleReleased && normal.Progress.BrakePressed && !normal.Progress.Complete &&
+            normal.Progress.Dismissal == GameControlSetupDismissal.Skip,
             "Brake press must also be released.");
         normal.Next(Neutral);
-        Require(normal.Progress.Complete, "All reported movements complete at the inclusive thresholds.");
+        Require(normal.Progress.Complete && normal.Progress.Dismissal == GameControlSetupDismissal.Done,
+            "Done requires all reported movements, including the last release.");
+        GameControlSetupPrompt RegisteredPrompt()
+        {
+            var prompt = new GameControlSetupPrompt();
+            prompt.ObserveGame(normal.Session.GameStartTicks);
+            Require(prompt.TryStart(normal.Session.GameStartTicks, 1, 1) &&
+                prompt.Advance(2, normal.Session, null) == GameControlSetupTransition.Connected,
+                "The dismissal check requires a registered session.");
+            return prompt;
+        }
+        var valid = RegisteredPrompt();
+        Require(valid.TryDismiss(GameControlSetupDismissal.Done, () => normal.Progress.Complete) &&
+            !valid.IsVisible(true), "A current Done click must dismiss the panel.");
+        var expired = RegisteredPrompt();
+        UiStatus lastSample = normal.Report(normal.Source, normal.Sequence, Neutral);
+        Require(!expired.TryDismiss(normal.Progress.Dismissal, () =>
+        {
+            normal.Deliver(lastSample, normal.Source + 250_000_001);
+            return normal.Progress.Complete;
+        }) && expired.IsVisible(true) && normal.Progress.Dismissal == GameControlSetupDismissal.Skip,
+            "A Done click that discovers expiry must show Skip and keep the panel open.");
+        Require(expired.TryDismiss(GameControlSetupDismissal.Skip, () => normal.Progress.Complete) &&
+            !expired.IsVisible(true), "Only a separate Skip click may dismiss the expired check.");
+        void VerifyDoneRevoked(Action<Scenario, UiStatus> interrupt)
+        {
+            var check = new Scenario();
+            check.Next(Neutral);
+            check.Next(new GameControlInputs(0.5, 0.5, 0));
+            check.Next(Neutral);
+            check.Next(new GameControlInputs(-0.5, 0, 0.5));
+            UiStatus last = check.Next(Neutral);
+            Require(check.Progress.Dismissal == GameControlSetupDismissal.Done, "Expected a completed check.");
+            interrupt(check, last);
+            check.Next(Neutral);
+            Require(check.Progress.Dismissal == GameControlSetupDismissal.Skip, "Old completion survived interruption.");
+        }
+        VerifyDoneRevoked((s, last) => s.Deliver(last, s.Now + 250_000_001));
+        VerifyDoneRevoked((s, _) => s.Next(new GameControlInputs(0, null, 0)));
+        VerifyDoneRevoked((s, last) => s.Deliver(last with { Control = new("disconnected", null, null) }, s.Now));
+        VerifyDoneRevoked((s, last) => s.Deliver(last with { Perception = new(true, 0, false, true, false, null, null) }, s.Now));
+        VerifyDoneRevoked((s, _) => s.Session = s.Session with { Generation = 2 });
+        VerifyDoneRevoked((s, _) => s.Progress.Invalidate());
+
+        var expiredBetween = new Scenario();
+        expiredBetween.Next(Neutral);
+        UiStatus lastLeft = expiredBetween.Next(Left);
+        expiredBetween.Deliver(lastLeft with { AgeS = 0.25 }, expiredBetween.Now);
+        expiredBetween.Next(Neutral);
+        Require(expiredBetween.Progress.NeutralCaptured && !expiredBetween.Progress.SteeringLeft,
+            "Fresh replacement data cannot bridge expiry of the previous reading's reported age.");
 
         var simultaneous = new Scenario();
         simultaneous.Next(Neutral);

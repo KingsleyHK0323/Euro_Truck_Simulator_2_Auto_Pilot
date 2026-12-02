@@ -204,6 +204,7 @@ internal void Close()=>Window_Closed(null,EventArgs.Empty);
 
 readonly NavigationTimeDisplay _navigationTime=new();
 readonly GameControlSetupPrompt _setupPrompt=new();
+internal Action? _refreshVisibleGameSetup;
 internal GameControlSetupPrompt SetupPrompt=>_setupPrompt;
 internal UiStatus? RawLatest=>_latestStatus;
 internal long UiSequence=>_uiSequence;
@@ -324,17 +325,34 @@ var report=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
     };
     window.OnEvent(client,new PipeEvent(1,1,1,PipeEventKind.Status,StatusAt(1)));
     var prompt=window.SetupPrompt;
+    var delivered=new List<(long sequence,bool completeAxes)>();
+    window._refreshVisibleGameSetup=()=>{
+        var latest=window.RawLatest;
+        delivered.Add((latest?.EventIdentity?.Sequence ?? 0,
+            latest?.ControlInputs is { Steering: not null, Throttle: not null, Brake: not null }));
+    };
     prompt.ObserveGame(100);
     C(prompt.TryStart(100,1,100) && prompt.Advance(2,session,null)==GameControlSetupTransition.Connected,
         "setup registers on a current connection before axes arrive");
-    window.OnEvent(client,new PipeEvent(1,1,2,PipeEventKind.Status,StatusAt(2)));
+    window.OnEvent(client,new PipeEvent(1,1,2,PipeEventKind.Status,StatusAt(2) with { ControlInputs=new(0,null,0) }));
     C(prompt.Phase==GameControlSetupPhase.Succeeded,"fresh connected status without axes retains setup");
     window.OnEvent(client,new PipeEvent(1,1,3,PipeEventKind.Status,StatusAt(3) with { Control=new("disconnected",null,null) }));
-    window.OnEvent(client,new PipeEvent(1,1,4,PipeEventKind.Status,StatusAt(4)));
-    C(prompt.Phase==GameControlSetupPhase.Ready && !prompt.Finish(),"status delivery revokes setup even between panel ticks");
+    window.OnEvent(client,new PipeEvent(1,1,4,PipeEventKind.Status,StatusAt(4) with { ControlInputs=new(0,0,0) }));
+    C(delivered.Contains((2,false)) && delivered.Last()==(4,true),
+        "the visible panel receives the incomplete sample and the later full sample between timer ticks");
+    C(prompt.Phase==GameControlSetupPhase.Ready && !prompt.TryDismiss(GameControlSetupDismissal.Done,()=>true),"status delivery revokes setup even between panel ticks");
     C(prompt.TryStart(100,3,200) && prompt.Advance(4,session,201)==GameControlSetupTransition.Connected,
         "setup retry can re-register");
-    window.OnEvent(client,new PipeEvent(1,1,5,PipeEventKind.Status,StatusAt(5) with { TimestampNs=1 }));
+    window.OnEvent(client,new PipeEvent(1,1,5,PipeEventKind.Status,StatusAt(5) with {
+        Perception=null, ControlInputs=new(0,0,0) }));
+    C(prompt.Phase==GameControlSetupPhase.Succeeded,"missing focus observation preserves registration");
+    window.OnEvent(client,new PipeEvent(1,1,6,PipeEventKind.Status,StatusAt(6) with {
+        Perception=new(true,0,false,true,false,null,null), ControlInputs=new(0,0,0) }));
+    window.OnEvent(client,new PipeEvent(1,1,7,PipeEventKind.Status,StatusAt(7) with { ControlInputs=new(0,0,0) }));
+    C(prompt.Phase==GameControlSetupPhase.Ready,"delivered focus loss followed by recovery still requires a retry");
+    C(prompt.TryStart(100,5,300) && prompt.Advance(6,session,301)==GameControlSetupTransition.Connected,
+        "new attempt after reported focus loss can register");
+    window.OnEvent(client,new PipeEvent(1,1,8,PipeEventKind.Status,StatusAt(8) with { TimestampNs=1 }));
     C(prompt.Phase==GameControlSetupPhase.Ready,"expired status revokes setup");
 }
 var mismatch=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.2");

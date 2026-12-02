@@ -40,13 +40,16 @@ internal static class GameControlSetupPromptChecks
             "A successful check should display confirmation.");
         Require(prompt.Advance(65_000, session, null) == GameControlSetupTransition.None && prompt.IsVisible(true),
             "Confirmation must remain visible until the player finishes.");
-        Require(prompt.Finish() && !prompt.IsVisible(true), "Done must close the verification prompt.");
-        Require(!prompt.Finish(), "A closed prompt must not finish again.");
+        Require(!prompt.ObserveForegroundChange(42, 99, 29_501, 65_000) &&
+            !prompt.ObserveForegroundChange(42, 42, 65_000, 65_000),
+            "Earlier focus notifications and the checked window itself must preserve registration.");
+        Require(prompt.TryDismiss(GameControlSetupDismissal.Skip, () => false) && !prompt.IsVisible(true), "Skipping without axes must close the verification prompt.");
+        Require(!prompt.TryDismiss(GameControlSetupDismissal.Skip, () => false), "A closed prompt must not finish again.");
         Require(prompt.TryStart(firstGame, 65_001, 65_001), "The shortcut can start a new check after hiding.");
         Require(prompt.Advance(65_002, session, null) == GameControlSetupTransition.Connected && prompt.IsVisible(true),
             "A reopened check can show confirmation again without another click.");
         Require(prompt.Advance(65_003, null, null) == GameControlSetupTransition.None &&
-            prompt.Phase == GameControlSetupPhase.Ready && !prompt.Finish(),
+            prompt.Phase == GameControlSetupPhase.Ready && !prompt.TryDismiss(GameControlSetupDismissal.Skip, () => false),
             "A control disconnect must replace Done with a retryable action.");
         Require(prompt.TryStart(firstGame, 65_004, 800), "The same action must retry.");
         Require(prompt.Advance(65_005, session, 800) == GameControlSetupTransition.None &&
@@ -62,9 +65,21 @@ internal static class GameControlSetupPromptChecks
         prompt.ObserveStatus(status, () => 802);
         Require(prompt.Advance(65_008, session, null) == GameControlSetupTransition.None &&
             prompt.Phase == GameControlSetupPhase.Succeeded, "A missing axis sample alone cannot revoke registration.");
+        var focusPrompt = new GameControlSetupPrompt();
+        focusPrompt.ObserveGame(firstGame);
+        Require(focusPrompt.TryStart(firstGame, 1, 1) &&
+            focusPrompt.Advance(2, session, 802) == GameControlSetupTransition.Connected, "Focus check registration failed.");
+        focusPrompt.ObserveStatus(status, () => 802);
+        Require(focusPrompt.Phase == GameControlSetupPhase.Succeeded, "Absent perception cannot establish focus loss.");
+        var unfocused = new PerceptionStatus(true, 0, false, true, false, null, null);
+        focusPrompt.ObserveStatus(status with { Perception = unfocused }, () => 803);
+        focusPrompt.ObserveStatus(status with { Perception = unfocused with { GameFocused = true } }, () => 804);
+        Require(focusPrompt.Phase == GameControlSetupPhase.Ready &&
+            !focusPrompt.TryDismiss(GameControlSetupDismissal.Done, () => true),
+            "A reported focus loss followed by recovery cannot restore a previous Done action.");
         prompt.ObserveStatus(status with { Control = new NativeControlStatus("disconnected", null, null) }, () => 803);
         prompt.ObserveStatus(status, () => 804);
-        Require(prompt.Phase == GameControlSetupPhase.Ready && !prompt.Finish(),
+        Require(prompt.Phase == GameControlSetupPhase.Ready && !prompt.TryDismiss(GameControlSetupDismissal.Skip, () => false),
             "A disconnect followed by a connected status between timer ticks still requires retry.");
         Require(prompt.TryStart(firstGame, 65_009, 810) &&
             prompt.Advance(65_010, session, 811) == GameControlSetupTransition.Connected, "Fresh retry failed.");
@@ -76,8 +91,10 @@ internal static class GameControlSetupPromptChecks
         Require(prompt.Advance(65_013, replacement, 821) == GameControlSetupTransition.None &&
             prompt.Advance(65_014, replacement, 826) == GameControlSetupTransition.Connected,
             "A service restart during retry must exclude buffered samples even if they postdate the click.");
-        prompt.LoseForeground();
-        Require(!prompt.Finish() && prompt.TryStart(firstGame, 65_014, 830) &&
+        Require(prompt.ObserveForegroundChange(42, 99, 65_013, 65_014) &&
+            !prompt.ObserveForegroundChange(42, 42, 65_014, 65_014),
+            "A reported focus loss and return between ticks must revoke the previous attempt.");
+        Require(!prompt.TryDismiss(GameControlSetupDismissal.Skip, () => false) && prompt.TryStart(firstGame, 65_014, 830) &&
             prompt.Advance(65_015, replacement, 821) == GameControlSetupTransition.None,
             "Focus loss must discard success and reject readings from before the retry.");
         prompt.LoseForeground();

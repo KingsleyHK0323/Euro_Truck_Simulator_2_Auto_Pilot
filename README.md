@@ -27,11 +27,15 @@ The development MSI includes the same connector ZIP published separately by the 
 
 If Setup reports that the installed connector package is missing or failed verification, repair ETS2 Auto Pilot with Windows Installer or reinstall the official MSI for the same app version. Then retry the connector action. (Edited by: OpenAI-Codex)
 
+Setup checks for `bin/win_x64/eurotrucks2.exe` before it creates a missing `plugins` folder. If you select a valid game installation without that folder, **Remove connector** reports that there is nothing to remove. (Edited by: OpenAI-Codex)
+
 If you move ETS2 to another Steam library, the desktop app looks for it again on startup. It keeps a working custom folder and selects a new folder automatically when it finds exactly one installation. If several installations are present and the saved folder is unavailable, choose the one you play in Setup. (Edited by: OpenAI-Codex)
 
 Start ETS2 with the desktop app open, then click **Connect game controls** or press **Ctrl+Shift+F9** while ETS2 is focused. The connector registers steering, throttle and brake through the SCS Input SDK. Existing custom profiles need compatible semantic bindings. A successful registration confirms the device connection only.
 
-With ETS2 focused and unpaused, begin with the steering centered and both pedals released. Turn left, return to center, turn right and return to center. Press and release the accelerator and brake one at a time. The panel shows the percentages ETS2 reports and marks each movement it observes. Left steering is positive. Local keyboard and controller observations appear separately. After returning to the game from another window, begin at rest again. Select **Done** to close the panel. **Ctrl+Shift+F9** opens it again. (Edited by: OpenAI-Codex)
+With ETS2 focused and unpaused, begin with the steering centered and both pedals released. Turn left, return to center, turn right and return to center. Press and release the accelerator and brake one at a time. The panel shows the percentages ETS2 reports and marks each movement it observes. Left steering is positive. Local keyboard and controller observations appear separately. **Done** appears after the game reports all these movements in the current check. To close earlier, select **Skip movement check and close**. Press **Ctrl+Shift+F9** to start again after switching windows or skipping the check. (Edited by: OpenAI-Codex)
+
+If a custom profile shows no response, look for `ETS2AP: registered SCS semantic inputs steering, aforward, abackward` in `game.log.txt`. If it is present, compare the `steering`, `aforward` and `abackward` mixes in that profile’s `controls.sii` with those in a fresh test profile. The [SCS SDK device notes](third_party/scs_sdk/include/scssdk_input_device.h) describe the semantic input references to look for. (Edited by: OpenAI-Codex)
 
 The connector ZIP includes the SCS Telemetry and Input SDK MIT license notice beside the DLL payload.
 

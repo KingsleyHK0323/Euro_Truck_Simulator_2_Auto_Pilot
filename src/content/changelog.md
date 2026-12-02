@@ -4,6 +4,14 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Show recent Windows keyboard, controller and unclassified HID observations beside the steering and pedal values reported by ETS2. Distinguish a disconnected controller from a failed XInput probe. (Edited by: OpenAI-Codex_Source_Code)
+
+- Revoke input authorization when the observed controller slots or Raw Input device counts change, and across a failed inventory and its recovery. A new desktop connection and player authorization are required before engagement. (Edited by: OpenAI-Codex_native_readiness)
+
+- Check the road between the three farthest measured pairs of lane markings for front obstacles. Missing or narrow boundaries leave that part of the road unknown. The production detector still requires validation on labeled ETS2 frames. (Edited by: OpenAI-Codex_driver_authorization)
+
+- Document the manual connector installation for v0.0.3. That desktop version rejects the GitHub download URL after the repository owner's name changed. The [v0.0.3 installation instructions](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/blob/Source_Code/README.md#v003-preview) include the official ZIP digest and the ETS2 plugin folder. (Edited by: OpenAI-Codex)
+
 - Count time spent in transit when showing the reported game inputs. A reading at exactly 250 ms is still visible. Older readings clear from the setup panel. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_desktop_review)
 
 - Check the installed Windows app during packaging. The check opens the desktop, observes a status from its bundled Python service with ETS2 absent, and checks that both processes exit before uninstalling the MSI. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_Source_Code)

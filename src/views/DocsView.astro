@@ -12,7 +12,16 @@ interface Props {
 const { locale } = Astro.props;
 const previewVersion = "0.0.3";
 const previewTag = `v${previewVersion}`;
-const previewAssets = [`ETS2AP_V${previewVersion}_x64_en-US.msi`, `ETS2AP_DLL_V${previewVersion}.zip`];
+const previewAssets = [
+  {
+    name: `ETS2AP_V${previewVersion}_x64_en-US.msi`,
+    sha256: "43454d885019cd47f74447b4d96a4b61b5a1fd84d1ca00fba27c0914f96f60fa",
+  },
+  {
+    name: `ETS2AP_DLL_V${previewVersion}.zip`,
+    sha256: "dd7875bfd78e94b04ba1a793679644f91f07709ce545827e5b6a3cb0cee1731c",
+  },
+];
 
 const sections = [
   { title: t("docs.overviewHeading", locale), body: t("docs.overviewBody", locale), state: t("label.inDevelopment", locale) },
@@ -36,8 +45,14 @@ const sections = [
               <p><a href={section.href}>{t("docs.installHeading", locale)} · {t("docs.releasesLink", locale)}</a></p>
               <p><a href={`${communityLinks.releases}/tag/${previewTag}`}>{t("docs.releasesLink", locale)} · {previewTag}</a></p>
               <ul class="release-assets">
-                {previewAssets.map((name) => (
-                  <li><a href={`${communityLinks.releases}/download/${previewTag}/${name}`}>{name}</a></li>
+                {previewAssets.map(({ name, sha256 }) => (
+                  <li>
+                    <a href={`${communityLinks.releases}/download/${previewTag}/${name}`}>{name}</a>
+                    <details>
+                      <summary aria-label={`SHA-256 · ${name}`}>SHA-256</summary>
+                      <code>{sha256}</code>
+                    </details>
+                  </li>
                 ))}
               </ul>
               <p><a href={`${communityLinks.github}/blob/Source_Code/README.md#v003-preview`} hreflang="en">{t("docs.installHeading", locale)} · {previewTag} · README (EN)</a></p>
@@ -68,7 +83,13 @@ const sections = [
 </Base>
 
 <style>
-  .release-assets a {
+  .release-assets a,
+  .release-assets code {
     overflow-wrap: anywhere;
+  }
+
+  .release-assets code {
+    white-space: normal;
+    user-select: all;
   }
 </style>

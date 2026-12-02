@@ -8,7 +8,7 @@ All notable changes to this project are documented here and published on the pro
 
 - Hide the setup overlay if ETS2 loses foreground focus while a control reading is being displayed. (Edited by: OpenAI-Codex_desktop_review)
 
-- Show which steering and pedal movements ETS2 has reported during control setup. Each check begins with all three axes at rest and uses fresh observations from the same game and desktop connection. (Edited by: OpenAI-Codex_desktop_review)
+- Show which steering and pedal movements ETS2 has reported during control setup. Each check begins with all three axes at rest and uses fresh observations from the same game and desktop connection. A missing status keeps the setup panel from reporting a connection. (Edited by: OpenAI-Codex_desktop_review, OpenAI-Codex)
 
 - Add a Windows Installer upgrade check from the published v0.0.3 MSI. A manual candidate build can verify the old product was removed and that the new product, desktop and offline connector work together. (Edited by: OpenAI-Codex_Source_Code)
 

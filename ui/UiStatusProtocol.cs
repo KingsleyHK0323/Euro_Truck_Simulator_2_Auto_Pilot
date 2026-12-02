@@ -2,6 +2,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Text.Json;
@@ -32,7 +33,7 @@ internal sealed record NativeControlStatus(string Connection, string? State, str
 internal sealed record GameControlInputs(double? Steering, double? Throttle, double? Brake);
 internal readonly record struct UiStatusEventIdentity(long Epoch, long Generation, long Sequence)
 {
-    internal static bool Matches(UiStatus? status, long epoch, long generation, long sequence) =>
+    internal static bool Matches([NotNullWhen(true)] UiStatus? status, long epoch, long generation, long sequence) =>
         epoch > 0 && generation > 0 && sequence > 0 && status?.EventIdentity is UiStatusEventIdentity identity &&
         identity.Epoch == epoch && identity.Generation == generation && identity.Sequence == sequence;
 }

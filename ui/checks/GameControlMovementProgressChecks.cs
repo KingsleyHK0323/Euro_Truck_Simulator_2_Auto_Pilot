@@ -151,6 +151,7 @@ internal static class GameControlMovementProgressChecks
             second.EventIdentity == new UiStatusEventIdentity(1, 2, 2),
             "Each status keeps its original connection and sequence without mutating another status.");
         Require(UiStatusEventIdentity.Matches(first, 1, 1, 1) &&
+            !UiStatusEventIdentity.Matches(null, 1, 1, 1) &&
             !UiStatusEventIdentity.Matches(first, 1, 1, 2) &&
             !UiStatusEventIdentity.Matches(first, 1, 2, 1) &&
             !UiStatusEventIdentity.Matches(unbound, 1, 1, 1),

@@ -142,7 +142,7 @@ class DriverAssistRuntime:
                 if self._front_detector_validated:
                     front_clear = detect_front_clear(
                         frame.rgb, width=160, height=90,
-                        lane_confidence=lane.confidence, lane_center_x=lane.center_x,
+                        lane_confidence=lane.confidence, lane_center_x=lane.center_x, lane=lane,
                     )
 
         post_now_ns = self._clock_at_or_after(entry_now_ns)

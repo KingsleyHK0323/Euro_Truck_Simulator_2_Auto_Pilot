@@ -3,6 +3,8 @@
 <!-- Edited by: OpenAI-Codex_Source_Code -->
 # Desktop UI preview
 
+The in-game setup panel shows ETS2's reported axes alongside local observations for the verified foreground game window. The existing capture tick polls four XInput slots. A successful slot can report activity or idle; only error 1167 means the slot has no controller. Other errors leave the overall probe unhealthy even when another slot reports activity. The panel expires its local sample after 250 ms. It shows key presses/releases, unclassified HID reports, device removals and raw read errors seen within the last second. These events do not identify a steering wheel model, an ETS2 binding or the physical source of a game axis. Setup confirmation and local observations do not grant driving permission. (Edited by: OpenAI-Codex_Source_Code)
+
 The checks project excludes only the unregistered `UiAtomicFrameQueueResearch.cs` research draft from its default C# compilation items; the file remains available for review. Existing registered checks are not excluded by this rule. The `.cs.txt` research versions remain outside the default C# compile glob. This configuration change has not been built. (Edited by: OpenAI-Codex_lock_review)
 
 Speed and speed-limit values are shown as `--` when their km/h conversion is nonfinite. This guard sets no physical plausibility limit and does not establish independent telemetry freshness. (Edited by: OpenAI-Codex_Responsible: Source_Code)

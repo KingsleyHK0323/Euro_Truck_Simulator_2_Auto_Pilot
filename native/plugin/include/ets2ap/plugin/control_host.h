@@ -27,6 +27,7 @@ struct ControlHostOptions {
     std::function<PhysicalInputStatus()> sample_physical_input{};
     std::chrono::milliseconds tick_interval{10};
     std::function<bool()> ui_authorized{}; // Edited by: OpenAI-Codex_native_readiness
+    std::function<void()> invalidate_input_connection{};
     std::function<std::optional<double>(std::uint64_t)> fresh_speed_mps{};
     std::vector<input::SteeringCurvePoint> steering_curve{};
 };
@@ -64,6 +65,7 @@ private:
     std::mutex operation_mutex_{};
     input::ControlCore core_{};
     PhysicalInputStatus physical_input_status_{};
+    bool sampled_input_topology_{};
     std::jthread worker_{};
     std::atomic<bool> running_{false};
     std::uint64_t last_clock_ns_{};

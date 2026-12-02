@@ -76,7 +76,7 @@ std::uint16_t ReadAsyncKeyState(int key) noexcept {
     return static_cast<std::uint16_t>(GetAsyncKeyState(key));
 }
 
-bool ReadDeviceInventory(bool& unclassified_hid_present) noexcept {
+bool ReadDeviceInventory(PhysicalInputTopology& topology) noexcept {
     UINT count = 0;
     constexpr UINT kFailure = std::numeric_limits<UINT>::max();
     if (GetRawInputDeviceList(nullptr, &count, sizeof(RAWINPUTDEVICELIST)) == kFailure ||
@@ -86,13 +86,19 @@ bool ReadDeviceInventory(bool& unclassified_hid_present) noexcept {
         std::vector<RAWINPUTDEVICELIST> devices(count);
         if (count != 0) {
             UINT actual_count = count;
-            if (GetRawInputDeviceList(devices.data(), &actual_count,
-                                      sizeof(RAWINPUTDEVICELIST)) == kFailure ||
-                actual_count > count) return false;
-            devices.resize(actual_count);
+            const auto written = GetRawInputDeviceList(devices.data(), &actual_count,
+                                                      sizeof(RAWINPUTDEVICELIST));
+            if (written == kFailure || written > count) return false;
+            devices.resize(written);
         }
-        unclassified_hid_present = std::any_of(devices.begin(), devices.end(),
-            [](const RAWINPUTDEVICELIST& device) { return device.dwType == RIM_TYPEHID; });
+        for (const auto& device : devices) {
+            switch (device.dwType) {
+            case RIM_TYPEKEYBOARD: ++topology.keyboards; break;
+            case RIM_TYPEMOUSE: ++topology.mice; break;
+            case RIM_TYPEHID: ++topology.hid_devices; break;
+            default: return false;
+            }
+        }
         return true;
     } catch (...) {
         return false;
@@ -231,7 +237,9 @@ PhysicalInputStatus EvaluatePhysicalInputSample(const PhysicalInputSample& sampl
     return {
         sample_valid,
         sample_valid && sample.coverage_validated && !sample.unclassified_hid_present,
-        !sample_valid || sample.keyboard_active || sample.xinput_active};
+        !sample_valid || sample.keyboard_active || sample.xinput_active,
+        sample.xinput_probe_available && sample.device_inventory_available
+            ? std::optional{sample.topology} : std::nullopt};
 }
 
 PhysicalInputSample ReadSystemPhysicalInputSample(
@@ -248,6 +256,7 @@ PhysicalInputSample ReadSystemPhysicalInputSample(
             XINPUT_STATE state{};
             const DWORD result = xinput.get_state(index, &state);
             if (result == ERROR_SUCCESS) {
+                sample.topology.connected_xinput_slots |= 1U << index;
                 sample.xinput_active = sample.xinput_active || IsXInputActive(state.Gamepad);
             } else if (result != ERROR_DEVICE_NOT_CONNECTED) {
                 sample.xinput_probe_available = false;
@@ -255,7 +264,8 @@ PhysicalInputSample ReadSystemPhysicalInputSample(
         }
     }
 
-    sample.device_inventory_available = ReadDeviceInventory(sample.unclassified_hid_present);
+    sample.device_inventory_available = ReadDeviceInventory(sample.topology);
+    sample.unclassified_hid_present = sample.topology.hid_devices != 0;
     // Device and keyboard/controller coverage still needs in-game validation.
     sample.coverage_validated = false;
     return sample;

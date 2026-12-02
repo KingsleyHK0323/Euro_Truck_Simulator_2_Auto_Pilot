@@ -73,6 +73,31 @@ def _safe_inputs(**changes: object) -> DriverInputs:
 
 
 class LanePerceptionTests(unittest.TestCase):
+    # Edited by: OpenAI-Codex_driver_authorization
+    def test_far_corridor_checks_supported_lane_interior(self):
+        for shift in (-6, 0, 4):
+            for patch_offset, expected in ((0, False), (-30, True), (30, True)):
+                with self.subTest(shift=shift, patch_offset=patch_offset):
+                    pixels = bytearray(_frame(lane_shift=shift))
+                    for y in range(52, 56):
+                        for x in range(77 + shift + patch_offset, 83 + shift + patch_offset):
+                            index = (y * 160 + x) * 3
+                            pixels[index:index + 3] = bytes((161, 0, 0))
+                    rgb = bytes(pixels)
+                    lane = detect_lane(rgb, width=160, height=90)
+                    self.assertIs(detect_front_clear(rgb, width=160, height=90, lane=lane,
+                                                     lane_confidence=lane.confidence,
+                                                     lane_center_x=lane.center_x), expected)
+
+    def test_missing_far_pair_cannot_confirm_clear(self):
+        pixels = bytearray(_frame())
+        start = 50 * 160 * 3
+        pixels[start:start + 160 * 3] = bytes([48]) * (160 * 3)
+        rgb = bytes(pixels)
+        lane = detect_lane(rgb, width=160, height=90)
+        self.assertGreaterEqual(lane.confidence, 0.70)
+        self.assertIsNone(detect_front_clear(rgb, width=160, height=90, lane_confidence=lane.confidence))
+
     def test_parallel_vertical_stripes_do_not_establish_lane_perspective(self):
         row = bytearray([48, 48, 48] * 160)
         for x in (54, 55, 104, 105):

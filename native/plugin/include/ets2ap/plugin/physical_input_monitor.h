@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <span>
 
 namespace ets2ap::plugin {
@@ -54,6 +55,14 @@ private:
 
 KeyboardInputReportState& GlobalKeyboardInputReportState() noexcept;
 
+struct PhysicalInputTopology {
+    std::uint32_t connected_xinput_slots{};
+    std::uint32_t keyboards{};
+    std::uint32_t mice{};
+    std::uint32_t hid_devices{};
+    bool operator==(const PhysicalInputTopology&) const = default;
+};
+
 struct PhysicalInputSample {
     bool keyboard_state_observed{};
     bool xinput_probe_available{};
@@ -62,6 +71,7 @@ struct PhysicalInputSample {
     bool xinput_active{};
     bool unclassified_hid_present{};
     bool coverage_validated{}; // Production remains false until device coverage is verified in game.
+    PhysicalInputTopology topology{};
 };
 
 using KeyboardStateReader = std::uint16_t (*)(int key) noexcept;
@@ -74,6 +84,7 @@ struct PhysicalInputStatus {
     bool sample_valid{};
     bool healthy{};
     bool manual_input_active{true};
+    std::optional<PhysicalInputTopology> topology{};
 };
 
 PhysicalInputStatus EvaluatePhysicalInputSample(const PhysicalInputSample& sample) noexcept;

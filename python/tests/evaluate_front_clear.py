@@ -34,7 +34,7 @@ def evaluate(manifest: Path) -> dict:
                 rgb = frame.read(160 * 90 * 3 + 1)
             lane = detect_lane(rgb, width=160, height=90)
             result = detect_front_clear(rgb, width=160, height=90, lane_confidence=lane.confidence,
-                                        lane_center_x=lane.center_x)
+                                        lane_center_x=lane.center_x, lane=lane)
             prediction = "unknown" if result is None else "clear" if result else "blocked"
             counts[label][prediction] += 1
             if label == "blocked" and result is True:

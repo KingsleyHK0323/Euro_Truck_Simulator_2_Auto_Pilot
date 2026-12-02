@@ -679,6 +679,64 @@ ETS2AP_TEST(ControlHostRechecksCalibratedSteeringOnIdleTicks) {
     host.Stop();
 }
 
+ETS2AP_TEST(ControlHostRevokesAnIdleControllerGrantOnRemovalAndInventoryRecovery) {
+    std::atomic<std::uint64_t> clock{kStartNs};
+    std::atomic<unsigned> slots{3U};
+    std::atomic<bool> complete{true};
+    CapturedOutput output;
+    KeyboardInputReportState consent;
+    const auto received = std::chrono::steady_clock::now();
+    auto options = OptionsFor(clock, output);
+    options.ui_authorized = [&] { return consent.Snapshot(received).ui_authorized; };
+    options.invalidate_input_connection = [&] { consent.Disconnect(); };
+    options.sample_physical_input = [&] {
+        PhysicalInputSample sample{};
+        sample.keyboard_state_observed = sample.device_inventory_available = true;
+        sample.coverage_validated = true;
+        sample.xinput_probe_available = complete.load();
+        sample.topology.connected_xinput_slots = slots.load();
+        return EvaluatePhysicalInputSample(sample);
+    };
+    ControlHost host(std::move(options));
+    CHECK(host.Start());
+    CHECK(host.Connect());
+    const auto grant = [&] {
+        consent.BeginConnection(10);
+        CHECK(consent.Update({1, true, false, false, 20}, received, 20));
+        CHECK(consent.Update({2, true, false, true, 30}, received, 30));
+    };
+    grant();
+    const auto send = [&](std::uint64_t sequence, bool engage) {
+        const auto time = clock.fetch_add(1) + 1;
+        return host.AcceptCommand(Packet(sequence, time, 0, engage ? 0.5 : 0.0, 0, engage),
+                                  SafeGates()).outcome;
+    };
+    CHECK_EQ(send(1, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(2, true), CommandOutcome::Accepted);
+    slots.store(1U);
+    CHECK(WaitForSnapshot(output, [](const ControlSnapshot& snapshot) {
+        return snapshot.last_accepted_sequence == 2 && snapshot.state == ControlState::ManualOverrideLatched &&
+               snapshot.steering == 0.0 && snapshot.throttle == 0.0 && snapshot.brake == 0.0;
+    }));
+    CHECK(!consent.Update({3, true, false, true, 40}, received, 40));
+    CHECK_EQ(send(3, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(4, true), CommandOutcome::SafetyBlocked);
+    grant();
+    CHECK_EQ(send(5, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(6, true), CommandOutcome::Accepted);
+    complete.store(false);
+    CHECK(WaitForSnapshot(output, [](const ControlSnapshot& snapshot) {
+        return snapshot.last_accepted_sequence == 6 && snapshot.state == ControlState::ManualOverrideLatched;
+    }));
+    grant(); // A grant during incomplete sampling cannot survive recovery.
+    complete.store(true);
+    (void)send(7, false);
+    CHECK(!consent.Snapshot(received).ui_authorized);
+    CHECK_EQ(send(8, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(9, true), CommandOutcome::SafetyBlocked);
+    host.Stop();
+}
+
 ETS2AP_TEST(ControlHostLosingHealthyInputMonitorNeutralizesOutputs) {
     std::atomic<std::uint64_t> now_ns{kStartNs};
     std::atomic<bool> monitor_healthy{true};

@@ -37,7 +37,8 @@ internal sealed class PerceptionCaptureService : IDisposable
     private HwndSource? _source;
     private ulong _manualUntilNs;
     private bool _rawInputHealthy;
-    private bool _xinputHealthy;
+    private bool _rawInputRegistered;
+    internal LocalInputObservation LocalInputs { get; } = new();
     private bool _unclassifiedHidObserved;
     private bool _disposed;
 
@@ -68,15 +69,8 @@ internal sealed class PerceptionCaptureService : IDisposable
             new() { UsagePage = 1, Usage = 6, Flags = RidevInputSink | RidevDeviceNotify, Target = _source.Handle },
             new() { UsagePage = 1, Usage = 8, Flags = RidevInputSink | RidevDeviceNotify, Target = _source.Handle }
         ];
-        _rawInputHealthy = RegisterRawInputDevices(devices, (uint)devices.Length,
+        _rawInputRegistered = _rawInputHealthy = RegisterRawInputDevices(devices, (uint)devices.Length,
             (uint)Marshal.SizeOf<RawInputDevice>());
-        try
-        {
-            _ = XInputGetState(0, out _);
-            _xinputHealthy = true;
-        }
-        catch (DllNotFoundException) { _xinputHealthy = false; }
-        catch (EntryPointNotFoundException) { _xinputHealthy = false; }
         _timer.Start();
     }
 
@@ -100,6 +94,7 @@ internal sealed class PerceptionCaptureService : IDisposable
         catch (Exception error) when (error is OverflowException or InvalidOperationException or DivideByZeroException)
         {
             _driverAssist.ClockFault();
+            LocalInputs.Reset();
             return;
         }
         nint gameWindow = FindGameWindow(out bool focused);
@@ -109,13 +104,24 @@ internal sealed class PerceptionCaptureService : IDisposable
         // A failed read clears this value; an unfocused tick must not reuse an earlier one.
         ulong? nativeSourceTimestamp = focused && gameWindow != 0 && frameValid
             ? _gameFrameReader.LastSourceTimestampNs : null;
-        bool xinputActive = focused && PollXInput(now);
+        focused = focused && GetForegroundWindow() == gameWindow;
+        XInputPoll poll = focused ? PollXInput() : default;
+        if (focused && GetForegroundWindow() == gameWindow)
+            LocalInputs.RecordPoll(gameWindow, now, _rawInputRegistered, poll);
+        else
+        {
+            focused = false;
+            frameValid = false;
+            nativeSourceTimestamp = null;
+            LocalInputs.Reset();
+        }
+        if (focused && poll.Active) _manualUntilNs = now + 250_000_000UL;
         bool manual = focused && (_pressedKeys.IsActive || _mouseButtons.IsActive ||
-                      now < _manualUntilNs || xinputActive);
+                      now < _manualUntilNs || poll.Active);
 
         PerceptionFrameFlags flags = PerceptionFrameFlags.None;
         if (focused) flags |= PerceptionFrameFlags.GameFocused;
-        bool monitorHealthy = InputMonitorSafety.IsHealthy(_rawInputHealthy, _xinputHealthy,
+        bool monitorHealthy = InputMonitorSafety.IsHealthy(_rawInputHealthy, poll.Succeeded,
             PhysicalDeviceCoverageValidated, _unclassifiedHidObserved);
         if (monitorHealthy)
             flags |= PerceptionFrameFlags.InputMonitorHealthy;
@@ -139,35 +145,59 @@ internal sealed class PerceptionCaptureService : IDisposable
             _pressedKeys.RemoveDevice(lParam);
             _mouseButtons.RemoveDevice(lParam);
             _hidBaselines.Remove(lParam);
+            nint window = GetForegroundWindow();
+            if (IsGameWindow(window)) LocalInputs.RecordRaw(window, NowNanoseconds(), RawInputNotice.Removed);
         }
         return nint.Zero;
     }
 
     private void ObserveRawInput(nint rawInput)
     {
-        bool gameForeground = IsGameForeground();
+        nint window = GetForegroundWindow();
+        bool gameForeground = IsGameWindow(window);
         uint size = 0;
         uint headerSize = (uint)Marshal.SizeOf<RawInputHeader>();
-        _ = GetRawInputData(rawInput, RidInput, nint.Zero, ref size, headerSize);
-        if (size < headerSize || size > 64 * 1024) return;
+        void RejectReport()
+        {
+            _rawInputHealthy = false;
+            if (gameForeground) LocalInputs.RecordRaw(window, NowNanoseconds(), RawInputNotice.ReadError);
+        }
+        if (GetRawInputData(rawInput, RidInput, nint.Zero, ref size, headerSize) != 0 ||
+            size < headerSize || size > 64 * 1024) { RejectReport(); return; }
+        uint capacity = size;
         nint storage = Marshal.AllocHGlobal((int)size);
         try
         {
-            if (GetRawInputData(rawInput, RidInput, storage, ref size, headerSize) != size) return;
+            uint bytes = GetRawInputData(rawInput, RidInput, storage, ref size, headerSize);
+            if (bytes != capacity)
+            {
+                RejectReport();
+                return;
+            }
+            if (unchecked((uint)Marshal.ReadInt32(storage, 4)) != bytes)
+            {
+                RejectReport();
+                return;
+            }
             uint type = unchecked((uint)Marshal.ReadInt32(storage));
             nint device = Marshal.ReadIntPtr(storage, 8);
             ulong now = NowNanoseconds();
             if (type == 1)
             {
+                if (bytes - headerSize < 16) { RejectReport(); return; }
                 int message = Marshal.ReadInt32(storage, (int)headerSize + 8);
                 int key = Marshal.ReadInt16(storage, (int)headerSize + 6);
                 bool keyDown = message is WmKeyDown or WmSysKeyDown;
                 bool keyUp = message is WmKeyUp or WmSysKeyUp;
                 if (keyDown || keyUp) _pressedKeys.SetKey(device, key, keyDown);
+                if (gameForeground && (keyDown || keyUp) && key is > 0 and < 255 &&
+                    Marshal.ReadInt16(storage, (int)headerSize) != 0xff)
+                    LocalInputs.RecordRaw(window, now, keyDown ? RawInputNotice.KeyDown : RawInputNotice.KeyUp);
                 if (gameForeground && keyDown) _manualUntilNs = now + 250_000_000UL;
             }
             else if (type == 0)
             {
+                if (bytes - headerSize < 24) { RejectReport(); return; }
                 uint buttonFlags = unchecked((uint)Marshal.ReadInt16(storage, (int)headerSize + 4));
                 int deltaX = Marshal.ReadInt32(storage, (int)headerSize + 12);
                 int deltaY = Marshal.ReadInt32(storage, (int)headerSize + 16);
@@ -178,13 +208,15 @@ internal sealed class PerceptionCaptureService : IDisposable
             else if (gameForeground && type == HidReportType)
             {
                 _unclassifiedHidObserved = true;
+                if (bytes - headerSize < 8) { RejectReport(); return; }
                 uint reportSize = unchecked((uint)Marshal.ReadInt32(storage, (int)headerSize));
                 uint reportCount = unchecked((uint)Marshal.ReadInt32(storage, (int)headerSize + 4));
                 ulong reportBytes = (ulong)reportSize * reportCount;
-                if (reportSize == 0 || reportBytes > size - headerSize - 8 || reportBytes > 16 * 1024)
-                    return;
+                if (reportBytes == 0 || reportBytes > bytes - headerSize - 8 || reportBytes > 16 * 1024)
+                { RejectReport(); return; }
                 byte[] report = new byte[(int)reportBytes];
                 Marshal.Copy(storage + (int)headerSize + 8, report, 0, report.Length);
+                LocalInputs.RecordRaw(window, now, RawInputNotice.UnclassifiedHid);
                 if (_hidBaselines.TryGetValue(device, out byte[]? baseline))
                 {
                     if (!report.AsSpan().SequenceEqual(baseline)) _manualUntilNs = now + 250_000_000UL;
@@ -203,24 +235,24 @@ internal sealed class PerceptionCaptureService : IDisposable
         _mouseButtons.Apply(device, flags);
     }
 
-    private bool PollXInput(ulong now)
+    private static XInputPoll PollXInput()
     {
+        XInputPoll poll = default;
         try
         {
-            for (uint index = 0; index < 4; index++)
+            for (int index = 0; index < 4; index++)
             {
-                if (XInputGetState(index, out XInputState state) != 0) continue;
+                uint result = XInputGetState((uint)index, out XInputState state);
                 XInputGamepad pad = state.Gamepad;
-                if (pad.Buttons != 0 || pad.LeftTrigger > 20 || pad.RightTrigger > 20 ||
+                bool active = result == 0 && (pad.Buttons != 0 || pad.LeftTrigger > 20 || pad.RightTrigger > 20 ||
                     Math.Abs((int)pad.ThumbLX) > 6000 || Math.Abs((int)pad.ThumbLY) > 6000 ||
-                    Math.Abs((int)pad.ThumbRX) > 6000 || Math.Abs((int)pad.ThumbRY) > 6000)
-                    _manualUntilNs = now + 250_000_000UL;
+                    Math.Abs((int)pad.ThumbRX) > 6000 || Math.Abs((int)pad.ThumbRY) > 6000);
+                poll.Record(index, result, active);
             }
-            _xinputHealthy = true;
         }
-        catch (DllNotFoundException) { _xinputHealthy = false; }
-        catch (EntryPointNotFoundException) { _xinputHealthy = false; }
-        return now < _manualUntilNs;
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+        return poll;
     }
 
     private static nint FindGameWindow(out bool focused)
@@ -244,9 +276,8 @@ internal sealed class PerceptionCaptureService : IDisposable
         return nint.Zero;
     }
 
-    private static bool IsGameForeground()
+    private static bool IsGameWindow(nint foreground)
     {
-        nint foreground = GetForegroundWindow();
         if (foreground == 0) return false;
         _ = GetWindowThreadProcessId(foreground, out uint processId);
         try

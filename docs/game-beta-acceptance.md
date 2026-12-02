@@ -10,6 +10,8 @@ With the desktop app open, start the configured ETS2 installation. Click **Conne
 
 In an unpaused stationary test drive, compare the setup panel with the controls you move. Left and right steering should have opposite signs, with positive values for left. Press and release each pedal individually. Record a measured zero as zero and an unavailable value as unknown. Pause the game and check that the display clears. Use **Done** to dismiss the panel and **Ctrl+Shift+F9** to reopen it. ETS2 can combine physical and injected inputs in these readings. Verify physical takeover separately for each device.
 
+In the same session, record the Windows input observation alongside the three game readings. Check key press and release, a connected idle controller, controller movement, and unplugging the controller while it is idle. An unclassified HID report shows that Windows delivered an event. Confirm the wheel and pedal assignments separately in ETS2. After reconnecting a device, check that the previous assist request cannot restore control. (Edited by: OpenAI-Codex)
+
 The setup action only connects the input device. Keep setup separate from authorizing steering or setting a target speed. ETS2LA uses separate Assist and SET actions for these driving functions. See the [ETS2LA input guide](https://docs.ets2la.com/docs/Inputs%20and%20Settings/UserInput/) and its [controller input mappings](https://github.com/ETS2LA/controller/blob/main/docs/CONTROLS.md#driving).
 
 | Check | Required observation |

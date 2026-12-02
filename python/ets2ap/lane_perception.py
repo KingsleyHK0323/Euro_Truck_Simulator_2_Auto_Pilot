@@ -17,6 +17,7 @@ class LaneEstimate:
     heading_rad: float | None
     confidence: float
     center_x: float | None = None
+    far_corridor: tuple[int, int, int, int] | None = None
 
 
 _SCAN_FRACTIONS = (0.56, 0.61, 0.66, 0.71, 0.76, 0.81, 0.86)
@@ -125,12 +126,24 @@ def detect_lane(rgb: bytes, *, width: int, height: int) -> LaneEstimate:
     brightness = sum(score for _, _, _, score in valid) / len(valid)
     coverage = len(valid) / len(_SCAN_FRACTIONS)
     confidence = min(1.0, 0.55 * coverage + 0.25 * width_progress + 0.20 * brightness)
-    return LaneEstimate(offset, heading, confidence, weighted_center)
+    # Edited by: OpenAI-Codex_driver_authorization
+    # Intersect the first three measured cross-sections. Stay five pixels
+    # inside each marking center (accepted marking runs span up to eight).
+    far_rows = valid[:3]
+    far_corridor = None
+    if all(row[0] == round(height * fraction)
+           for row, fraction in zip(far_rows, _SCAN_FRACTIONS[:3])):
+        start = math.ceil(max(row[1] for row in far_rows) + 5)
+        end = math.floor(min(row[2] for row in far_rows) - 5) + 1
+        if end - start >= 5:
+            far_corridor = (start, end, far_rows[0][0], far_rows[-1][0] + 1)
+    return LaneEstimate(offset, heading, confidence, weighted_center, far_corridor)
 
 
 def detect_front_clear(rgb: bytes, *, width: int, height: int,
-                       lane_confidence: float, lane_center_x: float | None = None) -> bool | None:
-    """Conservatively flag texture/edge activity in the near, centered lane ROI.
+                       lane_confidence: float, lane_center_x: float | None = None,
+                       lane: LaneEstimate | None = None) -> bool | None:
+    """Check nearer road texture and the supported interior between farther markings.
 
     This is a prototype occupancy heuristic, not a trained vehicle detector.
     Callers must treat None as unsafe and verify this behavior in-game before
@@ -146,16 +159,23 @@ def detect_front_clear(rgb: bytes, *, width: int, height: int,
     x_start, x_end = round(width * 0.42), round(width * 0.58)
     y_start, y_end = round(height * 0.63), round(height * 0.82)
     result = _check_corridor(rgb, width, x_start, x_end, y_start, y_end)
-    if result is not True or lane_center_x is None:
+    if result is not True:
         return result
-    if not math.isfinite(lane_center_x) or not 0 <= lane_center_x < width:
+    if lane_center_x is not None:
+        if not math.isfinite(lane_center_x) or not 0 <= lane_center_x < width:
+            return None
+        shift = round(lane_center_x - width / 2)
+        if x_start + shift < 0 or x_end + shift > width:
+            return None
+        if shift:
+            shifted = _check_corridor(rgb, width, x_start + shift, x_end + shift, y_start, y_end)
+            if shifted is not True:
+                return shifted
+    if lane is None:
+        lane = detect_lane(rgb, width=width, height=height)
+    if lane.far_corridor is None or lane.confidence < 0.70:
         return None
-    shift = round(lane_center_x - width / 2)
-    if shift == 0:
-        return True
-    if x_start + shift < 0 or x_end + shift > width:
-        return None
-    return _check_corridor(rgb, width, x_start + shift, x_end + shift, y_start, y_end)
+    return _check_corridor(rgb, width, *lane.far_corridor)
 
 
 def _check_corridor(rgb: bytes, width: int, x_start: int, x_end: int,

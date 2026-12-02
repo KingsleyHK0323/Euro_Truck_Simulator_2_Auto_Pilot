@@ -15,7 +15,15 @@ Download the published Windows app and its matching connector from [GitHub Relea
 
 The MSI includes the CPython 3.13 x64 embeddable runtime and the Python service modules; users do not need to install Python separately. The runtime's license is installed alongside it. The WPF app starts the status service from its bundled runtime, while automatic ETS2 control remains unavailable.
 
-Install the app by opening the MSI with Windows Installer. With ETS2 closed, use the desktop Setup page to install the connector from the same GitHub Release as the installed app. Start ETS2 with the desktop app open, then click **Connect game controls** or press **Ctrl+Shift+F9** while ETS2 is focused. The connector registers steering, throttle and brake through the SCS Input SDK. Existing custom profiles need compatible semantic bindings. A successful registration confirms the device connection only. (Edited by: OpenAI-Codex)
+### v0.0.3 preview
+
+Open the MSI from the [v0.0.3 release](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/releases/tag/v0.0.3) with Windows Installer. This version checks connector URLs against the former GitHub repository name. Its **Install connector** button rejects the current download URL.
+
+For a manual installation, close ETS2 and download `ETS2AP_DLL_V0.0.3.zip` from that same release. Run `Get-FileHash .\ETS2AP_DLL_V0.0.3.zip -Algorithm SHA256` in PowerShell in the download folder. The published ZIP digest is `dd7875bfd78e94b04ba1a793679644f91f07709ce545827e5b6a3cb0cee1731c`. After the digest matches, extract `plugins/ets2ap_plugin.dll` and place it in `bin/win_x64/plugins` under your ETS2 installation. Preserve any existing same-name DLL outside the plugins directory first so you can restore it. Start ETS2 and open the desktop app to check telemetry. Automatic driving is disabled in this preview.
+
+### Development build
+
+With ETS2 closed, use the desktop Setup page to install the matching connector. Start ETS2 with the desktop app open, then click **Connect game controls** or press **Ctrl+Shift+F9** while ETS2 is focused. The connector registers steering, throttle and brake through the SCS Input SDK. Existing custom profiles need compatible semantic bindings. A successful registration confirms the device connection only. (Edited by: OpenAI-Codex)
 
 In development builds with the control readout, keep ETS2 focused and unpaused. Turn left and right, then press and release each pedal. The setup panel shows the input percentages ETS2 reports. Left steering is positive. An unavailable reading means the app has no current value for that input. Select **Done** to close the panel. **Ctrl+Shift+F9** opens it again.
 

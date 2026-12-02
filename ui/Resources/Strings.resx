@@ -34,6 +34,18 @@
   <data name="GameSetupFinish" xml:space="preserve"><value>Done</value></data>
   <data name="GameSetupInputsFormat" xml:space="preserve"><value>Game input (may include injected): steering (+ left) {0} | throttle {1} | brake {2}</value></data>
   <data name="GameSetupInputsUnavailable" xml:space="preserve"><value>Game inputs unavailable</value></data>
+  <data name="LocalInputsNoData" xml:space="preserve"><value>Local input: no data</value></data>
+  <data name="LocalInputsFormat" xml:space="preserve"><value>Local input: {0}</value></data>
+  <data name="LocalRawError" xml:space="preserve"><value>Raw Input error</value></data>
+  <data name="LocalKeyDown" xml:space="preserve"><value>key press seen</value></data>
+  <data name="LocalKeyUp" xml:space="preserve"><value>key release seen</value></data>
+  <data name="LocalHidReport" xml:space="preserve"><value>unclassified HID report</value></data>
+  <data name="LocalDeviceRemoved" xml:space="preserve"><value>device disconnected</value></data>
+  <data name="LocalRawNoReport" xml:space="preserve"><value>no recent key or HID report</value></data>
+  <data name="LocalPadActive" xml:space="preserve"><value>XInput active</value></data>
+  <data name="LocalPadIdle" xml:space="preserve"><value>XInput idle</value></data>
+  <data name="LocalPadAbsent" xml:space="preserve"><value>no XInput controller</value></data>
+  <data name="LocalPadError" xml:space="preserve"><value>XInput probe error</value></data>
   <data name="ControlService" xml:space="preserve"><value>Control service</value></data>
   <data name="ControlLinkNotConfigured" xml:space="preserve"><value>Game executable is not configured.</value></data>
   <data name="ControlLinkDisconnected" xml:space="preserve"><value>Native control channel is disconnected.</value></data>

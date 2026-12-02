@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
+// Edited by: OpenAI-Codex_Source_Code
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -82,10 +83,13 @@ public partial class MainWindow
             Margin = new Thickness(12, 4, 12, 0), Visibility = Visibility.Collapsed };
         var inputLine = new TextBlock { Text = Strings.GameSetupInputsUnavailable,
             Margin = new Thickness(12, 4, 12, 8) };
+        var localLine = new TextBlock { Text = Strings.LocalInputsNoData, MaxWidth = 420,
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 12, 8) };
         var content = new StackPanel();
         content.Children.Add(action);
         content.Children.Add(confirmation);
         content.Children.Add(inputLine);
+        content.Children.Add(localLine);
         var panel = new Window
         {
             Content = content, ShowActivated = false, ShowInTaskbar = false, Topmost = true,
@@ -103,6 +107,7 @@ public partial class MainWindow
         void HidePanel()
         {
             inputLine.Text = Strings.GameSetupInputsUnavailable;
+            localLine.Text = Strings.LocalInputsNoData;
             if (panel.IsVisible) panel.Hide();
         }
 
@@ -131,11 +136,18 @@ public partial class MainWindow
             bool live = !_tokenFault && !_generationClosed && !_statusExpired && _serviceLaunchReady &&
                 _service is not null && _service.IsLive(_uiEpoch, _uiGeneration);
             GameControlInputs? projected = inputs.Project(status, nowNs, true, live, clockHealthy);
-            if (GetForegroundWindow() != gameWindow || !ReferenceEquals(status, _latestStatus) ||
+            if (GetForegroundWindow() != gameWindow)
+            {
+                HidePanel();
+                return;
+            }
+            localLine.Text = clockHealthy
+                ? _perceptionCapture?.LocalInputs.Describe(gameWindow, nowNs) ?? Strings.LocalInputsNoData
+                : Strings.LocalInputsNoData;
+            if (!ReferenceEquals(status, _latestStatus) ||
                 _service is null || !_service.IsLive(_uiEpoch, _uiGeneration) || _navigationTime.ClockFaulted)
             {
                 inputLine.Text = Strings.GameSetupInputsUnavailable;
-                if (GetForegroundWindow() != gameWindow) panel.Hide();
                 return;
             }
             try { inputLine.Text = GameControlInputDisplay.Format(projected, Strings.GameSetupInputsFormat,
@@ -166,6 +178,7 @@ public partial class MainWindow
                 return;
             }
             long now = Environment.TickCount64;
+            if (!prompt.MatchesGame(instance)) _perceptionCapture?.LocalInputs.Reset();
             prompt.ObserveGame(instance);
             bool shortcut = (GetAsyncKeyState(0x11) & GetAsyncKeyState(0x10) &
                              GetAsyncKeyState(0x78) & 0x8000) != 0;

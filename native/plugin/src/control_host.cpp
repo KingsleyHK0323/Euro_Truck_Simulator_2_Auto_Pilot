@@ -32,6 +32,7 @@ ControlHostOptions GlobalOptions() {
         return GlobalInputPlugin().SetCommand(command);
     };
     options.force_neutral = [] { GlobalInputPlugin().Neutralize(); };
+    options.invalidate_input_connection = [] { GlobalKeyboardInputReportState().Disconnect(); };
     options.ui_authorized = [] {
         return GlobalKeyboardInputReportState()
             .Snapshot(std::chrono::steady_clock::now()).ui_authorized;
@@ -72,6 +73,9 @@ bool ControlHost::Start() noexcept {
         }
 
         core_.Disconnect();
+        physical_input_status_ = {};
+        sampled_input_topology_ = false;
+        if (options_.invalidate_input_connection) options_.invalidate_input_connection();
         RefreshPhysicalInputLocked();
         if (!PublishLocked(*now_ns)) return false;
 
@@ -223,7 +227,18 @@ void ControlHost::RefreshPhysicalInputLocked() noexcept {
         next.manual_input_active = true;
     }
 
+    const bool topology_changed = sampled_input_topology_ && next.topology != physical_input_status_.topology;
     const bool lost_health = physical_input_status_.healthy && !next.healthy;
+    sampled_input_topology_ = true;
+    if (topology_changed) {
+        next.healthy = false;
+        next.manual_input_active = true;
+        // Disconnect invalidates the old authenticated grant and forces a new pipe handshake.
+        if (options_.invalidate_input_connection) {
+            try { options_.invalidate_input_connection(); }
+            catch (...) { core_.Disconnect(); }
+        }
+    }
     physical_input_status_ = next;
     // Losing a previously healthy monitor while engaged must neutralize output immediately.
     core_.SetManualInput(next.manual_input_active || lost_health);

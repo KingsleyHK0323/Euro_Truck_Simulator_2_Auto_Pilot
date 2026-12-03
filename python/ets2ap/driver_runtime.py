@@ -3,21 +3,22 @@
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_perception
 Edited by: OpenAI-Codex_Source_Code
+Edited by: OpenAI-Codex
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import time
 import threading
-from dataclasses import replace
-from .driver_control import MAX_TELEMETRY_AGE_S
 
-from .driver_control import DriverCommand, DriverInputs, MIN_LANE_CONFIDENCE, compute_driver_command
+from .driver_control import (DriverCommand, DriverInputs, MAX_TELEMETRY_AGE_S,
+                             MIN_LANE_CONFIDENCE, compute_driver_command)
 from .lane_perception import detect_front_clear, detect_lane
 from .perception_protocol import FrameFlags, PerceptionFrame
-from .perception_protocol import MAX_FRAME_AGE_NS
+from .perception_protocol import MAX_FRAME_AGE_NS, MAX_FRAME_TELEMETRY_SKEW_NS
+from .game_traffic import GameTrafficReader
 from .telemetry import TelemetrySummary
 from .control_protocol import SafetyFlags
 
@@ -28,14 +29,19 @@ class DriverTick:
     safety_flags: SafetyFlags
     lane_confidence: float
     front_clear: bool | None
+    game_traffic_caution: bool = False
 
 
 class DriverAssistRuntime:
-    """Combine latest observations; front-object gating stays disabled by default."""
+    """Combine road observations. Positive visual clearance requires validation."""
 
-    def __init__(self, *, front_detector_validated: bool = False) -> None:
+    def __init__(self, *, front_detector_validated: bool = False,
+                 traffic_reader: GameTrafficReader | None = None) -> None:
         self._ui_authorized = False
         self._front_detector_validated = front_detector_validated
+        self._traffic_reader = traffic_reader
+        self._last_traffic_veto_ns = 0
+        self._last_traffic_caution_ns = 0
         self._clock_ns = lambda: time.perf_counter_ns()
         self._clock_lock = threading.Lock()
         self._clock_highwater = 0
@@ -131,6 +137,7 @@ class DriverAssistRuntime:
         lane_confidence = 0.0
         capture_age = None
         front_clear: bool | None = None
+        saw_game_traffic = False
         if frame is not None:
             capture_age = ((now_ns - frame.timestamp_ns) / 1_000_000_000
                            if frame.timestamp_ns <= now_ns else None)
@@ -139,11 +146,17 @@ class DriverAssistRuntime:
                 lane_offset = lane.offset
                 lane_heading = lane.heading_rad
                 lane_confidence = lane.confidence
-                if self._front_detector_validated:
-                    front_clear = detect_front_clear(
-                        frame.rgb, width=160, height=90,
-                        lane_confidence=lane.confidence, lane_center_x=lane.center_x, lane=lane,
-                    )
+                visual_clear = detect_front_clear(
+                    frame.rgb, width=160, height=90,
+                    lane_confidence=lane.confidence, lane_center_x=lane.center_x, lane=lane,
+                )
+                if visual_clear is False or self._front_detector_validated:
+                    front_clear = visual_clear
+                if (self._traffic_reader is not None and frame.game_focused and
+                        telemetry.paused is False and telemetry.moving_backward is False and
+                        telemetry.world_placement is not None and
+                        abs(frame.timestamp_ns - telemetry.snapshot_timestamp_ns) <= MAX_FRAME_TELEMETRY_SKEW_NS):
+                    saw_game_traffic = self._traffic_reader.possible_vehicle_ahead(telemetry.world_placement) is True
 
         post_now_ns = self._clock_at_or_after(entry_now_ns)
         if post_now_ns is None:
@@ -151,6 +164,18 @@ class DriverAssistRuntime:
         timing_failure = self._timing_failure(telemetry, frame, caller_now_ns, post_now_ns)
         if timing_failure is not None:
             return self._untrusted_tick(frame, timing_failure)
+        # A retry can reuse a camera frame or telemetry snapshot after the optional feed disappears.
+        # Both observations must advance beyond a caution before vision can grant clearance again.
+        oldest_input_ns = min(frame.timestamp_ns, telemetry.snapshot_timestamp_ns)
+        with self._clock_lock:
+            if saw_game_traffic:
+                self._last_traffic_veto_ns = max(self._last_traffic_veto_ns, post_now_ns)
+                if post_now_ns - oldest_input_ns <= MAX_FRAME_TELEMETRY_SKEW_NS:
+                    self._last_traffic_caution_ns = max(self._last_traffic_caution_ns, post_now_ns)
+            veto = oldest_input_ns <= self._last_traffic_veto_ns
+            game_traffic_caution = oldest_input_ns <= self._last_traffic_caution_ns
+        if (veto or telemetry.moving_backward is True) and front_clear is True:
+            front_clear = None
         capture_age = (post_now_ns - frame.timestamp_ns) / 1_000_000_000
         telemetry = replace(telemetry, telemetry_age_s=max(
             telemetry.telemetry_age_s,
@@ -193,4 +218,4 @@ class DriverAssistRuntime:
         if timing_failure is not None:
             return self._untrusted_tick(frame, timing_failure)
 
-        return DriverTick(command, flags, lane_confidence, front_clear)
+        return DriverTick(command, flags, lane_confidence, front_clear, game_traffic_caution)

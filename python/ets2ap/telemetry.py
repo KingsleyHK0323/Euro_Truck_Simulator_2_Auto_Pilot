@@ -21,6 +21,16 @@ MAGIC = b"E2AP"
 
 
 @dataclass(frozen=True)
+class WorldPlacement:
+    world_x_m: float
+    world_y_m: float
+    world_z_m: float
+    heading_rad: float
+    pitch_rad: float
+    roll_rad: float
+
+
+@dataclass(frozen=True)
 class TelemetrySummary:
     speed_mps: float | None
     speed_limit_mps: float | None
@@ -32,6 +42,8 @@ class TelemetrySummary:
     steering_input: float | None = None
     throttle_input: float | None = None
     brake_input: float | None = None
+    world_placement: WorldPlacement | None = None
+    moving_backward: bool | None = None
 
 
 def input_ratio(value: float | None, minimum: float) -> float | None:
@@ -73,8 +85,20 @@ def parse_snapshot(data: bytes, now_ns: int) -> TelemetrySummary:
         if math.isfinite(candidate) and candidate >= 0:
             navigation_time_s = candidate
 
+    placement = None
+    if flags & (1 << 7):
+        components = struct.unpack_from("<6d", data, 112)
+        heading, pitch, roll = components[3:]
+        if (all(map(math.isfinite, components)) and 0 <= heading < math.tau and
+                -math.pi / 2 <= pitch <= math.pi / 2 and -math.pi <= roll <= math.pi):
+            placement = WorldPlacement(*components)
+
+    # Speed magnitude and direction are one validity group in telemetry.v1.
+    direction = data[33]
+    speed_mps = value(1, 48) if direction in (0, 1) else None
+
     return TelemetrySummary(
-        speed_mps=value(1, 48),
+        speed_mps=speed_mps,
         speed_limit_mps=value(12, 224),
         navigation_distance_m=value(10, 208),
         telemetry_age_s=(now_ns - timestamp) / 1_000_000_000,
@@ -84,6 +108,8 @@ def parse_snapshot(data: bytes, now_ns: int) -> TelemetrySummary:
         steering_input=input_axis(4, 64, -1.0),
         throttle_input=input_axis(5, 80, 0.0),
         brake_input=input_axis(6, 96, 0.0),
+        world_placement=placement,
+        moving_backward=bool(direction) if speed_mps is not None else None,
     )
 
 

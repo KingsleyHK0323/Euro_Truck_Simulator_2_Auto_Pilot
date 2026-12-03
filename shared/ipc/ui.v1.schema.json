@@ -327,9 +327,16 @@
             "boolean",
             "null"
           ],
-          "description": "Null means the front-obstacle detector is not validated."
+          "description": "True requires validated visual clearance. False indicates an obstruction reported by vision. Null means clearance is unavailable, including when game traffic contradicts the visual result."
+        },
+        "game_traffic_caution": {
+          "$comment": "Edited by: OpenAI-Codex",
+          "const": true,
+          "description": "Optional v1.3 warning about a possible vehicle in the straight corridor ahead. An absent field conveys no assurance about traffic."
         }
       },
+      "if": { "required": ["game_traffic_caution"] },
+      "then": { "properties": { "front_clear": { "enum": [false, null] } } },
       "additionalProperties": true
     },
     "nativeControlStatus": {

@@ -1,4 +1,5 @@
 # Edited by: OpenAI-Codex_Responsible: Source_Code
+# Edited by: OpenAI-Codex_traffic_display
 # Edited by: OpenAI-Codex_desktop_review
 # Edited by: OpenAI-Codex_ownership_review
 # Edited by: OpenAI-Codex_Source_Code
@@ -47,6 +48,7 @@ $fresh = Slice $window '    private bool IsStatusFresh(UiStatus status)' '    pr
 $expired = Slice $window '    private void ApplyExpiredStatus()' '    private void RefreshNavigationTime()'
 $refresh = Slice $window '    private void RefreshNavigationTime()' '    private static string DescribeNativeControlStatus'
 $timer = Slice $window '    private void StatusExpiryTimer_Tick' '    private bool IsStatusFresh'
+$perception = Slice $window '    private void ApplyPerception(PerceptionStatus? status)' '    private void RecordStatus(UiStatus? status, bool telemetryFresh)'
 $record = Slice $window '    private void RecordStatus(UiStatus? status, bool telemetryFresh)' '    private void AddActivity(string message)'
 $connect = Slice $window '    private void StartServiceConnection()' '    private void StartPythonService()'
 $connect = One $connect 'UiPipeClient client = new(' 'UiPipeClientExtract client = new('
@@ -182,6 +184,9 @@ FrameCaptureLabel="frame",GameFocusLabel="focus",InputMonitoringLabel="input",Ma
 LaneConfidenceLabel="lane",FrontObstacleLabel="front",TelemetryAgeFormat="{0:0.000}",OfflineState="offline",
 NotConnected="not connected",NotConnectedDetail="not connected",Pending="pending",Available="available",
 ServiceConnected="service connected",ErrorStaleStatus="stale status";
+internal static string StatusActive="active",StatusInactive="inactive",LaneConfidenceFormat="{0:F1}%",
+StatusClear="clear",StatusNotClear="not clear",StatusNotValidated="unvalidated",
+GameTrafficVehicle="possible vehicle (game traffic)",GameAndImageObstacle="game traffic and image obstruction";
 }
 internal sealed class FakeTimer
 {
@@ -246,6 +251,7 @@ internal bool ClockFaulted=>_navigationTime.ClockFaulted;
 internal string Speed=>SpeedValue.Text;internal string Limit=>SpeedLimitValue.Text;internal string Distance=>DistanceValue.Text;internal string Eta=>EtaValue.Text;
 internal string Automation=>AutomationStateValue.Text;internal string Detail=>ConnectionDetail.Text;
 internal string Frame=>FrameCaptureValue.Text;internal string Control=>ControlCheck.Text;
+internal string Front=>FrontObstacleValue.Text;
 internal string Game=>GameCheck.Text;internal string Connector=>ConnectorCheck.Text;
 internal void SetEpochForProbe(long value)=>_uiEpoch=value;
 internal void SetProcess(FakeProcess p)=>_pythonServiceProcess=p;
@@ -254,7 +260,7 @@ private static string ErrorDescription(string s)=>s;
 private static string DescribeNativeControlStatus(NativeControlStatus? s)=>s?.State??"unknown";
 private static string FormatKmh(double? v)=>v is double n?(n*3.6).ToString("N0",CultureInfo.CurrentCulture):"--";
 private void UpdateConnectionDetail(string s){ConnectionDetail.Text=s;}
-private void ApplyPerception(PerceptionStatus? p){FrameCaptureValue.Text=p is null?"unknown":"available";ManualInputValue.Text=p is null?"unknown":"inactive";}
+__APPLY_PERCEPTION__
 private void AddActivity(string message)=>Activity.Add(message);
 private void AnnounceActivityUpdate(){}
 
@@ -273,7 +279,7 @@ $head=$head.Replace('__EVENT_TYPES__',$actualEvents).Replace('__CLIENT_CORE__',$
 internal void SetCountersForProbe(long epoch,long generation,long sequence)
 {_serviceEpoch=epoch;_connectionGeneration=generation;_sequence=sequence;}
 '@)
-$middle=$middle.Replace('__UI_GATE__',$actualGate)
+$middle=$middle.Replace('__UI_GATE__',$actualGate).Replace('__APPLY_PERCEPTION__',$perception)
 $middle=One $middle 'void NavigationExpiryTimer_Tick(object? sender,EventArgs e)=>RefreshNavigationTime();' $navtimer.Trim()
 $tail=@'
 public static class Probe
@@ -315,10 +321,60 @@ static bool CompletedSuccessfully(Task task)
 try{return task.Wait(TimeSpan.FromSeconds(3))&&task.IsCompletedSuccessfully;}
 catch(AggregateException){return false;}
 }
+internal static void CheckTrafficWarning()
+{
+    var report=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
+    const ulong envelope=1_100_000_000, telemetry=1_050_000_000, frame=1_100_000_000;
+    var hazard=report with { TelemetrySnapshotTimestampNs=telemetry, NavigationTimeSampleTimestampNs=telemetry,
+        AgeS=.05, Perception=report.Perception! with { GameTrafficCaution=true, FrontClear=null,
+            ObservationTimestampNs=frame, FrameAgeS=0 } };
+    foreach (bool copyFirst in new[]{false,true})
+    {
+        var client=new UiPipeClientExtract();
+        var window=new MainWindowExtract(client);
+        window.PrepareForEventProbe();
+        UiPipeClient.Clock=envelope;
+        long sequence=0;
+        void Deliver(UiStatus value)=>window.OnEvent(client,new PipeEvent(1,1,++sequence,PipeEventKind.Status,value));
+        Deliver(hazard);
+        C(window.Front==Strings.GameTrafficVehicle && window.Copy().Contains("front: "+Strings.GameTrafficVehicle),
+            "traffic alone is identified in the panel and copied status at the 50 ms pairing limit");
+        Deliver(hazard with { Perception=hazard.Perception! with { FrontClear=false } });
+        C(window.Front==Strings.GameAndImageObstacle,"game traffic and a camera obstruction are identified together");
+        Deliver(hazard with { Perception=hazard.Perception! with { FrontClear=true } });
+        C(window.Front==Strings.GameTrafficVehicle,"a conflicting clear report cannot erase a traffic warning");
+        Deliver(report);
+        C(window.Front==Strings.StatusClear,"a later image-only report clears the previous traffic source label");
+        foreach (var invalid in new[] {
+            hazard with { TelemetrySnapshotTimestampNs=telemetry-1, NavigationTimeSampleTimestampNs=telemetry-1 },
+            hazard with { TelemetrySnapshotTimestampNs=null },
+            hazard with { AgeS=.250000001 },
+            hazard with { Perception=hazard.Perception! with { ObservationTimestampNs=null } },
+            hazard with { Perception=hazard.Perception! with { GameFocused=false } },
+            hazard with { ErrorCode="TELEMETRY_STALE" },
+            hazard with { NegotiatedVersion="1.2" }
+        })
+        {
+            Deliver(invalid);
+            C(window.Front==Strings.NotProvided,"a mismatched or unverified warning is unavailable");
+        }
+        Deliver(hazard);
+        UiPipeClient.Clock=frame+150_000_000;
+        window.NavigationTick();
+        C(window.Front==Strings.GameTrafficVehicle,"a 150 ms frame can still support the warning");
+        UiPipeClient.Clock++;
+        if (copyFirst)
+            C(window.Copy().Contains("front: "+Strings.NotProvided),"Copy expires the warning before a timer tick");
+        else
+            window.NavigationTick();
+        C(window.Front==Strings.NotProvided,"the display no longer presents an expired traffic warning");
+    }
+}
 public static string Run(string focusCasesJson)
 {
 CultureInfo.CurrentCulture=CultureInfo.InvariantCulture;
 UiPipeClient.Clock=1_200_000_000UL;UiPipeClient.ClockThrows=false;
+CheckTrafficWarning();
 var report=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
 {
     var client=new UiPipeClientExtract();

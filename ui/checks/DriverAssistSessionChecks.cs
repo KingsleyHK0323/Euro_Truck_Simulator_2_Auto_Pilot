@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_driver_authorization
 // Edited by: OpenAI-Codex
@@ -193,6 +194,10 @@ internal static class DriverAssistSessionChecks
         foreach (var report in new[] { status, engaged })
         {
             bool confirming = report.State == "engaged";
+            Require(!MainWindow.DriverAssistReportReady(report with
+            {
+                Perception = perception with { GameTrafficCaution = true, FrontClear = true }
+            }, now, confirming), "A traffic warning overrides a conflicting clear observation at both driving gates.");
             foreach (ulong? source in new ulong?[] { null, 0, now - 150_000_001, report.TimestampNs + 1 })
                 Require(!MainWindow.DriverAssistReportReady(report with
                 {

@@ -1,0 +1,198 @@
+"""Offline checks for telemetry placement and single-file scene capture.
+
+Edited by: OpenAI-Codex_Responsible: Source_Code
+Edited by: OpenAI-Codex_Source_Code
+"""
+
+from dataclasses import asdict, replace
+import json
+import math
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+from ets2ap import game_traffic
+from ets2ap.perception_protocol import FrameFlags, PIXEL_BYTES, decode_frame, encode_frame
+from ets2ap.telemetry import parse_snapshot
+import sample_game_frame as sample
+
+
+NOW = 2_000_000_000
+PLACEMENT = (-17.5, 0.0, 27.0, math.pi / 2, -math.pi / 2, math.pi)
+
+
+def snapshot(stamp=NOW, components=PLACEMENT, flags=0x83):
+    data = bytearray(240)
+    struct.pack_into("<4sHHIIQQ", data, 0, b"E2AP", 1, 0, 240, flags, 2, stamp)
+    struct.pack_into("<d", data, 48, 8.0)
+    struct.pack_into("<6d", data, 112, *components)
+    return parse_snapshot(data, NOW)
+
+
+def frame(stamp=NOW):
+    packet = encode_frame(2, stamp, bytes(range(3)) * (PIXEL_BYTES // 3),
+                          flags=FrameFlags.FRAME_VALID | FrameFlags.GAME_FOCUSED)
+    return decode_frame(packet, now_ns=NOW)
+
+
+class SceneCaptureTests(unittest.TestCase):
+    def test_native_placement_group_and_invalid_components(self):
+        self.assertEqual(tuple(asdict(snapshot().world_placement).values()), PLACEMENT)
+        self.assertIsNotNone(snapshot(components=(0.0,) * 6).world_placement)
+        self.assertIsNotNone(snapshot(components=(0, 0, 0, math.nextafter(math.tau, 0),
+                                                  math.pi / 2, -math.pi)).world_placement)
+        self.assertIsNone(snapshot(flags=3).world_placement)
+        for index, value in enumerate((math.nan, math.inf, -math.inf, math.tau,
+                                       math.nextafter(math.pi / 2, math.inf),
+                                       math.nextafter(-math.pi, -math.inf))):
+            components = list(PLACEMENT)
+            components[index] = value
+            summary = snapshot(components=components)
+            self.assertIsNone(summary.world_placement)
+            self.assertEqual(summary.speed_mps, 8.0)
+            self.assertIs(summary.paused, False)
+
+    def test_pairing_uses_both_source_clocks_after_the_reads(self):
+        image = frame(NOW - 150_000_000)
+        pose = snapshot(NOW - 200_000_000)
+        self.assertIsNotNone(sample._scene_metadata(image, pose, NOW))
+        self.assertIsNone(sample._scene_metadata(image, pose, NOW + 1))
+        self.assertIsNone(sample._scene_metadata(image, snapshot(NOW - 200_000_001), NOW))
+        self.assertIsNotNone(sample._scene_metadata(frame(NOW - 50_000_000), snapshot(), NOW))
+        self.assertIsNone(sample._scene_metadata(frame(NOW - 50_000_001), snapshot(), NOW))
+        for invalid in (None, replace(pose, paused=True), replace(pose, paused=None),
+                        replace(pose, world_placement=None), replace(pose, telemetry_age_s=0.251),
+                        replace(pose, snapshot_timestamp_ns=NOW + 1)):
+            self.assertIsNone(sample._scene_metadata(image, invalid, NOW))
+        for invalid in (replace(image, flags=FrameFlags.FRAME_VALID),
+                        replace(image, flags=FrameFlags.GAME_FOCUSED),
+                        replace(image, timestamp_ns=NOW + 1), replace(image, rgb=b"short")):
+            self.assertIsNone(sample._scene_metadata(invalid, pose, NOW))
+
+    def test_archive_contents_raw_mode_and_no_overwrite(self):
+        image, telemetry = frame(NOW - 40_000_000), snapshot()
+        reader, poses = Mock(), Mock()
+        reader.read.return_value, poses.read.return_value = image, telemetry
+        with TemporaryDirectory() as directory, patch.object(sample.time, "perf_counter_ns", return_value=NOW):
+            target = Path(directory) / "example.zip"
+            self.assertEqual(sample.capture(reader, target, telemetry_reader=poses), image.sequence)
+            with ZipFile(target) as archive:
+                self.assertEqual(archive.namelist(), ["frame.rgb", "metadata.json"])
+                self.assertEqual(archive.read("frame.rgb"), image.rgb)
+                info = json.loads(archive.read("metadata.json"))
+            self.assertEqual(info["telemetry"]["world_placement"], asdict(telemetry.world_placement))
+            self.assertEqual(info["frame"]["perception_timestamp_ns"], str(image.timestamp_ns))
+            self.assertEqual(info["telemetry"]["snapshot_timestamp_ns"], str(NOW))
+            self.assertIs(info["same_game_process_verified"], False)
+            self.assertNotIn("traffic", info)
+            raw = Path(directory) / "example.rgb"
+            self.assertEqual(sample.capture(reader, raw), image.sequence)
+            for extra in ({}, {"telemetry_reader": poses}):
+                with self.assertRaises(FileExistsError):
+                    sample.capture(reader, raw, **extra)
+            self.assertEqual(raw.read_bytes(), image.rgb)
+            self.assertEqual(set(Path(directory).iterdir()), {raw, target})
+
+    def test_invalid_pair_and_interrupted_archive_leave_no_output(self):
+        reader, poses = Mock(), Mock()
+        reader.read.return_value, poses.read.return_value = frame(), snapshot(flags=3)
+        with TemporaryDirectory() as directory, patch.object(sample.time, "perf_counter_ns", return_value=NOW):
+            target = Path(directory) / "example.zip"
+            with patch.object(sample.time, "monotonic", side_effect=(0, 0, 11)), patch.object(sample.time, "sleep"):
+                with self.assertRaises(TimeoutError):
+                    sample.capture(reader, target, telemetry_reader=poses)
+            poses.read.return_value = snapshot()
+            original = ZipFile.writestr
+
+            def interrupted(archive, name, content):
+                if name == "metadata.json":
+                    raise OSError("injected archive write failure")
+                return original(archive, name, content)
+
+            with patch.object(ZipFile, "writestr", interrupted), self.assertRaises(OSError):
+                sample.capture(reader, target, telemetry_reader=poses)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_scene_records_a_warmed_warning_or_unknown_with_same_rgb(self):
+        image = frame()
+        telemetry = snapshot(components=(0.0,) * 6)
+        empty = bytes(39 * 174)
+        occupied = bytearray(empty)
+        struct.pack_into("<10fffhhBB", occupied, 0, 0, 0, -10, 1, 0, 0, 0, 2, 2, 5, 4, 0, 0, 1, 0, 0)
+        for name, direction, packets, expected, reads in (
+            ("changed", False, [empty, bytes(occupied)], True, 2),
+            ("empty", False, [empty, empty], None, 2),
+            ("missing", False, [None, None], None, 2),
+            ("reversing", True, [], None, 0),
+            ("unknown-direction", None, [], None, 0),
+        ):
+            with self.subTest(name=name), TemporaryDirectory() as directory:
+                target = Path(directory) / "scene.zip"
+                traffic = game_traffic.GameTrafficReader()
+                clock = [NOW]
+
+                def advance(delay):
+                    clock[0] += round(delay * 1e9)
+
+                with (patch.object(traffic, "_read_stable", side_effect=packets) as mapping,
+                      patch.object(game_traffic, "perf_counter_ns", side_effect=lambda: clock[0]),
+                      patch.object(sample.time, "perf_counter_ns", side_effect=lambda: clock[0]),
+                      patch.object(sample.time, "sleep", side_effect=advance)):
+                    sample.capture(Mock(read=lambda: image), target,
+                                   telemetry_reader=Mock(read=lambda: replace(telemetry, moving_backward=direction)),
+                                   traffic_reader=traffic)
+                self.assertEqual(mapping.call_count, reads)
+                with ZipFile(target) as archive:
+                    self.assertEqual(archive.read("frame.rgb"), image.rgb)
+                    info = json.loads(archive.read("metadata.json"))
+                self.assertIs(info["telemetry"]["moving_backward"], direction)
+                evidence = info["traffic"]
+                self.assertIs(evidence["possible_vehicle_ahead"], expected)
+                self.assertEqual(evidence["local_read_finished_ns"], str(clock[0]) if reads else None)
+                self.assertIsNone(evidence["provider_timestamp_ns"])
+                self.assertIs(evidence["same_game_process_verified"], False)
+
+    def test_slow_traffic_read_does_not_lend_a_warning_to_a_later_frame(self):
+        clock = [NOW]
+        images = [frame(), replace(frame(), timestamp_ns=NOW + 151_000_000, sequence=4)]
+        poses = [snapshot(), replace(snapshot(), snapshot_timestamp_ns=images[1].timestamp_ns)]
+
+        def traffic_read(_pose):
+            if clock[0] == NOW:
+                clock[0] = images[1].timestamp_ns
+                return True
+            return None
+
+        with (TemporaryDirectory() as directory, patch.object(sample.time, "sleep"),
+              patch.object(sample.time, "perf_counter_ns", side_effect=lambda: clock[0])):
+            target = Path(directory) / "scene.zip"
+            result = sample.capture(Mock(read=Mock(side_effect=images)), target,
+                                    telemetry_reader=Mock(read=Mock(side_effect=poses)),
+                                    traffic_reader=Mock(possible_vehicle_ahead=traffic_read))
+            self.assertEqual(result, 4)
+            with ZipFile(target) as archive:
+                info = json.loads(archive.read("metadata.json"))
+            self.assertIsNone(info["traffic"]["possible_vehicle_ahead"])
+            self.assertEqual(info["frame"]["perception_timestamp_ns"], str(images[1].timestamp_ns))
+
+    def test_traffic_read_outside_pairing_window_or_deadline(self):
+        traffic = Mock(possible_vehicle_ahead=Mock(return_value=True))
+        with (TemporaryDirectory() as directory,
+              patch.object(sample.time, "perf_counter_ns", side_effect=[NOW, NOW, NOW + 50_000_001, NOW + 50_000_001])):
+            target = Path(directory) / "scene.zip"
+            sample.capture(Mock(read=frame), target, telemetry_reader=Mock(read=snapshot), traffic_reader=traffic)
+            with ZipFile(target) as archive:
+                self.assertIsNone(json.loads(archive.read("metadata.json"))["traffic"]["possible_vehicle_ahead"])
+            original = target.read_bytes()
+            with patch.object(sample.time, "perf_counter_ns", return_value=NOW), self.assertRaises(FileExistsError):
+                sample.capture(Mock(read=frame), target, telemetry_reader=Mock(read=snapshot), traffic_reader=traffic)
+            self.assertEqual(original, target.read_bytes())
+        with (TemporaryDirectory() as directory, patch.object(sample.time, "perf_counter_ns", return_value=NOW),
+              patch.object(sample.time, "monotonic", side_effect=(0, 0, 0, 11))):
+            target = Path(directory) / "scene.zip"
+            with self.assertRaises(TimeoutError):
+                sample.capture(Mock(read=frame), target, telemetry_reader=Mock(read=snapshot), traffic_reader=traffic)
+            self.assertEqual(list(target.parent.iterdir()), [])

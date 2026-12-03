@@ -1,0 +1,204 @@
+"""Inspect a scene's image and optional game traffic warning.
+
+To also compare road direction, supply reference scene ZIPs in capture order from a
+separate manual pass of the same lane and map build. Scene v1 does not identify
+the map, boot or game process, or record camera calibration.
+
+Edited by: OpenAI-Codex_Responsible: Source_Code
+Edited by: OpenAI-Codex_road_reference
+"""
+
+import argparse
+from dataclasses import dataclass
+import io
+import json
+import math
+from pathlib import Path
+import sys
+from zipfile import BadZipFile, ZIP_STORED, ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ets2ap.lane_perception import detect_front_clear, detect_lane
+from ets2ap.perception_protocol import HEIGHT, MAX_FRAME_TELEMETRY_SKEW_NS, PIXEL_BYTES, WIDTH
+from ets2ap.telemetry import WorldPlacement
+
+
+# Limits for comparing offline samples, in metres and radians.
+MAX_CROSS_TRACK_M = 1.5
+MAX_ELEVATION_ERROR_M = 1.5
+MAX_HEADING_ERROR = math.radians(30)
+MAX_ARCHIVE_BYTES = 64 * 1024
+MAX_REFERENCE_SCENES = 128
+
+
+@dataclass(frozen=True)
+class Scene:
+    rgb: bytes
+    sequence: int
+    frame_ns: int
+    snapshot_ns: int
+    pose: WorldPlacement
+    traffic_warning: bool | None = None
+
+
+def _timestamp(value: str) -> int:
+    if not isinstance(value, str) or not 1 <= len(value) <= 20 or not value.isascii() or not value.isdecimal():
+        raise ValueError("invalid scene timestamp")
+    number = int(value)
+    if not 0 < number < 1 << 64:
+        raise ValueError("invalid scene timestamp")
+    return number
+
+
+def _traffic_warning(record, moving_backward, frame_ns: int, snapshot_ns: int) -> bool | None:
+    # Only the local read time is available. A matching clock window cannot identify the producer.
+    fields = {"possible_vehicle_ahead", "local_read_finished_ns", "provider_timestamp_ns",
+              "same_game_process_verified"}
+    if (moving_backward is not False or not isinstance(record, dict) or record.keys() != fields or
+            record["possible_vehicle_ahead"] is not True or record["same_game_process_verified"] is not False or
+            record["provider_timestamp_ns"] is not None):
+        return None
+    try:
+        finished = _timestamp(record["local_read_finished_ns"])
+    except ValueError:
+        return None
+    if max(frame_ns, snapshot_ns) <= finished <= min(frame_ns, snapshot_ns) + MAX_FRAME_TELEMETRY_SKEW_NS:
+        return True
+    return None
+
+
+def read_scene(path: Path) -> Scene:
+    """Read bounded, stored members produced by sample_game_frame.py --scene."""
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_ARCHIVE_BYTES + 1)
+    if len(raw) > MAX_ARCHIVE_BYTES:
+        raise ValueError("scene archive exceeds size limit")
+    with ZipFile(io.BytesIO(raw)) as archive:
+        entries = archive.infolist()
+        if (sorted(item.filename for item in entries) != ["frame.rgb", "metadata.json"] or
+                any(item.compress_type != ZIP_STORED or item.flag_bits & 1 for item in entries) or
+                archive.getinfo("frame.rgb").file_size != PIXEL_BYTES or
+                not 0 < archive.getinfo("metadata.json").file_size <= 8192):
+            raise ValueError("invalid scene archive members")
+        rgb = archive.read("frame.rgb")
+        data = json.loads(archive.read("metadata.json"))
+    if len(rgb) != PIXEL_BYTES:
+        raise ValueError("incomplete RGB24 frame")
+    frame, telemetry = data["frame"], data["telemetry"]
+    if (data["format"] != "ets2ap-scene-v1" or data["clock"] != "same-boot QPC nanoseconds" or
+            data["same_game_process_verified"] is not False or telemetry["placement_observed_ns"] is not None or
+            frame["reported_game_focused"] is not True or telemetry["paused"] is not False or
+            (frame["width"], frame["height"], frame["pixel_format"]) != (WIDTH, HEIGHT, "RGB24") or
+            type(frame["sequence"]) is not int or not 0 < frame["sequence"] < (1 << 64) - 1):
+        raise ValueError("unsupported scene metadata")
+    frame_ns = _timestamp(frame["perception_timestamp_ns"])
+    snapshot_ns = _timestamp(telemetry["snapshot_timestamp_ns"])
+    if abs(frame_ns - snapshot_ns) > MAX_FRAME_TELEMETRY_SKEW_NS:
+        raise ValueError("frame and telemetry times do not match the scene capture window")
+    pose = WorldPlacement(**telemetry["world_placement"])
+    if (not all(type(v) in (int, float) and math.isfinite(v) for v in vars(pose).values()) or
+            not 0 <= pose.heading_rad < math.tau or not -math.pi / 2 <= pose.pitch_rad <= math.pi / 2 or
+            not -math.pi <= pose.roll_rad <= math.pi):
+        raise ValueError("invalid world placement")
+    warning = _traffic_warning(data.get("traffic"), telemetry.get("moving_backward"), frame_ns, snapshot_ns)
+    return Scene(rgb, frame["sequence"], frame_ns, snapshot_ns, pose, warning)
+
+
+def _unknown(reason: str) -> dict:
+    return {"status": "unknown", "reason": reason}
+
+
+def reference_direction(scene: Scene, references: list[Scene]) -> dict:
+    if not references:
+        return _unknown("no_reference")
+    if not 2 <= len(references) <= MAX_REFERENCE_SCENES:
+        raise ValueError(f"supply 2 to {MAX_REFERENCE_SCENES} reference scenes")
+    query = scene.pose
+    candidates = []
+    for index, (first, second) in enumerate(zip(references, references[1:]), start=1):
+        a, b = first.pose, second.pose
+        dx, dy, dz = b.world_x_m - a.world_x_m, b.world_y_m - a.world_y_m, b.world_z_m - a.world_z_m
+        length = math.hypot(dx, dz)
+        deltas = (second.frame_ns - first.frame_ns, second.snapshot_ns - first.snapshot_ns)
+        if (second.sequence <= first.sequence or min(deltas) <= 0 or max(deltas) > 5_000_000_000 or
+                not 0.5 <= length <= 25 or length > 50 * min(deltas) / 1e9 or
+                abs(dy) > 0.5 + 0.25 * length):
+            return _unknown("discontinuous_reference")
+        # SCS +X east, +Z south. The unit right vector of (ux, uz) is (-uz, ux).
+        ux, uz = dx / length, dz / length
+        east, south = query.world_x_m - a.world_x_m, query.world_z_m - a.world_z_m
+        along = east * ux + south * uz
+        if not math.isfinite(along):
+            continue
+        nearest = max(0.0, min(along, length))
+        distance = math.hypot(east - ux * nearest, south - uz * nearest)
+        elevation_error = query.world_y_m - (a.world_y_m + dy * nearest / length)
+        if distance <= MAX_CROSS_TRACK_M and abs(elevation_error) <= MAX_ELEVATION_ERROR_M:
+            heading = math.fmod(math.atan2(-ux, -uz) + math.tau, math.tau)
+            candidates.append((index, along, length, -east * uz + south * ux, heading))
+
+    if (references[0].frame_ns <= scene.frame_ns <= references[-1].frame_ns or
+            references[0].snapshot_ns <= scene.snapshot_ns <= references[-1].snapshot_ns):
+        return _unknown("overlapping_capture_times")
+    if len(candidates) != 1:
+        return _unknown("ambiguous_reference" if candidates else "outside_reference")
+    index, along, length, cross_track, heading = candidates[0]
+    if not 0 < along < length:
+        return _unknown("reference_endpoint")
+    # Reject branches before filtering heading, including perpendicular crossings.
+    samples = (query, references[index - 1].pose, references[index].pose)
+    if any(abs(math.remainder(heading - p.heading_rad, math.tau)) > MAX_HEADING_ERROR for p in samples):
+        return _unknown("incompatible_headings")
+    return {
+        "status": "projected",
+        "reference_samples": [index, index + 1],
+        "truck_right_of_track_m": cross_track,
+        "track_heading_ccw_from_north_rad": heading,
+        "track_heading_left_of_truck_rad": math.remainder(heading - query.heading_rad, math.tau),
+    }
+
+
+def compare(scene: Scene, references: list[Scene]) -> dict:
+    lane = detect_lane(scene.rgb, width=WIDTH, height=HEIGHT)
+    visual_clear = detect_front_clear(scene.rgb, width=WIDTH, height=HEIGHT, lane_confidence=lane.confidence,
+                                      lane_center_x=lane.center_x, lane=lane)
+    if visual_clear is False:
+        obstacle_evidence = "both_sources" if scene.traffic_warning is True else "image_only"
+    else:
+        obstacle_evidence = "game_warning_only" if scene.traffic_warning is True else "unknown"
+    track = reference_direction(scene, references)
+    observations = []
+    if lane.heading_rad is not None:
+        observations.append("image_lane")
+    if track["status"] == "projected":
+        observations.append("reference_track")
+    return {
+        "available_directions": observations,
+        "image_lane": {"far_center_right_of_near_rad": lane.heading_rad,
+                       "center_offset_lane_half_widths": lane.offset, "confidence": lane.confidence},
+        "obstacles": {"evidence": obstacle_evidence, "image_obstacle": True if visual_clear is False else None,
+                      "unverified_game_vehicle_ahead": scene.traffic_warning},
+        "reference_track": track,
+        "comparison_basis": "Uncalibrated image direction and local world-track tangent in separate frames.",
+        "reference_context": "Operator-selected independent pass on the same map, lane and direction." if references else None,
+        "same_game_process_verified": False,
+        "placement_observed_ns": None,
+    }
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.partition("Edited by:")[0].strip())
+    parser.add_argument("target", type=Path, help="scene ZIP to inspect")
+    parser.add_argument("reference", nargs="*", type=Path, help="ordered scene ZIPs from a separate manual pass")
+    args = parser.parse_args(argv)
+    if len(args.reference) == 1 or len(args.reference) > MAX_REFERENCE_SCENES:
+        parser.error(f"omit the reference scenes or supply 2 to {MAX_REFERENCE_SCENES}")
+    try:
+        report = compare(read_scene(args.target), [read_scene(path) for path in args.reference])
+    except (OSError, ValueError, KeyError, TypeError, BadZipFile, OverflowError, RecursionError) as error:
+        parser.exit(2, f"Invalid scene input: {error}\n")
+    print(json.dumps(report, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

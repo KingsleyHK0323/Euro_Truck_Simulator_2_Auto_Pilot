@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_guard_review
+// Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
@@ -31,6 +32,7 @@ internal sealed record PerceptionStatus(bool FrameValid, double? FrameAgeS,
     double? LaneConfidence, bool? FrontClear)
 {
     internal ulong? ObservationTimestampNs { get; init; }
+    internal bool GameTrafficCaution { get; init; }
 }
 
 internal sealed record NativeControlStatus(string Connection, string? State, string? Reason);
@@ -131,10 +133,20 @@ internal static class UiStatusProtocol
             if (confidence is > 1.0)
                 throw new InvalidDataException("Invalid lane confidence.");
             bool? frontClear = OptionalNullableBoolean(perceptionElement, "front_clear");
+            bool gameTrafficCaution = false;
+            if (negotiatedVersion == "1.3" && messageVersion == "1.3" &&
+                perceptionElement.TryGetProperty("game_traffic_caution", out JsonElement caution))
+            {
+                if (caution.ValueKind != JsonValueKind.True)
+                    throw new InvalidDataException("A game traffic caution must be true when present.");
+                gameTrafficCaution = true;
+                if (frontClear is true) frontClear = null;
+            }
             perception = new PerceptionStatus(frameValid, frameAge, gameFocused,
                 monitorHealthy, manualInput, confidence, frontClear)
             {
-                ObservationTimestampNs = OptionalTimestamp(perceptionElement, "observation_timestamp_ns")
+                ObservationTimestampNs = OptionalTimestamp(perceptionElement, "observation_timestamp_ns"),
+                GameTrafficCaution = gameTrafficCaution
             };
         }
         if (parseOptional && payload.TryGetProperty("control", out JsonElement controlElement))

@@ -8,12 +8,15 @@ Status: draft v0.1 — defines module boundaries and the IPC contract before imp
 flowchart LR
     ETS2[ETS2 game] -->|SCS Telemetry SDK| Plugin[native/ C++ plugin DLL]
     Plugin -->|shared memory: telemetry v1| Core[python/ perception & control]
+    Traffic[Optional compatible traffic provider] -->|read-only vehicle observations| Core
     Plugin -->|shared memory: gameframe v1| UI[ui/ C# .NET 10 WPF]
     UI -->|shared memory: perception v1| Core
     Core <-->|named pipe: control v1 commands / status| Input[native/ input injection]
     Input -->|virtual controller| ETS2
     Core <-->|named pipe: ui v1| UI
 ```
+
+The Python service estimates lane position and checks the visible road from the game image. With a compatible game-side traffic provider, it can also compare nearby vehicle centers with the truck's world position and heading. The service treats an object in the forward strip as a reason to withhold clearance. The camera and ordinary ETS2 connector continue to supply their own observations when the optional provider is absent. The installed app does not include that provider. (Edited by: OpenAI-Codex)
 
 ## Modules
 | Module | Language | Responsibilities | Must not |

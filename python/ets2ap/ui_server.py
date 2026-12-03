@@ -26,8 +26,9 @@ from .control_protocol import ControlCapabilities, REQUIRED_ENGAGE_FLAGS
 from .driver_control import DEFAULT_TARGET_SPEED_MPS, MIN_LANE_CONFIDENCE, DriverCommand, MAX_TELEMETRY_AGE_S
 from .driver_runtime import DriverAssistRuntime
 from .driver_runtime import DriverTick
+from .game_traffic import GameTrafficReader
 from .telemetry import TelemetryReader, TelemetrySummary, input_ratio
-from .perception_protocol import MAX_FRAME_AGE_NS, PerceptionFrame
+from .perception_protocol import MAX_FRAME_AGE_NS, MAX_FRAME_TELEMETRY_SKEW_NS, PerceptionFrame
 from .perception import PerceptionReader
 from .ui_protocol import MAX_FRAME, SUPPORTED_VERSIONS, VERSION, frame, message, parse
 
@@ -488,9 +489,11 @@ def _candidate_ready(tick, summary, frame, now_ns):
     return (_frame_time_is_fresh(frame, now_ns) and frame.frame_valid and
             frame.game_focused and frame.input_monitor_healthy and not frame.manual_input_active and
             _telemetry_time_is_fresh(summary, now_ns) and summary.paused is False and
+            summary.moving_backward is not True and
             summary.speed_mps is not None and math.isfinite(summary.speed_mps) and summary.speed_mps >= 0 and
             summary.speed_limit_mps is not None and math.isfinite(summary.speed_limit_mps) and summary.speed_limit_mps > 0 and
-            tick.front_clear is True and MIN_LANE_CONFIDENCE <= tick.lane_confidence <= 1 and
+            tick.front_clear is True and tick.game_traffic_caution is not True and
+            MIN_LANE_CONFIDENCE <= tick.lane_confidence <= 1 and
             int(tick.safety_flags) & ~int(SafetyFlags.UI_AUTHORIZED) == gates)
 
 
@@ -589,11 +592,13 @@ def control_payload(status: ControlStatus | None, *, configured: bool, now_ns: i
 
 class _StatusPerception(dict):
     def __init__(self, initial: dict, frame: PerceptionFrame | None,
-                 lane_confidence: float | None, front_clear: bool | None) -> None:
+                 lane_confidence: float | None, front_clear: bool | None,
+                 game_traffic_caution: bool = False) -> None:
         super().__init__(initial)
         self.frame = frame
         self.lane_confidence = lane_confidence
-        self.front_clear = front_clear
+        self.front_clear = None if game_traffic_caution is True and front_clear is True else front_clear
+        self.game_traffic_caution = game_traffic_caution is True
 
 
 class _StatusControl(dict):
@@ -608,6 +613,8 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
                    control: dict | None = None, *,
                    version: str = VERSION, now_ns: int | None = None) -> dict:
     driving_state = None
+    traffic_frame = (perception.frame if isinstance(perception, _StatusPerception) and
+                     perception.game_traffic_caution else None)
     live_status = isinstance(control, _StatusControl) and hasattr(control, "session")
     if live_status:
         control.status = control.session.status if control.session is not None else None
@@ -689,6 +696,14 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
         fresh = valid_time and valid_sample
         payload["telemetry"]["navigation_time_s"] = navigation_time if fresh else None
         payload["telemetry"]["navigation_time_sample_timestamp_ns"] = str(sample_ns) if fresh else None
+        if traffic_frame is not None and traffic_frame.frame_valid and traffic_frame.game_focused:
+            observed_ns = time.perf_counter_ns() if live_status else current_ns
+            if (type(observed_ns) is int and type(current_ns) is int and observed_ns >= current_ns and
+                    _frame_time_is_fresh(traffic_frame, observed_ns) and
+                    _telemetry_time_is_fresh(summary, observed_ns) and summary.paused is False and
+                    summary.moving_backward is False and summary.world_placement is not None and
+                    abs(sample_ns - traffic_frame.timestamp_ns) <= MAX_FRAME_TELEMETRY_SKEW_NS):
+                payload["perception"]["game_traffic_caution"] = True
         if (snapshot_clock_valid and summary.paused is False and
                 type(summary.speed_mps) in (int, float) and 0 <= summary.speed_mps < math.inf):
             axes = {"steering": input_ratio(summary.steering_input, -1.0),
@@ -709,7 +724,7 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
     try:
         reader = TelemetryReader()
         perception_reader = PerceptionReader()
-        driver_runtime = DriverAssistRuntime(front_detector_validated=False)
+        driver_runtime = DriverAssistRuntime(front_detector_validated=False, traffic_reader=GameTrafficReader())
         control_session = (ControlSession(trusted_control_server_image)
                            if trusted_control_server_image else None)
         if control_session is not None:
@@ -777,8 +792,8 @@ def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None
                         now_ns=now_ns,
                     ) if selected_version in ("1.2", "1.3") else None
                     if perception is not None:
-                        perception = _StatusPerception(perception, latest_frame,
-                                                       driver_tick.lane_confidence, driver_tick.front_clear)
+                        perception = _StatusPerception(perception, latest_frame, driver_tick.lane_confidence,
+                                                       driver_tick.front_clear, driver_tick.game_traffic_caution)
                     if control is not None:
                         control = _StatusControl(control, native_status, control_session is not None)
                         control.session = control_session

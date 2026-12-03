@@ -112,6 +112,25 @@ class UiStatusTests(unittest.TestCase):
         self.assertIsNone(without_speed.speed_mps)
         self.assertEqual(without_speed.navigation_time_s, 42.0)
 
+    def test_speed_group_requires_a_valid_direction_byte(self):
+        for valid, direction, expected in (
+            (True, 0, False), (True, 1, True), (True, 2, None), (True, 255, None),
+            (False, 0, None), (False, 1, None), (False, 255, None),
+        ):
+            with self.subTest(valid=valid, direction=direction):
+                data = self.navigation_snapshot(42.0, speed_valid=valid)
+                data[33] = direction
+                summary = parse_snapshot(data, 1_100_000_000)
+                self.assertIs(summary.moving_backward, expected)
+                self.assertEqual(summary.speed_mps, None if expected is None else 10.0)
+                self.assertEqual(summary.navigation_time_s, 42.0)
+                self.assertIs(summary.paused, False)
+        data = self.navigation_snapshot(42.0)
+        struct.pack_into("<d", data, 48, 0.0)
+        stopped = parse_snapshot(data, 1_100_000_000)
+        self.assertEqual(stopped.speed_mps, 0.0)
+        self.assertIs(stopped.moving_backward, False)
+
     def input_snapshot(self, pairs, flags=0x70, *, paused=False, pause_known=True, speed_valid=True):
         data = self.navigation_snapshot(75.0, speed_valid=speed_valid)
         validity = struct.unpack_from("<I", data, 12)[0] | flags

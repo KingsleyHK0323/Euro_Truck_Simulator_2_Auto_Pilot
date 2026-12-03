@@ -9,6 +9,7 @@
         PreviewKeyDown="Window_PreviewKeyDown" Activated="Window_Activated">
   <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
   <!-- Edited by: OpenAI-Codex_Source_Code -->
+  <!-- Edited by: OpenAI-Codex_traffic_display -->
   <Window.Resources>
     <Style x:Key="NavButton" TargetType="Button">
       <Setter Property="Height" Value="44"/>
@@ -116,7 +117,7 @@
                 <TextBlock Grid.Row="1" Text="{x:Static res:Strings.InputMonitoringLabel}" Margin="0,5"/><TextBlock x:Name="InputMonitoringValue" Grid.Row="1" Grid.Column="1" Text="{x:Static res:Strings.NotProvided}" Style="{StaticResource MutedText}" Margin="0,5"/>
                 <TextBlock Grid.Row="1" Grid.Column="3" Text="{x:Static res:Strings.ManualInputLabel}" Margin="0,5"/><TextBlock x:Name="ManualInputValue" Grid.Row="1" Grid.Column="4" Text="{x:Static res:Strings.NotProvided}" Style="{StaticResource MutedText}" Margin="0,5"/>
                 <TextBlock Grid.Row="2" Text="{x:Static res:Strings.LaneConfidenceLabel}" Margin="0,5"/><TextBlock x:Name="LaneConfidenceValue" Grid.Row="2" Grid.Column="1" Text="{x:Static res:Strings.NotProvided}" Style="{StaticResource MutedText}" Margin="0,5"/>
-                <TextBlock Grid.Row="2" Grid.Column="3" Text="{x:Static res:Strings.FrontObstacleLabel}" Margin="0,5"/><TextBlock x:Name="FrontObstacleValue" Grid.Row="2" Grid.Column="4" Text="{x:Static res:Strings.StatusNotValidated}" Style="{StaticResource MutedText}" Margin="0,5"/>
+                <TextBlock Grid.Row="2" Grid.Column="3" Text="{x:Static res:Strings.FrontObstacleLabel}" Margin="0,5"/><TextBlock x:Name="FrontObstacleValue" Grid.Row="2" Grid.Column="4" MaxWidth="190" Text="{x:Static res:Strings.StatusNotValidated}" Style="{StaticResource MutedText}" Margin="0,5"/>
               </Grid>
             </StackPanel>
           </Border>

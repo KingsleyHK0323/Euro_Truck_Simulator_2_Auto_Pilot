@@ -1,6 +1,7 @@
 """Bounded binary frame protocol for the local UI-to-Python perception stream.
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
+Edited by: OpenAI-Codex
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ HEIGHT = 90
 PIXEL_BYTES = WIDTH * HEIGHT * 3
 MAX_PACKET_SIZE = HEADER_SIZE + PIXEL_BYTES
 MAX_FRAME_AGE_NS = 150_000_000
+# Comparison window for a camera frame and telemetry snapshot on the same boot clock.
+MAX_FRAME_TELEMETRY_SKEW_NS = 50_000_000
 PIXEL_FORMAT_RGB24 = 1
 _KNOWN_FLAGS = 0xF
 

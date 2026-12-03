@@ -2,6 +2,7 @@
 <root>
   <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
   <!-- Edited by: OpenAI-Codex_Source_Code -->
+  <!-- Edited by: OpenAI-Codex_traffic_display -->
   <!-- Edited by: OpenAI-Codex_desktop_review -->
   <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
   <resheader name="version"><value>2.0</value></resheader>
@@ -95,6 +96,8 @@
   <data name="StatusInactive" xml:space="preserve"><value>Inactive</value></data>
   <data name="StatusClear" xml:space="preserve"><value>Clear</value></data>
   <data name="StatusNotClear" xml:space="preserve"><value>Not clear</value></data>
+  <data name="GameTrafficVehicle" xml:space="preserve"><value>Possible vehicle ahead (game traffic)</value></data>
+  <data name="GameAndImageObstacle" xml:space="preserve"><value>Game traffic suggests a vehicle ahead. The camera also detects an obstacle.</value></data>
   <data name="StatusNotValidated" xml:space="preserve"><value>Not validated</value></data>
   <data name="RecentActivity" xml:space="preserve"><value>Recent activity</value></data>
   <data name="NoRecentActivity" xml:space="preserve"><value>No recent activity</value></data>

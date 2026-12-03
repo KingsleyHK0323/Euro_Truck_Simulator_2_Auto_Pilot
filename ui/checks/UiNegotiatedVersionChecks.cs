@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_desktop_review
 using System.IO;
 using System.Text;
@@ -91,6 +92,25 @@ internal static class UiNegotiatedVersionChecks
         UiStatus skippedOptional = Receive(Message("1.3", validPerception + validControl), "1.2");
         Check(skippedOptional.Perception is null && skippedOptional.Control is null,
             "mismatched optional reports are not interpreted");
+
+        string WithTraffic(string front, string caution = "true") =>
+            validPerception.Replace("\"front_clear\":true",
+                "\"front_clear\":" + front + ",\"game_traffic_caution\":" + caution);
+        Check(validOptional.Perception is { GameTrafficCaution: false, FrontClear: true },
+            "an older v1.3 service can omit the optional traffic warning");
+        foreach (string front in new[] { "true", "false", "null" })
+        {
+            PerceptionStatus? hazard = Receive(Message("1.3", WithTraffic(front)), "1.3").Perception;
+            Check(hazard is { GameTrafficCaution: true } && hazard.FrontClear == (front == "false" ? false : (bool?)null),
+                "a traffic warning preserves an image obstruction and cannot agree to a clear road: " + front);
+        }
+        foreach (string invalid in new[] { "false", "null", "\"true\"", "1" })
+            Check(Rejected(() => Receive(Message("1.3", WithTraffic("true", invalid)), "1.3")),
+                "a negotiated traffic warning must be literal true: " + invalid);
+        Check(Receive(Message("1.2", WithTraffic("true")), "1.2").Perception is { GameTrafficCaution: false } &&
+            Receive(Message("1.3", WithTraffic("true")), null).Perception is { GameTrafficCaution: false } &&
+            Receive(Message("1.3", WithTraffic("true")), "1.2").Perception is null,
+            "a traffic warning is interpreted only on a matching v1.3 connection");
 
         const string badPerception = ""","perception":{"frame_valid":"bad"}""";
         const string badControl = ""","control":42""";

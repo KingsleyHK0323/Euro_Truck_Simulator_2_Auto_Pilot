@@ -1,9 +1,12 @@
 <!-- Edited by: OpenAI-Codex_guard_review -->
+<!-- Edited by: OpenAI-Codex_traffic_display -->
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
 <!-- Edited by: OpenAI-Codex_Source_Code -->
 # Desktop UI preview
 
 The desktop checks the original frame and telemetry timestamps before requesting or confirming driving assist. The frame must be within 150 ms and telemetry within 250 ms. Both checks include the time in transit since the service reported each age. Older services can still display status when they omit the frame timestamp. (Edited by: OpenAI-Codex)
+
+With a v1.3 connection, the front-obstacle field can warn of a possible vehicle ahead from optional game traffic data. It also identifies when the camera reports an obstruction. The desktop rechecks the paired telemetry and focused frame when it displays or copies the warning. Their timestamps must be within 50 ms of each other. The game traffic source has no independently verified sample time or game process ID. A missing warning does not establish that the road is clear. A traffic warning blocks a driving assist request or confirmation even if the same report marks the road clear.
 
 With multiple ETS2 instances running, capture and the setup panel follow the game process verified by the physical-input connection. Before that connection is available, capture looks for the foreground game's main window and the setup panel checks the configured executable path. The desktop accepts native pixels only if their producer ID matches the selected game. An older connector or a different producer triggers a GDI capture of the selected foreground window. If that capture also fails, the frame is unavailable. (Edited by: OpenAI-Codex)
 

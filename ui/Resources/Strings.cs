@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_resume_ui
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
@@ -102,6 +103,8 @@ public static class Strings
     public static string StatusInactive => Get(nameof(StatusInactive));
     public static string StatusClear => Get(nameof(StatusClear));
     public static string StatusNotClear => Get(nameof(StatusNotClear));
+    public static string GameTrafficVehicle => Get(nameof(GameTrafficVehicle));
+    public static string GameAndImageObstacle => Get(nameof(GameAndImageObstacle));
     public static string StatusNotValidated => Get(nameof(StatusNotValidated));
     public static string RecentActivity => Get(nameof(RecentActivity));
     public static string NoRecentActivity => Get(nameof(NoRecentActivity));

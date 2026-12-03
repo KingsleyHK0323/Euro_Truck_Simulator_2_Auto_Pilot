@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_guard_review
+// Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex
 // Edited by: OpenAI-Codex_resume_ui
@@ -377,6 +378,7 @@ public partial class MainWindow : Window
                     EtaValue.Text = Strings.Unavailable;
                 WithholdStaleTelemetry();
             }
+            RefreshGameTrafficCaution();
         }
         if (_statusExpired)
             return string.Join(Environment.NewLine, new[]
@@ -777,7 +779,7 @@ public partial class MainWindow : Window
         return status.Control is { Connection: "connected", Reason: "none" } control &&
             control.State == (engaged ? "engaged" : "disengaged") &&
             status.Perception is { InputMonitorHealthy: true, ManualInputActive: false,
-                FrontClear: true, LaneConfidence: >= 0.70 and <= 1.0 };
+                FrontClear: true, GameTrafficCaution: false, LaneConfidence: >= 0.70 and <= 1.0 };
     }
 
     private void UpdateDriverAssistDisplay(ulong nowNs)
@@ -877,7 +879,11 @@ public partial class MainWindow : Window
         ControlCheck.Text = DescribeNativeControlStatus(status.Control);
     }
 
-    private void NavigationExpiryTimer_Tick(object? sender, EventArgs e) => RefreshNavigationTime();
+    private void NavigationExpiryTimer_Tick(object? sender, EventArgs e)
+    {
+        RefreshNavigationTime();
+        RefreshGameTrafficCaution();
+    }
 
     private void StatusExpiryTimer_Tick(object? sender, EventArgs e)
     {
@@ -979,6 +985,23 @@ public partial class MainWindow : Window
             EtaValue.Text = Strings.Unavailable;
         }
     }
+
+    private void RefreshGameTrafficCaution()
+    {
+        if (_statusExpired || _latestStatus is not UiStatus status ||
+            status.Perception is not { GameTrafficCaution: true } perception)
+            return;
+        string text = Strings.NotProvided;
+        if (status.HasAgreedVersion && status.MessageVersion == "1.3" &&
+            _navigationTime.TryGetObservedNow(out ulong nowNs) && PassesSourceAndStatusGuard(status) &&
+            UiStatusFreshness.HasFreshTelemetrySample(status, nowNs) &&
+            UiStatusFreshness.HasFreshFocusedFrame(status, nowNs) &&
+            status.TelemetrySnapshotTimestampNs is ulong snapshot && perception.ObservationTimestampNs is ulong frame &&
+            Math.Max(snapshot, frame) - Math.Min(snapshot, frame) <= 50_000_000UL)
+            text = perception.FrontClear is false ? Strings.GameAndImageObstacle : Strings.GameTrafficVehicle;
+        if (FrontObstacleValue.Text != text) FrontObstacleValue.Text = text;
+    }
+
     private static string DescribeNativeControlStatus(NativeControlStatus? status)
     {
         if (status is null) return Strings.NotProvided;
@@ -1030,12 +1053,15 @@ public partial class MainWindow : Window
             ? string.Format(CultureInfo.CurrentCulture, Strings.LaneConfidenceFormat,
                 confidence * 100.0)
             : Strings.NotProvided;
-        FrontObstacleValue.Text = status?.FrontClear switch
-        {
-            true => Strings.StatusClear,
-            false => Strings.StatusNotClear,
-            null => Strings.StatusNotValidated
-        };
+        if (status is { FrameValid: true, GameTrafficCaution: true })
+            RefreshGameTrafficCaution();
+        else
+            FrontObstacleValue.Text = status?.FrontClear switch
+            {
+                true => Strings.StatusClear,
+                false => Strings.StatusNotClear,
+                null => Strings.StatusNotValidated
+            };
         if (status is null || !status.FrameValid)
         {
             LaneConfidenceValue.Text = Strings.NotProvided;

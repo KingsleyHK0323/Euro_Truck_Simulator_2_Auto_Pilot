@@ -1,4 +1,5 @@
 # Edited by: OpenAI-Codex_resume_ui
+# Edited by: OpenAI-Codex_traffic_display
 # Edited by: OpenAI-Codex_Responsible: Source_Code
 # In-memory checks use the actual presentation and copied-status method bodies.
 $ErrorActionPreference = 'Stop'
@@ -33,6 +34,7 @@ public sealed class PerceptionStatus {
     public bool ManualInputActive;
     public double? LaneConfidence;
     public bool? FrontClear;
+    public bool GameTrafficCaution;
 }
 public sealed class UiStatus { public double? AgeS; public string State = "fault"; }
 public sealed class SyntheticNavigationClock {
@@ -80,6 +82,8 @@ public sealed class SyntheticWindow {
     private void WithholdStaleTelemetry() =>
         throw new InvalidOperationException("Perception fixture must not modify telemetry.");
     private void ApplyExpiredStatus() { _statusExpired = true; }
+    private void RefreshGameTrafficCaution() =>
+        throw new InvalidOperationException("Legacy perception fixtures do not carry traffic warnings.");
     private static string StateDescription(string state) => state;
 __APPLY__
 __COPY__

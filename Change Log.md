@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Combine camera observations with an optional game traffic feed. A possible vehicle ahead can veto visual clearance. The desktop distinguishes a traffic warning from one supported by both sources. The forward camera cannot authorize driving in reverse. (Edited by: OpenAI-Codex)
+
+- Capture a focused game frame alongside the truck's world position and compare the image lane with a separate manual pass of the same road. The two directions retain their original coordinate systems. (Edited by: OpenAI-Codex)
+
 - Estimate lane position when two visible dashes and a continuous opposite marking widen toward the truck. This estimate is diagnostic only. Front clearance remains unknown and driving stays disengaged. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)
 
 - Reject repeated RGB frames in road evaluations, including renamed copies and conflicting labels for the same pixels. Reports identify both CSV rows. (Edited by: OpenAI-Codex)

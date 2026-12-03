@@ -1,5 +1,6 @@
 # Edited by: OpenAI-Codex_Responsible: Source_Code
 # Edited by: OpenAI-Codex_Source_Code
+# Edited by: OpenAI-Codex
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -155,7 +156,7 @@ $pythonModulesRoot = Join-Path $pythonServiceRoot 'ets2ap'
 [void](New-Item -ItemType Directory -Path $pythonModulesRoot -Force)
 $expectedPythonModuleFiles = @(
     '__init__.py', 'control_client.py', 'control_protocol.py',
-    'driver_control.py', 'driver_runtime.py', 'lane_perception.py',
+    'driver_control.py', 'driver_runtime.py', 'game_traffic.py', 'lane_perception.py',
     'perception.py', 'perception_protocol.py', 'telemetry.py',
     'ui_protocol.py', 'ui_server.py'
 )

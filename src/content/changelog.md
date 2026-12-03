@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Estimate lane position when two visible dashes and a continuous opposite marking widen toward the truck. This estimate is diagnostic only. Front clearance remains unknown and driving stays disengaged. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)
+
+- Reject repeated RGB frames in road evaluations, including renamed copies and conflicting labels for the same pixels. Reports identify both CSV rows. (Edited by: OpenAI-Codex)
+
 - Clear pending driving commands and player consent when ETS2 reports a truck change, including a replacement of the same model. Driving requires a steering calibration matched to the current truck configuration and a fresh speed reading. The shipping build has no measured profiles. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)
 
 - Check original frame and telemetry timestamps when requesting or confirming driving assist. A delayed status or a missing frame timestamp keeps the request unavailable. (Edited by: OpenAI-Codex)

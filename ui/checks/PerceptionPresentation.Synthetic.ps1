@@ -35,6 +35,7 @@ public sealed class PerceptionStatus {
     public double? LaneConfidence;
     public bool? FrontClear;
     public bool GameTrafficCaution;
+    public string? SignalCaution;
 }
 public sealed class UiStatus { public double? AgeS; public string State = "fault"; }
 public sealed class SyntheticNavigationClock {
@@ -58,12 +59,13 @@ public static class Strings {
     public const string FrameCaptureLabel = "Game frame capture", GameFocusLabel = "Game in foreground";
     public const string InputMonitoringLabel = "Physical-input monitoring", ManualInputLabel = "Recent manual input";
     public const string LaneConfidenceLabel = "Prototype lane confidence", FrontObstacleLabel = "Front-obstacle check";
+    public const string SignalCautionLabel = "Traffic light";
     public const string TelemetryAgeFormat = "{0:N2} s", OfflineState = "Offline";
 }
 public sealed class SyntheticWindow {
     private readonly TextValue FrameCaptureValue = new(), GameFocusValue = new();
     private readonly TextValue InputMonitoringValue = new(), ManualInputValue = new();
-    private readonly TextValue LaneConfidenceValue = new(), FrontObstacleValue = new();
+    private readonly TextValue LaneConfidenceValue = new(), FrontObstacleValue = new(), SignalCautionValue = new();
     private readonly TextValue ConnectionTitle = new(), ConnectionDetail = new(), AutomationStateValue = new();
     private readonly TextValue SpeedValue = new(), SpeedLimitValue = new(), DistanceValue = new();
     private readonly TextValue EtaValue = new();
@@ -82,15 +84,15 @@ public sealed class SyntheticWindow {
     private void WithholdStaleTelemetry() =>
         throw new InvalidOperationException("Perception fixture must not modify telemetry.");
     private void ApplyExpiredStatus() { _statusExpired = true; }
-    private void RefreshGameTrafficCaution() =>
-        throw new InvalidOperationException("Legacy perception fixtures do not carry traffic warnings.");
+    private void RefreshRoadCautions() =>
+        throw new InvalidOperationException("Legacy perception fixtures do not carry road warnings.");
     private static string StateDescription(string state) => state;
 __APPLY__
 __COPY__
     public string[] Show(PerceptionStatus? status) {
         ApplyPerception(status);
         return new[] { FrameCaptureValue.Text, GameFocusValue.Text, InputMonitoringValue.Text,
-                       ManualInputValue.Text, LaneConfidenceValue.Text, FrontObstacleValue.Text };
+                       ManualInputValue.Text, LaneConfidenceValue.Text, FrontObstacleValue.Text, SignalCautionValue.Text };
     }
     public string Copy(bool expired) { _statusExpired = expired; return BuildStatusSnapshot(); }
 }

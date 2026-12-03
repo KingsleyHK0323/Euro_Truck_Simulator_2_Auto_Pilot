@@ -2,6 +2,7 @@
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_Source_Code
+Edited by: OpenAI-Codex_road_reference
 """
 
 import argparse
@@ -11,11 +12,13 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
 import time
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ets2ap.driver_control import MAX_TELEMETRY_AGE_S
+from ets2ap.game_signals import GameSignalReader
 from ets2ap.game_traffic import GameTrafficReader
 from ets2ap.perception import PerceptionReader
 from ets2ap.perception_protocol import (
@@ -25,7 +28,7 @@ from ets2ap.telemetry import TelemetryReader, TelemetrySummary
 
 
 MAX_SCENE_SKEW_NS = MAX_FRAME_TELEMETRY_SKEW_NS
-_TRAFFIC_RETRY_S = 0.025
+_WARNING_RETRY_S = 0.025
 
 
 def _scene_metadata(frame: PerceptionFrame, telemetry: TelemetrySummary | None, now_ns: int) -> dict | None:
@@ -63,36 +66,77 @@ def _save_scene(target: Path, rgb: bytes, metadata: dict) -> None:
             os.link(archive, target)
 
 
-def _traffic_observation(reader: GameTrafficReader, frame_ns: int, telemetry: TelemetrySummary,
-                         deadline: float) -> tuple[bool | None, int | None]:
+def _read_warning(read, pose, earliest, latest, expires, stop, results) -> None:
+    for attempt in range(2):
+        if stop.is_set() or time.monotonic_ns() > expires:
+            return
+        started = time.perf_counter_ns()
+        if not earliest <= started <= latest:
+            return
+        try:
+            warning = read(pose)
+        except OSError:
+            warning = None
+        finished = time.perf_counter_ns()
+        if not started <= finished <= latest or stop.is_set() or time.monotonic_ns() > expires:
+            return
+        results.append((True if warning is True else None, str(finished)))
+        retry_ns = int(_WARNING_RETRY_S * 1e9)
+        if warning is True or attempt or finished + retry_ns > latest or time.monotonic_ns() + retry_ns > expires:
+            return
+        time.sleep(_WARNING_RETRY_S)
+
+
+def _game_observations(sources, frame_ns: int, telemetry: TelemetrySummary, now_ns: int, deadline: float,
+                       outstanding: dict[str, Thread]) -> dict:
+    observations = {key: {field: None, "local_read_finished_ns": None, "provider_timestamp_ns": None,
+                          "same_game_process_verified": False} for key, field, _ in sources}
     if telemetry.moving_backward is not False:
-        return None, None
-    # A local read can only be paired while both original timestamps remain close.
+        return observations
     latest = min(frame_ns, telemetry.snapshot_timestamp_ns) + MAX_SCENE_SKEW_NS
     earliest = max(frame_ns, telemetry.snapshot_timestamp_ns)
-    finished = None
-    for attempt in range(2):
-        started = time.perf_counter_ns()
-        if not earliest <= started <= latest or time.monotonic() >= deadline:
-            break
-        warning = reader.possible_vehicle_ahead(telemetry.world_placement)
-        finished = time.perf_counter_ns()
-        if not started <= finished <= latest:
-            break
-        if warning is True:
-            return True, finished
-        if (attempt == 0 and time.monotonic() + _TRAFFIC_RETRY_S < deadline and
-                finished + int(_TRAFFIC_RETRY_S * 1e9) <= latest):
-            time.sleep(_TRAFFIC_RETRY_S)
-        else:
-            break
-    return None, finished
+    budget = min((latest - now_ns) / 1e9, deadline - time.monotonic())
+    if budget <= 0:
+        return observations
+    # A delayed mapping cannot hold up another mapping or a valid RGB/pose pair.
+    # Only fully returned reads can publish into this scene. Cap outstanding reads
+    # at one per source across frame retries, including a provider still blocked.
+    expires = time.monotonic_ns() + int(budget * 1e9)
+    stop = Event()
+    jobs = []
+    try:
+        for key, field, read in sources:
+            if key in outstanding and outstanding[key].is_alive():
+                continue
+            results = []
+            worker = Thread(target=_read_warning, daemon=True,
+                            args=(read, telemetry.world_placement, earliest, latest, expires, stop, results),
+                            name=f"ETS2AP-Scene-{key}")
+            try:
+                worker.start()
+            except RuntimeError:
+                continue
+            outstanding[key] = worker
+            jobs.append((key, field, worker, results))
+        for key, field, worker, results in jobs:
+            worker.join(max(0, expires - time.monotonic_ns()) / 1e9)
+            if not worker.is_alive() and results:
+                observations[key][field], observations[key]["local_read_finished_ns"] = results[-1]
+    finally:
+        stop.set()
+    return observations
 
 
-def capture(reader, target, timeout_s=10, *, telemetry_reader=None, traffic_reader=None):
-    if traffic_reader is not None and telemetry_reader is None:
-        raise ValueError("traffic observations require scene capture")
+def capture(reader, target, timeout_s=10, *, telemetry_reader=None, traffic_reader=None, signal_reader=None):
+    sources = []
+    if traffic_reader is not None:
+        sources.append(("traffic", "possible_vehicle_ahead", traffic_reader.possible_vehicle_ahead))
+    if signal_reader is not None:
+        sources.append(("signals", "possible_red_ahead", signal_reader.possible_red_ahead))
+    if sources and telemetry_reader is None:
+        raise ValueError("game observations require scene capture")
     deadline = time.monotonic() + timeout_s
+    outstanding = {}
     while time.monotonic() < deadline:
         frame = reader.read()
         if frame is not None and frame.frame_valid and frame.game_focused:
@@ -101,19 +145,20 @@ def capture(reader, target, timeout_s=10, *, telemetry_reader=None, traffic_read
                     output.write(frame.rgb)
                 return frame.sequence
             telemetry = telemetry_reader.read()
-            metadata = _scene_metadata(frame, telemetry, time.perf_counter_ns())
-            if metadata is not None and traffic_reader is not None:
-                warning, finished = _traffic_observation(traffic_reader, frame.timestamp_ns, telemetry, deadline)
+            now_ns = time.perf_counter_ns()
+            metadata = _scene_metadata(frame, telemetry, now_ns)
+            if metadata is not None and sources:
+                records = _game_observations(sources, frame.timestamp_ns, telemetry, now_ns, deadline, outstanding)
                 checked = time.perf_counter_ns()
                 metadata = _scene_metadata(frame, telemetry, checked)
                 if metadata is not None:
                     metadata["telemetry"]["moving_backward"] = telemetry.moving_backward
-                    metadata["traffic"] = {
-                        "possible_vehicle_ahead": warning if finished is not None and finished <= checked else None,
-                        "local_read_finished_ns": str(finished) if finished is not None else None,
-                        "provider_timestamp_ns": None,
-                        "same_game_process_verified": False,
-                    }
+                    for key, field, _ in sources:
+                        record = records[key]
+                        finished = record["local_read_finished_ns"]
+                        if finished is not None and int(finished) > checked:
+                            record[field] = None
+                        metadata[key] = record
             if metadata is not None:
                 if time.monotonic() >= deadline:
                     break
@@ -125,20 +170,27 @@ def capture(reader, target, timeout_s=10, *, telemetry_reader=None, traffic_read
     raise TimeoutError("no fresh, valid, focused game frame received")
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.partition("Edited by:")[0].strip())
     parser.add_argument("output", type=Path)
     parser.add_argument("--scene", action="store_true",
                         help="save a new ZIP with RGB and time-adjacent world placement for offline comparison")
     parser.add_argument("--with-traffic", action="store_true",
                         help="include an optional forward-traffic warning in a scene ZIP")
-    args = parser.parse_args()
-    if args.with_traffic and not args.scene:
-        parser.error("--with-traffic requires --scene")
+    parser.add_argument("--with-signals", action="store_true",
+                        help="include an optional game red-light warning in a scene ZIP")
+    args = parser.parse_args(argv)
+    if (args.with_traffic or args.with_signals) and not args.scene:
+        parser.error("game warning options require --scene")
     try:
         sequence = capture(PerceptionReader(), args.output,
                            telemetry_reader=TelemetryReader() if args.scene else None,
-                           traffic_reader=GameTrafficReader() if args.with_traffic else None)
+                           traffic_reader=GameTrafficReader() if args.with_traffic else None,
+                           signal_reader=GameSignalReader() if args.with_signals else None)
     except OSError as error:
         parser.exit(1, f"{error}\n")
     print(f"Saved perception frame {sequence} to {args.output}")
+
+
+if __name__ == "__main__":
+    main()

@@ -187,20 +187,23 @@ ServiceConnected="service connected",ErrorStaleStatus="stale status";
 internal static string StatusActive="active",StatusInactive="inactive",LaneConfidenceFormat="{0:F1}%",
 StatusClear="clear",StatusNotClear="not clear",StatusNotValidated="unvalidated",
 GameTrafficVehicle="possible vehicle (game traffic)",GameAndImageObstacle="game traffic and image obstruction";
+internal static string DriverAssistSignalBlocked="assist blocked",SignalCautionLabel="signal",SignalCautionImage="image red light",
+SignalCautionGame="game red light",SignalCautionBoth="both report red";
 }
 internal sealed class FakeTimer
 {
 internal event EventHandler? Tick { add{} remove{} }
 internal void Stop(){}
 }
-internal sealed class FakeCapture:IDisposable { public void Dispose(){} }
+internal sealed class FakeCapture:IDisposable { internal int CancelCalls; internal void CancelDriverAssist(){CancelCalls++;} public void Dispose(){} }
 internal static class SystemParameters { internal static event EventHandler? StaticPropertyChanged { add{} remove{} } }
 internal static class SystemEvents { internal static event EventHandler? UserPreferenceChanged { add{} remove{} } }
 internal sealed class MainWindowExtract
 {
 readonly FakeTimer _navigationExpiryTimer=new();
 // Edited by: OpenAI-Codex_Responsible: Source_Code
-readonly ButtonStub DisengageButton=new();
+readonly ButtonStub DisengageButton=new(),EngageButton=new();
+readonly TextStub DriverAssistStatus=new();
 private sealed class ButtonStub { internal bool IsEnabled { get; set; } }
 FakeCapture? _perceptionCapture;
 void NavigationExpiryTimer_Tick(object? sender,EventArgs e)=>RefreshNavigationTime();
@@ -226,6 +229,7 @@ readonly RestartPolicy _serviceRestartPolicy=new();
 readonly TextStub EtaValue=new(), ConnectionTitle=new(), ConnectionDetail=new(), AutomationStateValue=new(),
 SpeedValue=new(), SpeedLimitValue=new(), DistanceValue=new(), FrameCaptureValue=new(), GameFocusValue=new(),
 InputMonitoringValue=new(), ManualInputValue=new(), LaneConfidenceValue=new(), FrontObstacleValue=new(),
+SignalCautionValue=new(),
 GameCheck=new(),ConnectorCheck=new(),ControlCheck=new();
 internal readonly List<string> Activity=new();
 internal MainWindowExtract(UiPipeClientExtract? service, Func<nint>? foreground = null)
@@ -252,6 +256,9 @@ internal string Speed=>SpeedValue.Text;internal string Limit=>SpeedLimitValue.Te
 internal string Automation=>AutomationStateValue.Text;internal string Detail=>ConnectionDetail.Text;
 internal string Frame=>FrameCaptureValue.Text;internal string Control=>ControlCheck.Text;
 internal string Front=>FrontObstacleValue.Text;
+internal string Signal=>SignalCautionValue.Text;
+internal FakeCapture PrimeAssistForProbe(){EngageButton.IsEnabled=true;return _perceptionCapture=new FakeCapture();}
+internal bool AssistBlocked=>!EngageButton.IsEnabled && DriverAssistStatus.Text==Strings.DriverAssistSignalBlocked;
 internal string Game=>GameCheck.Text;internal string Connector=>ConnectorCheck.Text;
 internal void SetEpochForProbe(long value)=>_uiEpoch=value;
 internal void SetProcess(FakeProcess p)=>_pythonServiceProcess=p;
@@ -278,6 +285,8 @@ internal bool ProbeWithinAge(UiStatus s,ulong now)=>IsWithinLocalSourceAge(s,now
 $head=$head.Replace('__EVENT_TYPES__',$actualEvents).Replace('__CLIENT_CORE__',$actualClientCore+@'
 internal void SetCountersForProbe(long epoch,long generation,long sequence)
 {_serviceEpoch=epoch;_connectionGeneration=generation;_sequence=sequence;}
+internal long EngageInvalidationForProbe=>_engageInvalidation;
+internal Task? EngageSlotForProbe=>Volatile.Read(ref _engageSignal)?.Task;
 '@)
 $middle=$middle.Replace('__UI_GATE__',$actualGate).Replace('__APPLY_PERCEPTION__',$perception)
 $middle=One $middle 'void NavigationExpiryTimer_Tick(object? sender,EventArgs e)=>RefreshNavigationTime();' $navtimer.Trim()
@@ -370,11 +379,121 @@ internal static void CheckTrafficWarning()
         C(window.Front==Strings.NotProvided,"the display no longer presents an expired traffic warning");
     }
 }
+internal static void CheckSignalWarning()
+{
+    const ulong frame=1_100_000_000, telemetry=frame-50_000_000;
+    string json=Status("1.3").Replace("\"1000000000\"", JsonSerializer.Serialize(telemetry.ToString()))
+        .Replace("\"telemetry_age_s\":0.1", "\"telemetry_age_s\":0.05")
+        .Replace("\"frame_valid\":true", "\"observation_timestamp_ns\":\"1100000000\",\"frame_valid\":true");
+    foreach (var (source, expected) in new[] { ("image",Strings.SignalCautionImage),
+        ("game",Strings.SignalCautionGame), ("both",Strings.SignalCautionBoth) })
+    {
+        var client=new UiPipeClientExtract();
+        var window=new MainWindowExtract(client);
+        UiPipeClient.Clock=frame;
+        window.PrepareForEventProbe();
+        long sequence=0;
+        void Deliver(UiStatus value)=>window.OnEvent(client,new PipeEvent(1,1,++sequence,PipeEventKind.Status,value));
+        string wire=json.Replace("\"front_clear\":true", "\"front_clear\":true,\"signal_caution\":"+JsonSerializer.Serialize(source));
+        var warning=UiStatusProtocol.ParseStatus(Bytes(wire),"1.3");
+        var perception=warning.Perception!;
+        var capture=window.PrimeAssistForProbe();
+        long priorInvalidation=client.EngageInvalidationForProbe;
+        Deliver(warning);
+        C(window.Signal==expected && window.Front!=Strings.StatusClear && window.Copy().Contains("signal: "+expected),
+            "the negotiated signal source is visible and copied without asserting clearance: "+source);
+        C(capture.CancelCalls==1 && client.EngageInvalidationForProbe>priorInvalidation && window.AssistBlocked &&
+            window.Automation==Strings.Unavailable,"a delivered warning withdraws pending assist and hides an engaged claim");
+        Deliver(warning with {State="ready",ErrorCode=null});
+        C(window.Automation==Strings.Unavailable && window.Detail==Strings.Unavailable &&
+            window.Copy().Contains("automation: "+Strings.Unavailable),"a ready claim cannot override a signal warning");
+        Deliver(warning with { Perception=perception with { GameTrafficCaution=true,FrontClear=false } });
+        C(window.Front==Strings.GameAndImageObstacle && window.Signal==expected,
+            "the obstacle field and the signal field keep independent evidence");
+        foreach (var unpaired in new[] {
+            warning with { TelemetrySnapshotTimestampNs=telemetry-1,NavigationTimeSampleTimestampNs=telemetry-1 },
+            warning with { TelemetrySnapshotTimestampNs=null },
+            warning with { ErrorCode="TELEMETRY_STALE" },
+            warning with { AgeS=.250000001 }
+        })
+        {
+            Deliver(unpaired);
+            C(window.Signal==(source=="image"?expected:Strings.NotProvided),
+                "only an image-only warning can stand without paired telemetry: "+source);
+        }
+        foreach (var invalid in new[] {
+            warning with { Perception=perception with { FrameValid=false } },
+            warning with { Perception=perception with { GameFocused=false } },
+            warning with { Perception=perception with { ObservationTimestampNs=null } },
+            warning with { Perception=perception with { FrameAgeS=.150000001 } },
+            warning with { ErrorCode="GAME_NOT_RUNNING" },
+            warning with { NegotiatedVersion="1.2" },
+            UiStatusProtocol.ParseStatus(Bytes(json),"1.3")
+        })
+        {
+            Deliver(warning);
+            Deliver(invalid);
+            C(window.Signal==Strings.NotProvided && window.Copy().Contains("signal: "+Strings.NotProvided),
+                "an omitted, untrusted or stale signal clears the previous warning: "+source);
+        }
+        Deliver(warning with { Perception=perception with { FrameAgeS=0 } });
+        UiPipeClient.Clock=frame+150_000_000;
+        window.NavigationTick();
+        C(window.Signal==expected,"the last fresh frame is still present: "+source);
+        UiPipeClient.Clock++;
+        if (source=="image") window.NavigationTick();
+        else C(window.Copy().Contains("signal: "+Strings.NotProvided),"copy checks freshness before the timer: "+source);
+        C(window.Signal==Strings.NotProvided,"the clock expiry clears the displayed signal: "+source);
+    }
+}
+internal static void CheckSignalCommandVeto()
+{
+    var cancel=new CancellationTokenSource();
+    var finalRead=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var warning=Status("1.3").Replace("\"front_clear\":true","\"front_clear\":true,\"signal_caution\":\"image\"");
+    var client=new UiPipeClientExtract();
+    bool queued=false;
+    Task? slot=null;
+    int reports=0;
+    // Keep the warning away from the window to exercise the gap before Dispatcher delivery.
+    client.StatusChanged+=item=>{
+        if(item.Kind!=PipeEventKind.Status)return;
+        reports++;
+        if(reports==1)
+        {
+            slot=client.EngageSlotForProbe;
+            queued=client.RequestEngage(item.Epoch,item.Generation,8,UiPipeClient.Clock,UiPipeClient.Clock+1_000_000);
+        }
+    };
+    FakeTransport.Sessions.Enqueue(new Session(Now(Ack("1.3")),Now(Status("1.3")),Now(warning),
+        Now(Status("1.2")),finalRead.Task));
+    Task worker=client.RunAsync(cancel.Token);
+    try
+    {
+        C(reports==3 && queued && client.EngageInvalidationForProbe>0 &&
+            !ReferenceEquals(slot,client.EngageSlotForProbe) && !client.EngageSent.Task.IsCompleted,
+            "a parsed signal invalidates a queued request before UI delivery even after an unverified report");
+        slot=client.EngageSlotForProbe;
+        C(client.RequestEngage(client.CurrentEpoch,1,9,UiPipeClient.Clock,UiPipeClient.Clock+1_000_000),
+            "a delayed UI action can reach the live pipe while the warning is displayed");
+        Wait(()=>!ReferenceEquals(slot,client.EngageSlotForProbe),"pipe processes a delayed request");
+    }
+    finally
+    {
+        cancel.Cancel();
+        finalRead.TrySetCanceled(cancel.Token);
+        try { if(!worker.Wait(TimeSpan.FromSeconds(3)))throw new Exception("signal probe did not retire"); }
+        finally { cancel.Dispose(); }
+    }
+    C(!client.EngageSent.Task.IsCompleted,"the warning also suppresses an engage queued after its receipt");
+}
 public static string Run(string focusCasesJson)
 {
 CultureInfo.CurrentCulture=CultureInfo.InvariantCulture;
 UiPipeClient.Clock=1_200_000_000UL;UiPipeClient.ClockThrows=false;
 CheckTrafficWarning();
+CheckSignalWarning();
+CheckSignalCommandVeto();
 var report=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
 {
     var client=new UiPipeClientExtract();

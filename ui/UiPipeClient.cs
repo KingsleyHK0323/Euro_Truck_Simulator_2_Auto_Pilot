@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 using System.Diagnostics;
@@ -135,6 +136,7 @@ internal sealed class UiPipeClient
                 if (!IsCurrentEpoch(epoch)) continue;
                 string selectedVersion = UiStatusProtocol.ValidateHelloAck(ack, helloId);
                 long requestNumber = 1;
+                bool signalCaution = false;
                 var pendingIds = new HashSet<string>(StringComparer.Ordinal);
                 var signal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var engageSignal = new TaskCompletionSource<PendingEngage>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -169,7 +171,7 @@ internal sealed class UiPipeClient
                             engageSignal = new TaskCompletionSource<PendingEngage>(TaskCreationOptions.RunContinuationsAsynchronously);
                             Volatile.Write(ref _engageSignal, engageSignal);
                             ulong nowNs = QpcNanosecondsValue();
-                            if (selectedVersion == "1.3" && IsLive(epoch, generation) &&
+                            if (!signalCaution && selectedVersion == "1.3" && IsLive(epoch, generation) &&
                                 Volatile.Read(ref _engageInvalidation) == request.Invalidation &&
                                 request.RequestedNs <= nowNs && nowNs <= request.DeadlineNs)
                             {
@@ -195,6 +197,11 @@ internal sealed class UiPipeClient
                                 throw new InvalidDataException("Unmatched UI status response.");
                             UiStatus status = UiStatusProtocol.ParseStatus(data, selectedVersion,
                                 response ? messageId : null);
+                            if (status.HasAgreedVersion)
+                            {
+                                signalCaution = status.Perception?.SignalCaution is not null;
+                                if (signalCaution) CancelPendingEngage();
+                            }
                             if (!Publish(epoch, generation, PipeEventKind.Status, status)) break;
                         }
                         else if (type == "config") continue;

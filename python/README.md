@@ -2,6 +2,8 @@
 <!-- Edited by: OpenAI-Codex_Source_Code -->
 # Python UI status and control services
 
+The service checks the upper part of the focused game image for a possible red signal. It can also read the optional `Local\ETS2LASemaphore` feed and compare a red light's position with the truck. UI v1.3 reports either source or both. Each warning prevents an assist request from being accepted. An unreported light and a green observation grant no clearance. The service rereads both the current image and telemetry when a player requests engagement. If the image sequence has stayed the same, every byte of the decoded frame must still match the previous observation and its timestamp must still be fresh. (Edited by: OpenAI-Codex)
+
 The normal service checks the camera image for visible obstructions. If a compatible provider publishes the optional game traffic feed, it also checks vehicle centers against a short straight strip ahead of the truck. Either source can withhold clearance. An empty or unavailable feed cannot grant it. The shipping visual detector has no positive-clearance validation, so even a clear-looking scene keeps driving unavailable. Reversing invalidates forward-camera clearance. See the [road observation procedure](../docs/front-clear-evaluation.md). (Edited by: OpenAI-Codex)
 
 When a perception sample is fresh, the service includes its original `perception.observation_timestamp_ns` in the UI status. The focus flag can be false if ETS2 is in the background or its window could not be found. When the sample is missing or expired, the service omits its timestamp. The setup panel can then keep the control connection visible while clearing unverified movements. (Edited by: OpenAI-Codex)
@@ -81,6 +83,8 @@ Control.v1 clients reserve an individual transport object through connection, fr
 After selecting a supported version for a verified desktop client, the service revokes runtime authorization and requests a neutral command when that connection ends. This includes failure to deliver the hello acknowledgement. (Edited by: OpenAI-Codex_driver_authorization)
 
 ## Capture a frame with truck placement
+
+To include signal observations in the same archive, run `python -B python/tests/sample_game_frame.py --scene --with-traffic --with-signals trial.zip`. Both warning options work independently. Inspect `signals` in the output of `python -B python/tests/compare_scene_road.py trial.zip` alongside the image and vehicle observations. The game-side signal carries only a local read time. A simultaneous camera warning can concern a different lamp. (Edited by: OpenAI-Codex)
 
 The Python telemetry summary reads speed magnitude and `moving_backward` together from native validity bit 1. A direction byte of 1 reports backward motion; 0 means the native backward indicator is clear, including at rest. Missing validity or any other direction byte makes both fields unavailable while independent telemetry groups remain readable. (Edited by: OpenAI-Codex_Responsible: Source_Code; OpenAI-Codex_Source_Code)
 

@@ -98,6 +98,11 @@
   <data name="StatusNotClear" xml:space="preserve"><value>Not clear</value></data>
   <data name="GameTrafficVehicle" xml:space="preserve"><value>Possible vehicle ahead (game traffic)</value></data>
   <data name="GameAndImageObstacle" xml:space="preserve"><value>Game traffic suggests a vehicle ahead. The camera also detects an obstacle.</value></data>
+  <data name="SignalCautionLabel" xml:space="preserve"><value>Traffic light</value></data>
+  <data name="SignalCautionImage" xml:space="preserve"><value>Possible red light in the camera image.</value></data>
+  <data name="SignalCautionGame" xml:space="preserve"><value>Game data reports a nearby red light ahead.</value></data>
+  <data name="SignalCautionBoth" xml:space="preserve"><value>Possible red light in the image. Game data also reports a nearby red light ahead.</value></data>
+  <data name="DriverAssistSignalBlocked" xml:space="preserve"><value>Driving assist unavailable during a road warning.</value></data>
   <data name="StatusNotValidated" xml:space="preserve"><value>Not validated</value></data>
   <data name="RecentActivity" xml:space="preserve"><value>Recent activity</value></data>
   <data name="NoRecentActivity" xml:space="preserve"><value>No recent activity</value></data>

@@ -156,8 +156,8 @@ $pythonModulesRoot = Join-Path $pythonServiceRoot 'ets2ap'
 [void](New-Item -ItemType Directory -Path $pythonModulesRoot -Force)
 $expectedPythonModuleFiles = @(
     '__init__.py', 'control_client.py', 'control_protocol.py',
-    'driver_control.py', 'driver_runtime.py', 'game_traffic.py', 'lane_perception.py',
-    'perception.py', 'perception_protocol.py', 'telemetry.py',
+    'driver_control.py', 'driver_runtime.py', 'game_signals.py', 'game_traffic.py', 'lane_perception.py',
+    'perception.py', 'perception_protocol.py', 'signal_perception.py', 'telemetry.py',
     'ui_protocol.py', 'ui_server.py'
 )
 foreach ($moduleFile in $expectedPythonModuleFiles) {

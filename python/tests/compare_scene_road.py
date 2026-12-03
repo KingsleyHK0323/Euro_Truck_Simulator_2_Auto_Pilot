@@ -1,4 +1,4 @@
-"""Inspect a scene's image and optional game traffic warning.
+"""Inspect a scene's image and optional game traffic and red-light warnings.
 
 To also compare road direction, supply reference scene ZIPs in capture order from a
 separate manual pass of the same lane and map build. Scene v1 does not identify
@@ -20,6 +20,7 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ets2ap.lane_perception import detect_front_clear, detect_lane
 from ets2ap.perception_protocol import HEIGHT, MAX_FRAME_TELEMETRY_SKEW_NS, PIXEL_BYTES, WIDTH
+from ets2ap.signal_perception import detect_red_signal
 from ets2ap.telemetry import WorldPlacement
 
 
@@ -39,6 +40,7 @@ class Scene:
     snapshot_ns: int
     pose: WorldPlacement
     traffic_warning: bool | None = None
+    signal_warning: bool | None = None
 
 
 def _timestamp(value: str) -> int:
@@ -50,12 +52,11 @@ def _timestamp(value: str) -> int:
     return number
 
 
-def _traffic_warning(record, moving_backward, frame_ns: int, snapshot_ns: int) -> bool | None:
+def _game_warning(record, field: str, moving_backward, frame_ns: int, snapshot_ns: int) -> bool | None:
     # Only the local read time is available. A matching clock window cannot identify the producer.
-    fields = {"possible_vehicle_ahead", "local_read_finished_ns", "provider_timestamp_ns",
-              "same_game_process_verified"}
+    fields = {field, "local_read_finished_ns", "provider_timestamp_ns", "same_game_process_verified"}
     if (moving_backward is not False or not isinstance(record, dict) or record.keys() != fields or
-            record["possible_vehicle_ahead"] is not True or record["same_game_process_verified"] is not False or
+            record[field] is not True or record["same_game_process_verified"] is not False or
             record["provider_timestamp_ns"] is not None):
         return None
     try:
@@ -100,8 +101,10 @@ def read_scene(path: Path) -> Scene:
             not 0 <= pose.heading_rad < math.tau or not -math.pi / 2 <= pose.pitch_rad <= math.pi / 2 or
             not -math.pi <= pose.roll_rad <= math.pi):
         raise ValueError("invalid world placement")
-    warning = _traffic_warning(data.get("traffic"), telemetry.get("moving_backward"), frame_ns, snapshot_ns)
-    return Scene(rgb, frame["sequence"], frame_ns, snapshot_ns, pose, warning)
+    backward = telemetry.get("moving_backward")
+    traffic = _game_warning(data.get("traffic"), "possible_vehicle_ahead", backward, frame_ns, snapshot_ns)
+    signal = _game_warning(data.get("signals"), "possible_red_ahead", backward, frame_ns, snapshot_ns)
+    return Scene(rgb, frame["sequence"], frame_ns, snapshot_ns, pose, traffic, signal)
 
 
 def _unknown(reason: str) -> dict:
@@ -158,14 +161,17 @@ def reference_direction(scene: Scene, references: list[Scene]) -> dict:
     }
 
 
+def _evidence(image: bool, game: bool | None) -> str:
+    if image:
+        return "both_sources" if game is True else "image_only"
+    return "game_warning_only" if game is True else "unknown"
+
+
 def compare(scene: Scene, references: list[Scene]) -> dict:
     lane = detect_lane(scene.rgb, width=WIDTH, height=HEIGHT)
     visual_clear = detect_front_clear(scene.rgb, width=WIDTH, height=HEIGHT, lane_confidence=lane.confidence,
                                       lane_center_x=lane.center_x, lane=lane)
-    if visual_clear is False:
-        obstacle_evidence = "both_sources" if scene.traffic_warning is True else "image_only"
-    else:
-        obstacle_evidence = "game_warning_only" if scene.traffic_warning is True else "unknown"
+    image_red = detect_red_signal(scene.rgb, width=WIDTH, height=HEIGHT)
     track = reference_direction(scene, references)
     observations = []
     if lane.heading_rad is not None:
@@ -176,8 +182,13 @@ def compare(scene: Scene, references: list[Scene]) -> dict:
         "available_directions": observations,
         "image_lane": {"far_center_right_of_near_rad": lane.heading_rad,
                        "center_offset_lane_half_widths": lane.offset, "confidence": lane.confidence},
-        "obstacles": {"evidence": obstacle_evidence, "image_obstacle": True if visual_clear is False else None,
+        "obstacles": {"evidence": _evidence(visual_clear is False, scene.traffic_warning),
+                      "image_obstacle": True if visual_clear is False else None,
                       "unverified_game_vehicle_ahead": scene.traffic_warning},
+        "signals": {"evidence": _evidence(image_red is True, scene.signal_warning),
+                    "image_possible_red": True if image_red is True else None,
+                    "unverified_game_red_ahead": scene.signal_warning,
+                    "same_signal_and_lane_verified": False},
         "reference_track": track,
         "comparison_basis": "Uncalibrated image direction and local world-track tangent in separate frames.",
         "reference_context": "Operator-selected independent pass on the same map, lane and direction." if references else None,

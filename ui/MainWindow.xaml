@@ -10,6 +10,7 @@
   <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
   <!-- Edited by: OpenAI-Codex_Source_Code -->
   <!-- Edited by: OpenAI-Codex_traffic_display -->
+  <!-- Edited by: OpenAI-Codex -->
   <Window.Resources>
     <Style x:Key="NavButton" TargetType="Button">
       <Setter Property="Height" Value="44"/>
@@ -111,13 +112,17 @@
               <TextBlock Text="{x:Static res:Strings.PerceptionFreshnessUnknown}" Style="{StaticResource MutedText}" Margin="0,0,0,12"/>
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <TextBlock Text="{x:Static res:Strings.FrameCaptureLabel}" Margin="0,5"/><TextBlock x:Name="FrameCaptureValue" Grid.Column="1" Text="{x:Static res:Strings.NotProvided}" Style="{StaticResource MutedText}" Margin="0,5"/>
                 <TextBlock Grid.Column="3" Text="{x:Static res:Strings.GameFocusLabel}" Margin="0,5"/><TextBlock x:Name="GameFocusValue" Grid.Column="4" Text="{x:Static res:Strings.NotProvided}" Style="{StaticResource MutedText}" Margin="0,5"/>
                 <TextBlock Grid.Row="1" Text="{x:Static res:Strings.InputMonitoringLabel}" Margin="0,5"/><TextBlock x:Name="InputMonitoringValue" Grid.Row="1" Grid.Column="1" Text="{x:Static res:Strings.NotProvided}" Style="{StaticResource MutedText}" Margin="0,5"/>
                 <TextBlock Grid.Row="1" Grid.Column="3" Text="{x:Static res:Strings.ManualInputLabel}" Margin="0,5"/><TextBlock x:Name="ManualInputValue" Grid.Row="1" Grid.Column="4" Text="{x:Static res:Strings.NotProvided}" Style="{StaticResource MutedText}" Margin="0,5"/>
                 <TextBlock Grid.Row="2" Text="{x:Static res:Strings.LaneConfidenceLabel}" Margin="0,5"/><TextBlock x:Name="LaneConfidenceValue" Grid.Row="2" Grid.Column="1" Text="{x:Static res:Strings.NotProvided}" Style="{StaticResource MutedText}" Margin="0,5"/>
                 <TextBlock Grid.Row="2" Grid.Column="3" Text="{x:Static res:Strings.FrontObstacleLabel}" Margin="0,5"/><TextBlock x:Name="FrontObstacleValue" Grid.Row="2" Grid.Column="4" MaxWidth="190" Text="{x:Static res:Strings.StatusNotValidated}" Style="{StaticResource MutedText}" Margin="0,5"/>
+                <TextBlock Grid.Row="3" x:Name="SignalCautionLabel" Text="{x:Static res:Strings.SignalCautionLabel}" Margin="0,5"/>
+                <TextBlock Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="4" x:Name="SignalCautionValue"
+                           Text="{x:Static res:Strings.NotProvided}" AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}}"
+                           AutomationProperties.LabeledBy="{Binding ElementName=SignalCautionLabel}" Style="{StaticResource MutedText}" Margin="0,5"/>
               </Grid>
             </StackPanel>
           </Border>

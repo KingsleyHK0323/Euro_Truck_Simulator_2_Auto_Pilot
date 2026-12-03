@@ -5,13 +5,16 @@ Edited by: OpenAI-Codex
 """
 
 from dataclasses import replace
+import ctypes
 import unittest
 from unittest.mock import Mock, patch
 
 from ets2ap import ui_server
+from ets2ap import driver_runtime
 from ets2ap.control_protocol import SafetyFlags
 from ets2ap.driver_runtime import DriverAssistRuntime
-from ets2ap.perception_protocol import FrameFlags, PerceptionFrame
+from ets2ap.perception import PerceptionReader
+from ets2ap.perception_protocol import FrameFlags, PerceptionFrame, encode_frame
 from ets2ap.telemetry import TelemetrySummary, WorldPlacement
 from test_driver_assist import _frame
 
@@ -27,12 +30,15 @@ class RoadEvidenceTests(unittest.TestCase):
         self.clock = BASE
         self.traffic = Mock()
         self.traffic.possible_vehicle_ahead.return_value = None
+        self.signals = Mock()
+        self.signals.possible_red_ahead.return_value = None
         self.telemetry = TelemetrySummary(8.0, 18.0, 300.0, 0.0, False, snapshot_timestamp_ns=BASE,
                                           world_placement=POSE, moving_backward=False)
         self.frame = PerceptionFrame(2, BASE, FLAGS, _frame())
 
     def runtime(self, validated):
-        runtime = DriverAssistRuntime(front_detector_validated=validated, traffic_reader=self.traffic)
+        runtime = DriverAssistRuntime(front_detector_validated=validated, traffic_reader=self.traffic,
+                                      signal_reader=self.signals)
         runtime._clock_ns = lambda: self.clock
         runtime.authorize(True)
         return runtime
@@ -149,10 +155,12 @@ class RoadEvidenceTests(unittest.TestCase):
                     frame_reader = Mock()
                     frame_reader.read.return_value = replace(self.frame, rgb=_frame(obstacle=blocked))
                     self.traffic.possible_vehicle_ahead.return_value = True
+                    self.signals.possible_red_ahead.return_value = True
                     with (patch.object(ui_server, "WinPipe", return_value=pipe),
                           patch.object(ui_server, "TelemetryReader", return_value=telemetry_reader),
                           patch.object(ui_server, "PerceptionReader", return_value=frame_reader),
                           patch.object(ui_server, "GameTrafficReader", return_value=self.traffic),
+                          patch.object(ui_server, "GameSignalReader", return_value=self.signals),
                           patch.object(ui_server.time, "perf_counter_ns", return_value=BASE),
                           self.assertRaises(EndSession)):
                         ui_server.serve("synthetic-ui")
@@ -164,4 +172,111 @@ class RoadEvidenceTests(unittest.TestCase):
                         self.assertEqual(status["state"], "fault")
                         self.assertIs(status["perception"]["front_clear"], False if blocked else None)
                         self.assertIs(status["perception"].get("game_traffic_caution"), True if version == "1.3" else None)
+                        self.assertEqual(status["perception"].get("signal_caution"), "game" if version == "1.3" else None)
                     pipe.close.assert_called_once_with()
+                    self.signals.reset.assert_called()
+
+    def test_red_light_sources_withhold_clearance_independently(self):
+        cases = ((None, None, None), (True, None, "image"), (None, True, "game"), (True, True, "both"))
+        for image, game, expected in cases:
+            with self.subTest(image=image, game=game):
+                self.signals.possible_red_ahead.return_value = game
+                with patch.object(driver_runtime, "detect_red_signal", return_value=image):
+                    tick = self.runtime(True).evaluate(self.telemetry, self.frame, BASE)
+                self.assertEqual(tick.signal_caution, expected)
+                self.assertFalse(tick.game_traffic_caution)
+                self.assertEqual(tick.command.engage, expected is None)
+                if expected:
+                    self.assertIsNone(tick.front_clear)
+                    self.assertFalse(tick.safety_flags & SafetyFlags.FRONT_CLEAR)
+                    self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
+
+    def test_red_light_is_not_misattributed_after_delay_focus_loss_or_replay(self):
+        runtime = self.runtime(True)
+
+        def slow_red(_pose):
+            self.clock += 50 * MS + 1
+            return True
+
+        self.signals.possible_red_ahead.side_effect = slow_red
+        tick = runtime.evaluate(self.telemetry, self.frame, BASE)
+        self.assertIsNone(tick.signal_caution)
+        self.assertIsNone(tick.front_clear)
+        self.signals.possible_red_ahead.side_effect = None
+        self.assertFalse(runtime.evaluate(self.telemetry, self.frame, self.clock).command.engage)
+        advanced = self.clock + MS
+        self.clock = advanced
+        newer_frame = replace(self.frame, sequence=4, timestamp_ns=advanced)
+        newer_summary = replace(self.telemetry, snapshot_timestamp_ns=advanced)
+        self.assertFalse(runtime.evaluate(self.telemetry, newer_frame, advanced).command.engage)
+        self.assertTrue(runtime.evaluate(newer_summary, newer_frame, advanced).command.engage)
+        hidden = replace(newer_frame, flags=FLAGS & ~FrameFlags.GAME_FOCUSED)
+        with patch.object(driver_runtime, "detect_red_signal", return_value=True) as detect:
+            self.assertIsNone(runtime.evaluate(newer_summary, hidden, advanced).signal_caution)
+            detect.assert_not_called()
+        self.signals.reset.assert_called()
+
+    def test_camera_signal_is_independent_of_world_placement_or_telemetry(self):
+        runtime = self.runtime(True)
+        with patch.object(driver_runtime, "detect_red_signal", return_value=True):
+            for summary in (None, replace(self.telemetry, world_placement=None),
+                            replace(self.telemetry, moving_backward=True), replace(self.telemetry, telemetry_age_s=1)):
+                tick = runtime.evaluate(summary, self.frame, BASE)
+                self.assertEqual(tick.signal_caution, "image")
+                self.assertFalse(tick.command.engage)
+        self.signals.possible_red_ahead.assert_not_called()
+        def slow_image(*args, **kwargs):
+            self.clock += 150 * MS + 1
+            return True
+
+        with patch.object(driver_runtime, "detect_red_signal", side_effect=slow_image):
+            expired = runtime.evaluate(None, self.frame, BASE)
+        self.assertIsNone(expired.signal_caution)
+
+    def test_engage_can_reread_unchanged_pixels_but_rejects_same_sequence_with_changed_contents(self):
+        reader = PerceptionReader.__new__(PerceptionReader)
+        reader._previous_sequence = 0
+        reader._kernel32 = Mock()
+        reader._kernel32.OpenFileMappingW.return_value = 1
+
+        def expose(frame):
+            packet = encode_frame(frame.sequence, frame.timestamp_ns, frame.rgb, flags=frame.flags)
+            reader._kernel32.view_buffer = ctypes.create_string_buffer(packet)
+            reader._kernel32.MapViewOfFile.return_value = ctypes.addressof(reader._kernel32.view_buffer)
+
+        expose(self.frame)
+        with patch("ets2ap.perception.time.perf_counter_ns", return_value=BASE):
+            self.assertEqual(reader.read(), self.frame)
+            self.assertIsNone(reader.read())
+            self.assertEqual(reader.read(confirm=self.frame), self.frame)
+            expose(replace(self.frame, rgb=_frame(obstacle=True)))
+            self.assertIsNone(reader.read(confirm=self.frame))
+            newer = replace(self.frame, sequence=4, flags=FLAGS & ~FrameFlags.GAME_FOCUSED)
+            expose(newer)
+            self.assertEqual(reader.read(confirm=self.frame), newer)
+            expose(self.frame)
+            self.assertIsNone(reader.read(confirm=newer))
+        expose(newer)
+        with patch("ets2ap.perception.time.perf_counter_ns", return_value=BASE + 150 * MS + 1):
+            self.assertIsNone(reader.read(confirm=newer))
+
+    def test_wire_withholds_invalid_signal_claims_and_expires_sources_separately(self):
+        def report(label, summary, frame, timestamp, version="1.3"):
+            road = ui_server._StatusPerception({}, frame, 0.95, True, signal_caution=label)
+            return ui_server.status_payload(summary, 1, road, version=version, now_ns=timestamp)["perception"]
+
+        for label in ("image", "game", "both"):
+            current = report(label, self.telemetry, self.frame, BASE)
+            self.assertEqual(current.get("signal_caution"), label)
+            self.assertIsNone(current["front_clear"])
+            old_peer = report(label, self.telemetry, self.frame, BASE, "1.2")
+            self.assertNotIn("signal_caution", old_peer)
+            self.assertIsNone(old_peer["front_clear"])
+            self.assertNotIn("signal_caution", report(label, self.telemetry, self.frame, BASE + 150 * MS + 1))
+            expected = "image" if label in ("image", "both") else None
+            for unusable in (None, replace(self.telemetry, moving_backward=True),
+                             replace(self.telemetry, snapshot_timestamp_ns=BASE - 50 * MS - 1)):
+                self.assertEqual(report(label, unusable, self.frame, BASE).get("signal_caution"), expected)
+            tick = self.runtime(True).evaluate(self.telemetry, self.frame, BASE)
+            self.assertFalse(ui_server._candidate_ready(replace(tick, signal_caution=label),
+                                                        self.telemetry, self.frame, BASE))

@@ -333,9 +333,13 @@
           "$comment": "Edited by: OpenAI-Codex",
           "const": true,
           "description": "Optional v1.3 warning about a possible vehicle in the straight corridor ahead. An absent field conveys no assurance about traffic."
+        },
+        "signal_caution": {
+          "enum": ["image", "game", "both"],
+          "description": "Optional v1.3 observation of a possible red light. Both sources can report different lights. Lane assignment and permission to proceed are unknown."
         }
       },
-      "if": { "required": ["game_traffic_caution"] },
+      "if": { "anyOf": [{ "required": ["game_traffic_caution"] }, { "required": ["signal_caution"] }] },
       "then": { "properties": { "front_clear": { "enum": [false, null] } } },
       "additionalProperties": true
     },

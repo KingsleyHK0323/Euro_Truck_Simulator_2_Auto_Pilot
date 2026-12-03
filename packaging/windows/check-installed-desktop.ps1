@@ -1,6 +1,7 @@
 # Edited by: OpenAI-Codex_Responsible: Source_Code
 # Edited by: OpenAI-Codex_Source_Code
 # Edited by: OpenAI-Codex_desktop_review
+# Edited by: OpenAI-Codex
 param([int]$WindowPid, [long]$WindowStartTicks)
 
 $ErrorActionPreference = 'Stop'
@@ -416,6 +417,13 @@ public static class ETS2APDesktopAutomation
         return $disabled
     }
 
+    $signalValue = Wait-EnabledById $window 'SignalCautionValue'
+    $signalLabel = $signalValue.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::LabeledByProperty)
+    if ($signalValue.Current.Name -cne 'Not provided' -or
+        $signalLabel -isnot [Windows.Automation.AutomationElement] -or $signalLabel.Current.Name -cne 'Traffic light') {
+        throw 'The installed dashboard did not expose the traffic-light label and its unknown value.'
+    }
+    Write-Output 'Installed traffic-light field exposes its label and unknown value without a game.'
     $setup = Wait-EnabledById $window 'SetupNav'
     $navigate = Invoke-Button $setup
     Wait-Invocation $navigate 'open Setup'

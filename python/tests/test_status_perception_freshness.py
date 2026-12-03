@@ -1,6 +1,8 @@
 """Synthetic checks for post-inference and response-time freshness.
 
 Edited by: OpenAI-Codex_Source_Code
+Edited by: OpenAI-Codex_Responsible: Source_Code
+Edited by: OpenAI-Codex
 """
 
 from __future__ import annotations
@@ -127,7 +129,8 @@ class StatusPerceptionFreshnessTests(unittest.TestCase):
     def test_negotiated_engage_requires_advertised_current_revision(self):
         for scenario, expected in (("accept", None), ("revision", "STALE_STATUS"),
                                    ("reconnect", "STALE_STATUS"), ("version", "CONTROL_UNAVAILABLE"),
-                                   ("duplicate", None), ("revoke", None)):
+                                   ("duplicate", None), ("revoke", None), ("red_on_request", "CONTROL_UNAVAILABLE"),
+                                   ("capture_lost", "CONTROL_UNAVAILABLE"), ("telemetry_lost", "CONTROL_UNAVAILABLE")):
             with self.subTest(scenario=scenario):
                 pipe, client = mock.Mock(), mock.Mock()
                 control = ui_server.ControlSession("fake-game")
@@ -164,6 +167,16 @@ class StatusPerceptionFreshnessTests(unittest.TestCase):
                      mock.patch.object(ui_server, "ControlSession", return_value=control):
                     telemetry_reader.return_value.read.return_value = self.telemetry()
                     frame_reader.return_value.read.return_value = frame
+                    if scenario == "red_on_request":
+                        red_frame = replace(frame, sequence=frame.sequence + 2)
+                        frame_reader.return_value.read.side_effect = (frame, red_frame)
+                        prior = runtime.evaluate.return_value
+                        runtime.evaluate.side_effect = lambda summary, f, now: (
+                            replace(prior, signal_caution="image") if f is red_frame else prior)
+                    elif scenario == "capture_lost":
+                        frame_reader.return_value.read.side_effect = (frame, None)
+                    elif scenario == "telemetry_lost":
+                        telemetry_reader.return_value.read.side_effect = (self.telemetry(), None)
                     with self.assertRaises(EndSyntheticSession):
                         ui_server.serve("fake-ui","fake-game")
                 replies = [c.args[0] for c in pipe.send.call_args_list if c.args[0]["id"] == "u-2"]

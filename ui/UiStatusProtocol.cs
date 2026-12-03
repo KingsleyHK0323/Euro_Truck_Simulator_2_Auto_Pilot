@@ -33,6 +33,7 @@ internal sealed record PerceptionStatus(bool FrameValid, double? FrameAgeS,
 {
     internal ulong? ObservationTimestampNs { get; init; }
     internal bool GameTrafficCaution { get; init; }
+    internal string? SignalCaution { get; init; }
 }
 
 internal sealed record NativeControlStatus(string Connection, string? State, string? Reason);
@@ -134,19 +135,30 @@ internal static class UiStatusProtocol
                 throw new InvalidDataException("Invalid lane confidence.");
             bool? frontClear = OptionalNullableBoolean(perceptionElement, "front_clear");
             bool gameTrafficCaution = false;
-            if (negotiatedVersion == "1.3" && messageVersion == "1.3" &&
-                perceptionElement.TryGetProperty("game_traffic_caution", out JsonElement caution))
+            string? signalCaution = null;
+            if (negotiatedVersion == "1.3" && messageVersion == "1.3")
             {
-                if (caution.ValueKind != JsonValueKind.True)
-                    throw new InvalidDataException("A game traffic caution must be true when present.");
-                gameTrafficCaution = true;
-                if (frontClear is true) frontClear = null;
+                if (perceptionElement.TryGetProperty("game_traffic_caution", out JsonElement caution))
+                {
+                    if (caution.ValueKind != JsonValueKind.True)
+                        throw new InvalidDataException("A game traffic caution must be true when present.");
+                    gameTrafficCaution = true;
+                }
+                if (perceptionElement.TryGetProperty("signal_caution", out JsonElement signal))
+                {
+                    signalCaution = signal.ValueKind == JsonValueKind.String ? signal.GetString() : null;
+                    if (signalCaution is not ("image" or "game" or "both"))
+                        throw new InvalidDataException("Invalid signal caution source.");
+                }
+                if ((gameTrafficCaution || signalCaution is not null) && frontClear is true)
+                    frontClear = null;
             }
             perception = new PerceptionStatus(frameValid, frameAge, gameFocused,
                 monitorHealthy, manualInput, confidence, frontClear)
             {
                 ObservationTimestampNs = OptionalTimestamp(perceptionElement, "observation_timestamp_ns"),
-                GameTrafficCaution = gameTrafficCaution
+                GameTrafficCaution = gameTrafficCaution,
+                SignalCaution = signalCaution
             };
         }
         if (parseOptional && payload.TryGetProperty("control", out JsonElement controlElement))

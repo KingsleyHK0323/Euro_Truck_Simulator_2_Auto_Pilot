@@ -1,6 +1,7 @@
 """Read the UI-owned ETS2 perception shared mapping using a seqlock snapshot.
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
+Edited by: OpenAI-Codex
 """
 
 from __future__ import annotations
@@ -33,7 +34,8 @@ class PerceptionReader:
         self._kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         self._previous_sequence = 0
 
-    def read(self) -> PerceptionFrame | None:
+    def read(self, *, confirm: PerceptionFrame | None = None) -> PerceptionFrame | None:
+        """Read a new frame or recheck the exact previous frame during an engage request."""
         handle = self._kernel32.OpenFileMappingW(FILE_MAP_READ, False, MAPPING_NAME)
         if not handle:
             return None
@@ -52,12 +54,18 @@ class PerceptionReader:
                     if first != second or second & 1:
                         continue
                     try:
+                        minimum = self._previous_sequence
+                        same_sequence = first == minimum
+                        if same_sequence and confirm is not None and confirm.sequence == minimum:
+                            minimum -= 1
                         frame = decode_frame(
                             packet,
                             now_ns=time.perf_counter_ns(),
-                            previous_sequence=self._previous_sequence,
+                            previous_sequence=minimum,
                         )
                     except ValueError:
+                        return None
+                    if frame.sequence != second or (same_sequence and frame != confirm):
                         return None
                     self._previous_sequence = frame.sequence
                     return frame

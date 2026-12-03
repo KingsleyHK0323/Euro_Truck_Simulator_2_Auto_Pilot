@@ -112,6 +112,25 @@ internal static class UiNegotiatedVersionChecks
             Receive(Message("1.3", WithTraffic("true")), "1.2").Perception is null,
             "a traffic warning is interpreted only on a matching v1.3 connection");
 
+        string WithSignal(string source, string front = "true") =>
+            validPerception.Replace("\"front_clear\":true", "\"front_clear\":" + front + ",\"signal_caution\":" + source);
+        foreach (string source in new[] { "image", "game", "both" })
+        {
+            string quoted = JsonSerializer.Serialize(source);
+            Check(Receive(Message("1.3", WithSignal(quoted)), "1.3").Perception is { FrontClear: null } signal &&
+                signal.SignalCaution == source, "a signal warning overrides a clear report: " + source);
+            Check(Receive(Message("1.3", WithSignal(quoted, "false")), "1.3").Perception?.FrontClear is false,
+                "a signal warning preserves a camera obstruction: " + source);
+        }
+        foreach (string invalid in new[] { "null", "false", "4", "[]", "\"red\"", "\"Image\"" })
+            Check(Rejected(() => Receive(Message("1.3", WithSignal(invalid)), "1.3")),
+                "invalid signal source cannot authorize driving: " + invalid);
+        Check(validOptional.Perception is { SignalCaution: null, FrontClear: true } &&
+            Receive(Message("1.3", WithSignal("\"game\"")), null).Perception is { SignalCaution: null } &&
+            Receive(Message("1.2", WithSignal("\"game\"")), "1.2").Perception is { SignalCaution: null } &&
+            Receive(Message("1.3", WithSignal("\"game\"")), "1.2").Perception is null,
+            "signal information is optional and requires a matching v1.3 connection");
+
         const string badPerception = ""","perception":{"frame_valid":"bad"}""";
         const string badControl = ""","control":42""";
         Check(Receive(Message("1.3", badPerception + badControl), "1.2").State == "fault",

@@ -378,7 +378,7 @@ public partial class MainWindow : Window
                     EtaValue.Text = Strings.Unavailable;
                 WithholdStaleTelemetry();
             }
-            RefreshGameTrafficCaution();
+            RefreshRoadCautions();
         }
         if (_statusExpired)
             return string.Join(Environment.NewLine, new[]
@@ -396,7 +396,8 @@ public partial class MainWindow : Window
                 $"{Strings.InputMonitoringLabel}: {InputMonitoringValue.Text}",
                 $"{Strings.ManualInputLabel}: {ManualInputValue.Text}",
                 $"{Strings.LaneConfidenceLabel}: {LaneConfidenceValue.Text}",
-                $"{Strings.FrontObstacleLabel}: {FrontObstacleValue.Text}"
+                $"{Strings.FrontObstacleLabel}: {FrontObstacleValue.Text}",
+                $"{Strings.SignalCautionLabel}: {Strings.NotProvided}"
             });
         UiStatus? status = _latestStatus;
         string age = status is not null && _navigationTime.TryGetObservedNow(out ulong copyNowNs) &&
@@ -418,7 +419,8 @@ public partial class MainWindow : Window
             $"{Strings.InputMonitoringLabel}: {InputMonitoringValue.Text}",
             $"{Strings.ManualInputLabel}: {ManualInputValue.Text}",
             $"{Strings.LaneConfidenceLabel}: {LaneConfidenceValue.Text}",
-            $"{Strings.FrontObstacleLabel}: {FrontObstacleValue.Text}"
+            $"{Strings.FrontObstacleLabel}: {FrontObstacleValue.Text}",
+            $"{Strings.SignalCautionLabel}: {SignalCautionValue.Text}"
         });
     }
 
@@ -764,7 +766,7 @@ public partial class MainWindow : Window
         !_isClosing && !_tokenFault && !_generationClosed && !_statusExpired &&
         !_navigationTime.ClockFaulted && _serviceLaunchReady &&
         _service is not null && _service.IsLive(_uiEpoch, _uiGeneration) &&
-        _latestStatus is UiStatus status && status.HasAgreedVersion &&
+        _latestStatus is UiStatus status && status.HasAgreedVersion && status.Perception?.SignalCaution is null &&
         status.MessageVersion == "1.3" && UiStatusFreshness.IsFresh(status, nowNs);
 
     internal static bool DriverAssistReportReady(UiStatus status, ulong nowNs, bool engaged)
@@ -779,7 +781,7 @@ public partial class MainWindow : Window
         return status.Control is { Connection: "connected", Reason: "none" } control &&
             control.State == (engaged ? "engaged" : "disengaged") &&
             status.Perception is { InputMonitorHealthy: true, ManualInputActive: false,
-                FrontClear: true, GameTrafficCaution: false, LaneConfidence: >= 0.70 and <= 1.0 };
+                FrontClear: true, GameTrafficCaution: false, SignalCaution: null, LaneConfidence: >= 0.70 and <= 1.0 };
     }
 
     private void UpdateDriverAssistDisplay(ulong nowNs)
@@ -795,6 +797,7 @@ public partial class MainWindow : Window
             DriverAssistStage.WaitingForReady => Strings.DriverAssistWaitingForReady,
             DriverAssistStage.WaitingForConfirmation => Strings.DriverAssistWaitingForConfirmation,
             DriverAssistStage.Engaged => Strings.DriverAssistEngaged,
+            _ when _latestStatus?.Perception?.SignalCaution is not null => Strings.DriverAssistSignalBlocked,
             _ => canArm ? Strings.DriverAssistReady : Strings.DriverAssistUnavailable
         };
     }
@@ -849,8 +852,18 @@ public partial class MainWindow : Window
             return;
         }
         ConnectionTitle.Text = Strings.ServiceConnected;
+        bool signalWarning = status.Perception?.SignalCaution is not null;
+        if (signalWarning)
+        {
+            _perceptionCapture?.CancelDriverAssist();
+            _service?.CancelPendingEngage();
+            EngageButton.IsEnabled = false;
+            DriverAssistStatus.Text = Strings.DriverAssistSignalBlocked;
+        }
         ApplyPerception(status.Perception);
-        AutomationStateValue.Text = StateDescription(status.State);
+        string automation = signalWarning && status.State is ("ready" or "engaged")
+            ? Strings.Unavailable : StateDescription(status.State);
+        AutomationStateValue.Text = automation;
         bool sourceAccepted = PassesSourceAndStatusGuard(status);
         bool clockKnown = _navigationTime.TryGetObservedNow(out ulong nowNs);
         bool fresh = clockKnown && HasFreshTelemetry(status, nowNs);
@@ -861,7 +874,7 @@ public partial class MainWindow : Window
                 ? "TELEMETRY_UNAVAILABLE"
                 : "TELEMETRY_STALE";
         UpdateConnectionDetail(errorCode is null
-            ? StateDescription(status.State)
+            ? automation
             : ErrorDescription(errorCode));
         SpeedValue.Text = fresh ? FormatKmh(status.SpeedMps) : "--";
         SpeedLimitValue.Text = fresh ? FormatKmh(status.SpeedLimitMps) : "--";
@@ -882,7 +895,7 @@ public partial class MainWindow : Window
     private void NavigationExpiryTimer_Tick(object? sender, EventArgs e)
     {
         RefreshNavigationTime();
-        RefreshGameTrafficCaution();
+        RefreshRoadCautions();
     }
 
     private void StatusExpiryTimer_Tick(object? sender, EventArgs e)
@@ -986,20 +999,37 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RefreshGameTrafficCaution()
+    private void RefreshRoadCautions()
     {
         if (_statusExpired || _latestStatus is not UiStatus status ||
-            status.Perception is not { GameTrafficCaution: true } perception)
+            status.Perception is not { } perception ||
+            (!perception.GameTrafficCaution && perception.SignalCaution is null))
             return;
-        string text = Strings.NotProvided;
+        bool freshFrame = false;
+        bool paired = false;
         if (status.HasAgreedVersion && status.MessageVersion == "1.3" &&
-            _navigationTime.TryGetObservedNow(out ulong nowNs) && PassesSourceAndStatusGuard(status) &&
-            UiStatusFreshness.HasFreshTelemetrySample(status, nowNs) &&
-            UiStatusFreshness.HasFreshFocusedFrame(status, nowNs) &&
-            status.TelemetrySnapshotTimestampNs is ulong snapshot && perception.ObservationTimestampNs is ulong frame &&
-            Math.Max(snapshot, frame) - Math.Min(snapshot, frame) <= 50_000_000UL)
-            text = perception.FrontClear is false ? Strings.GameAndImageObstacle : Strings.GameTrafficVehicle;
-        if (FrontObstacleValue.Text != text) FrontObstacleValue.Text = text;
+            status.ErrorCode != "GAME_NOT_RUNNING" && _navigationTime.TryGetObservedNow(out ulong nowNs) &&
+            UiStatusFreshness.HasFreshFocusedFrame(status, nowNs))
+        {
+            freshFrame = true;
+            paired = PassesSourceAndStatusGuard(status) && UiStatusFreshness.HasFreshTelemetrySample(status, nowNs) &&
+                status.TelemetrySnapshotTimestampNs is ulong snapshot && perception.ObservationTimestampNs is ulong frame &&
+                Math.Max(snapshot, frame) - Math.Min(snapshot, frame) <= 50_000_000UL;
+        }
+        if (perception.GameTrafficCaution)
+        {
+            string obstacle = !paired ? Strings.NotProvided :
+                perception.FrontClear is false ? Strings.GameAndImageObstacle : Strings.GameTrafficVehicle;
+            if (FrontObstacleValue.Text != obstacle) FrontObstacleValue.Text = obstacle;
+        }
+        string signal = perception.SignalCaution switch
+        {
+            "image" when freshFrame => Strings.SignalCautionImage,
+            "game" when paired => Strings.SignalCautionGame,
+            "both" when paired => Strings.SignalCautionBoth,
+            _ => Strings.NotProvided
+        };
+        if (SignalCautionValue.Text != signal) SignalCautionValue.Text = signal;
     }
 
     private static string DescribeNativeControlStatus(NativeControlStatus? status)
@@ -1053,15 +1083,17 @@ public partial class MainWindow : Window
             ? string.Format(CultureInfo.CurrentCulture, Strings.LaneConfidenceFormat,
                 confidence * 100.0)
             : Strings.NotProvided;
-        if (status is { FrameValid: true, GameTrafficCaution: true })
-            RefreshGameTrafficCaution();
-        else
+        if (status?.GameTrafficCaution is not true)
             FrontObstacleValue.Text = status?.FrontClear switch
             {
-                true => Strings.StatusClear,
+                true when status.SignalCaution is null => Strings.StatusClear,
                 false => Strings.StatusNotClear,
-                null => Strings.StatusNotValidated
+                _ => Strings.StatusNotValidated
             };
+        if (status is { FrameValid: true } && (status.GameTrafficCaution || status.SignalCaution is not null))
+            RefreshRoadCautions();
+        else
+            SignalCautionValue.Text = Strings.NotProvided;
         if (status is null || !status.FrameValid)
         {
             LaneConfidenceValue.Text = Strings.NotProvided;

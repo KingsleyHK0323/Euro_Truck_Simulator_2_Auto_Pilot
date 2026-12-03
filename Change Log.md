@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Report possible red lights from the game image and from a compatible signal feed. The desktop names each source, withdraws a pending assist request on a warning, and the service rechecks the capture and telemetry before accepting an engage request. The sources can observe different lights at the same junction. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
+- Save optional signal observations alongside the image, truck placement and vehicle warning in a single scene. Offline comparison keeps each source visible even when the other is missing. (Edited by: OpenAI-Codex)
+
 - Combine camera observations with an optional game traffic feed. The Windows installer includes the traffic reader. A possible vehicle ahead can veto visual clearance. The desktop distinguishes a traffic warning from one supported by both sources. The forward camera cannot authorize driving in reverse. (Edited by: OpenAI-Codex)
 
 - Capture a focused game frame alongside the truck's world position and compare the image lane with a separate manual pass of the same road. The two directions retain their original coordinate systems. (Edited by: OpenAI-Codex)

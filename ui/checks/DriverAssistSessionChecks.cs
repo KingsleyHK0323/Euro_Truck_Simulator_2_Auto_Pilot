@@ -198,6 +198,11 @@ internal static class DriverAssistSessionChecks
             {
                 Perception = perception with { GameTrafficCaution = true, FrontClear = true }
             }, now, confirming), "A traffic warning overrides a conflicting clear observation at both driving gates.");
+            foreach (string source in new[] { "image", "game", "both" })
+                Require(!MainWindow.DriverAssistReportReady(report with
+                {
+                    Perception = perception with { SignalCaution = source, FrontClear = true }
+                }, now, confirming), "A possible red light must veto a request or confirmation from " + source);
             foreach (ulong? source in new ulong?[] { null, 0, now - 150_000_001, report.TimestampNs + 1 })
                 Require(!MainWindow.DriverAssistReportReady(report with
                 {

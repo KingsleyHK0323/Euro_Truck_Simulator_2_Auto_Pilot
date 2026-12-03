@@ -105,6 +105,11 @@ public static class Strings
     public static string StatusNotClear => Get(nameof(StatusNotClear));
     public static string GameTrafficVehicle => Get(nameof(GameTrafficVehicle));
     public static string GameAndImageObstacle => Get(nameof(GameAndImageObstacle));
+    public static string SignalCautionLabel => Get(nameof(SignalCautionLabel));
+    public static string SignalCautionImage => Get(nameof(SignalCautionImage));
+    public static string SignalCautionGame => Get(nameof(SignalCautionGame));
+    public static string SignalCautionBoth => Get(nameof(SignalCautionBoth));
+    public static string DriverAssistSignalBlocked => Get(nameof(DriverAssistSignalBlocked));
     public static string StatusNotValidated => Get(nameof(StatusNotValidated));
     public static string RecentActivity => Get(nameof(RecentActivity));
     public static string NoRecentActivity => Get(nameof(NoRecentActivity));

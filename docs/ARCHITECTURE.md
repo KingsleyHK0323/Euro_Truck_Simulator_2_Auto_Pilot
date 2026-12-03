@@ -8,7 +8,7 @@ Status: draft v0.1 — defines module boundaries and the IPC contract before imp
 flowchart LR
     ETS2[ETS2 game] -->|SCS Telemetry SDK| Plugin[native/ C++ plugin DLL]
     Plugin -->|shared memory: telemetry v1| Core[python/ perception & control]
-    Traffic[Optional compatible traffic provider] -->|read-only vehicle observations| Core
+    Traffic[Optional compatible game provider] -->|read-only vehicle and signal observations| Core
     Plugin -->|shared memory: gameframe v1| UI[ui/ C# .NET 10 WPF]
     UI -->|shared memory: perception v1| Core
     Core <-->|named pipe: control v1 commands / status| Input[native/ input injection]
@@ -19,6 +19,9 @@ flowchart LR
 The Python service estimates lane position and checks the visible road from the game image. With a compatible game-side traffic provider, it can also compare nearby vehicle centers with the truck's world position and heading. The service treats an object in the forward strip as a reason to withhold clearance. The camera and ordinary ETS2 connector continue to supply their own observations when the optional provider is absent. The installed app does not include that provider. (Edited by: OpenAI-Codex)
 
 ## Modules
+
+A possible red aspect in the game image and a red signal reported near the truck are independent warnings. For a game warning the service requires evidence of a change in that specific light, a current truck placement and a nearby focused camera frame. The image path can still report a candidate when the game feed is absent. The signal exchange contains no association between a lamp and an approach lane. A color observed elsewhere at the junction must never approve a maneuver. (Edited by: OpenAI-Codex)
+
 | Module | Language | Responsibilities | Must not |
 |---|---|---|---|
 | `native/plugin` | C++ | Load as SCS SDK plugin, publish telemetry and best-effort game frames to shared memory | Contain driving logic |

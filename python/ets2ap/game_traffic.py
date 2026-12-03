@@ -16,6 +16,7 @@ import ctypes
 import math
 import struct
 import sys
+from collections.abc import Iterable
 from threading import Lock
 from time import perf_counter_ns
 from typing import Literal
@@ -78,7 +79,10 @@ def _valid_pose(pose: WorldPlacement | None) -> bool:
         return False
 
 
-def _center_ahead(centers: list[tuple[float, float, float]], pose: WorldPlacement) -> bool:
+def _center_ahead(centers: Iterable[tuple[float, float, float]], pose: WorldPlacement, *,
+                  half_width_m: float = _HALF_WIDTH_M,
+                  min_height_m: float = -_MAX_HEIGHT_DIFFERENCE_M,
+                  max_height_m: float = _MAX_HEIGHT_DIFFERENCE_M) -> bool:
     # +X east, +Z south. Heading turns counterclockwise from north.
     sine = math.sin(pose.heading_rad)
     cosine = math.cos(pose.heading_rad)
@@ -86,23 +90,19 @@ def _center_ahead(centers: list[tuple[float, float, float]], pose: WorldPlacemen
         dx, dz = x - pose.world_x_m, z - pose.world_z_m
         forward = -dx * sine - dz * cosine
         lateral = dx * cosine - dz * sine
-        if (0 < forward <= _LOOKAHEAD_M and abs(lateral) <= _HALF_WIDTH_M and
-                abs(y - pose.world_y_m) <= _MAX_HEIGHT_DIFFERENCE_M):
+        if (0 < forward <= _LOOKAHEAD_M and abs(lateral) <= half_width_m and
+                min_height_m <= y - pose.world_y_m <= max_height_m):
             return True
     return False
 
 
-class GameTrafficReader:
-    """Compare successive samples of the optional, read-only traffic feed."""
+class _ReadOnlyMapping:
+    """Copy an existing Windows named section twice within one open view."""
 
     def __init__(self) -> None:
         self._kernel = None
-        self._lock = Lock()
-        self._previous: bytes | None = None
-        self._last_sample_ns = 0
-        self._last_change_ns: int | None = None
 
-    def _read_stable(self) -> bytes | None:
+    def _copy_mapping(self, name: str, extent: int, observed_bytes: int) -> bytes | None:
         if sys.platform != "win32":
             return None
         if self._kernel is None:
@@ -116,21 +116,35 @@ class GameTrafficReader:
             api.CloseHandle.argtypes = [ctypes.c_void_p]
             self._kernel = api
         api = self._kernel
-        handle = api.OpenFileMappingW(FILE_MAP_READ, False, _MAPPING_NAME)
+        handle = api.OpenFileMappingW(FILE_MAP_READ, False, name)
         if not handle:
             return None
         try:
-            view = api.MapViewOfFile(handle, FILE_MAP_READ, 0, 0, _MAPPING_BYTES)
+            view = api.MapViewOfFile(handle, FILE_MAP_READ, 0, 0, extent)
             if not view:
                 return None
             try:
-                first = ctypes.string_at(view, _OBSERVED_BYTES)
-                second = ctypes.string_at(view, _OBSERVED_BYTES)
+                first = ctypes.string_at(view, observed_bytes)
+                second = ctypes.string_at(view, observed_bytes)
                 return first if first == second else None
             finally:
                 api.UnmapViewOfFile(view)
         finally:
             api.CloseHandle(handle)
+
+
+class GameTrafficReader(_ReadOnlyMapping):
+    """Compare successive samples of the optional, read-only traffic feed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = Lock()
+        self._previous: bytes | None = None
+        self._last_sample_ns = 0
+        self._last_change_ns: int | None = None
+
+    def _read_stable(self) -> bytes | None:
+        return self._copy_mapping(_MAPPING_NAME, _MAPPING_BYTES, _OBSERVED_BYTES)
 
     def possible_vehicle_ahead(self, placement: WorldPlacement | None) -> Literal[True] | None:
         """Report a vehicle center in the straight strip with only its local change-time bound."""

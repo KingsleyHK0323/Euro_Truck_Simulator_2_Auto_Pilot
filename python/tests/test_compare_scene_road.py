@@ -15,10 +15,13 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from compare_scene_road import MAX_ARCHIVE_BYTES, Scene, compare, main, reference_direction
+from ets2ap import game_signals
 from ets2ap.perception_protocol import FrameFlags, PerceptionFrame, PIXEL_BYTES
 from ets2ap.telemetry import TelemetrySummary, WorldPlacement
 import sample_game_frame
 from test_driver_assist import _frame
+from test_game_signals import _payload, _record
+from test_signal_perception import background, signal
 
 
 def scene(x, z, seconds, *, y=0, heading=0, pixels=None):
@@ -26,22 +29,26 @@ def scene(x, z, seconds, *, y=0, heading=0, pixels=None):
     return Scene(pixels or bytes(PIXEL_BYTES), seconds, ns, ns, WorldPlacement(x, y, z, heading, 0, 0))
 
 
-def archive_bytes(sample, *, update=None, traffic=False):
+def archive_bytes(sample, *, update=None, traffic=False, signals=False):
     frame = PerceptionFrame(sample.sequence, sample.frame_ns, FrameFlags.FRAME_VALID | FrameFlags.GAME_FOCUSED,
                             sample.rgb)
     telemetry = TelemetrySummary(10, 20, None, 0.0, False, snapshot_timestamp_ns=sample.snapshot_ns,
                                  world_placement=sample.pose, moving_backward=False)
-    if traffic:
-        traffic_reader = Mock(possible_vehicle_ahead=Mock(return_value=True))
-    else:
-        traffic_reader = None
-    with patch.object(sample_game_frame.time, "perf_counter_ns", return_value=max(sample.frame_ns, sample.snapshot_ns)), \
-            patch.object(sample_game_frame, "_save_scene") as saved:
+    traffic_reader = Mock(possible_vehicle_ahead=Mock(return_value=True)) if traffic else None
+    signal_reader = Mock(possible_red_ahead=Mock(return_value=True)) if signals else None
+    stamp = max(sample.frame_ns, sample.snapshot_ns)
+    with (patch.object(sample_game_frame.time, "perf_counter_ns", return_value=stamp),
+          patch.object(sample_game_frame, "_save_scene") as saved):
         sample_game_frame.capture(Mock(read=Mock(return_value=frame)), Path("in-memory.zip"),
-                                  telemetry_reader=Mock(read=Mock(return_value=telemetry)), traffic_reader=traffic_reader)
+                                  telemetry_reader=Mock(read=Mock(return_value=telemetry)),
+                                  traffic_reader=traffic_reader, signal_reader=signal_reader)
     _, rgb, data = saved.call_args.args
     if update:
         update(data)
+    return zip_bytes(rgb, data)
+
+
+def zip_bytes(rgb, data):
     stream = io.BytesIO()
     with ZipFile(stream, "w") as archive:
         archive.writestr("frame.rgb", rgb)
@@ -49,8 +56,12 @@ def archive_bytes(sample, *, update=None, traffic=False):
     return stream.getvalue()
 
 
-def target_report(sample, update=None, *, traffic=False):
-    payload = archive_bytes(sample, update=update, traffic=traffic)
+def target_report(sample, update=None, *, traffic=False, signals=False):
+    payload = archive_bytes(sample, update=update, traffic=traffic, signals=signals)
+    return read_cli_report(payload)
+
+
+def read_cli_report(payload):
     out = io.StringIO()
     with patch.object(Path, "open", lambda *args: io.BytesIO(payload)), redirect_stdout(out):
         main(["target.zip"])
@@ -171,3 +182,59 @@ class SceneRoadTests(unittest.TestCase):
             data["traffic"]["local_read_finished_ns"] = str(first_ns + 50_000_000)
 
         self.assertEqual(target_report(sample, at_boundary, traffic=True)["obstacles"]["evidence"], "both_sources")
+
+    def test_image_and_game_red_evidence_do_not_identify_a_shared_signal_or_lane(self):
+        for image, game, expected in ((True, True, "both_sources"), (True, False, "image_only"),
+                                      (None, True, "game_warning_only"), (None, False, "unknown")):
+            with self.subTest(expected=expected):
+                target = replace(self.target, rgb=bytes(signal() if image else background()))
+                report = target_report(target, traffic=True, signals=game)
+                self.assertEqual(report["signals"], {
+                    "evidence": expected, "image_possible_red": image,
+                    "unverified_game_red_ahead": True if game else None, "same_signal_and_lane_verified": False,
+                })
+                self.assertIs(report["obstacles"]["unverified_game_vehicle_ahead"], True)
+
+    def test_signals_only_capture_cli_and_analysis_use_real_signal_reader_and_pixels(self):
+        stamp = self.target.frame_ns
+        now = [stamp]
+        frame = PerceptionFrame(2, stamp, FrameFlags.FRAME_VALID | FrameFlags.GAME_FOCUSED, bytes(signal()))
+        info = TelemetrySummary(10, 20, None, 0.0, False, snapshot_timestamp_ns=stamp, moving_backward=False,
+                                world_placement=WorldPlacement(522, 5, -1034, 0, 0, 0))
+        packets = (_payload(_record(state=8)), _payload(_record(state=2)))
+
+        def advance(delay):
+            now[0] += round(delay * 1e9)
+
+        with (patch.object(sample_game_frame, "PerceptionReader", return_value=Mock(read=lambda: frame)),
+              patch.object(sample_game_frame, "TelemetryReader", return_value=Mock(read=lambda: info)),
+              patch.object(game_signals.GameSignalReader, "_copy_mapping", side_effect=packets) as mapping,
+              patch.object(game_signals, "perf_counter_ns", side_effect=lambda: now[0]),
+              patch.object(sample_game_frame.time, "perf_counter_ns", side_effect=lambda: now[0]),
+              patch.object(sample_game_frame.time, "sleep", side_effect=advance),
+              patch.object(sample_game_frame, "_save_scene") as saved, redirect_stdout(io.StringIO())):
+            sample_game_frame.main(["--scene", "--with-signals", "target.zip"])
+        _, rgb, metadata = saved.call_args.args
+        self.assertEqual(mapping.call_count, 2)
+        self.assertNotIn("traffic", metadata)
+        self.assertEqual(metadata["signals"]["local_read_finished_ns"], str(stamp + 25_000_000))
+        report = read_cli_report(zip_bytes(rgb, metadata))
+        self.assertEqual(report["signals"], {"evidence": "both_sources", "image_possible_red": True,
+                                             "unverified_game_red_ahead": True, "same_signal_and_lane_verified": False})
+
+    def test_invalid_signal_or_vehicle_extension_does_not_invalidate_the_other(self):
+        stamp = self.target.frame_ns
+        for change in (
+            lambda d: d.update(signals=True),
+            lambda d: d["signals"].pop("same_game_process_verified"),
+            lambda d: d["signals"].update(possible_red_ahead=1),
+            lambda d: d["signals"].update(provider_timestamp_ns=str(stamp)),
+            lambda d: d["signals"].update(local_read_finished_ns=str(stamp + 50_000_001)),
+        ):
+            with self.subTest(change=change):
+                report = target_report(self.target, change, traffic=True, signals=True)
+                self.assertIsNone(report["signals"]["unverified_game_red_ahead"])
+                self.assertIs(report["obstacles"]["unverified_game_vehicle_ahead"], True)
+        report = target_report(self.target, lambda d: d.update(traffic=True), traffic=True, signals=True)
+        self.assertIsNone(report["obstacles"]["unverified_game_vehicle_ahead"])
+        self.assertIs(report["signals"]["unverified_game_red_ahead"], True)

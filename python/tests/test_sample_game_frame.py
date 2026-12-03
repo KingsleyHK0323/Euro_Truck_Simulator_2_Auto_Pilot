@@ -2,14 +2,18 @@
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_Source_Code
+Edited by: OpenAI-Codex_road_reference
 """
 
+from contextlib import redirect_stderr
 from dataclasses import asdict, replace
+import io
 import json
 import math
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
+from threading import Barrier, Event, current_thread
 import unittest
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
@@ -196,3 +200,97 @@ class SceneCaptureTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 sample.capture(Mock(read=frame), target, telemetry_reader=Mock(read=snapshot), traffic_reader=traffic)
             self.assertEqual(list(target.parent.iterdir()), [])
+
+    def test_vehicle_and_signal_readers_warm_in_the_same_window(self):
+        telemetry = snapshot()
+        events = []
+        first_reads = Barrier(2, timeout=1)
+
+        def read(name):
+            events.append(name)
+            if events.count(name) == 1:
+                first_reads.wait()
+                return None
+            return True
+
+        with (patch.object(sample.time, "sleep") as sleep,
+              patch.object(sample.time, "perf_counter_ns", return_value=NOW),
+              patch.object(sample, "_save_scene") as saved):
+            sample.capture(Mock(read=frame), Path("scene.zip"), telemetry_reader=Mock(read=lambda: telemetry),
+                           traffic_reader=Mock(possible_vehicle_ahead=lambda p: read("vehicle")),
+                           signal_reader=Mock(possible_red_ahead=lambda p: read("red")))
+        self.assertCountEqual(events[:2], ["vehicle", "red"])
+        self.assertCountEqual(events[2:], ["vehicle", "red"])
+        self.assertEqual([call.args for call in sleep.call_args_list], [(0.025,), (0.025,)])
+        metadata = saved.call_args.args[2]
+        for key, flag in (("traffic", "possible_vehicle_ahead"), ("signals", "possible_red_ahead")):
+            self.assertEqual(metadata[key], {flag: True, "local_read_finished_ns": str(NOW),
+                                              "provider_timestamp_ns": None, "same_game_process_verified": False})
+
+    def test_stalled_reader_cannot_block_the_scene_or_other_readers_retry(self):
+        for stalled in ("signals", "traffic", "signals-only"):
+            with self.subTest(stalled=stalled):
+                release, timed_out = Event(), Event()
+                workers = []
+                healthy = Mock(side_effect=(None, True))
+
+                def hold(pose):
+                    workers.append(current_thread())
+                    if not release.wait(1):
+                        timed_out.set()
+                    return True
+
+                red = healthy if stalled == "traffic" else hold
+                vehicle = None if stalled == "signals-only" else Mock(
+                    possible_vehicle_ahead=hold if stalled == "traffic" else healthy)
+                try:
+                    with (patch.object(sample.time, "perf_counter_ns", return_value=NOW),
+                          patch.object(sample, "_save_scene") as saved):
+                        sample.capture(Mock(read=frame), Path("scene.zip"), telemetry_reader=Mock(read=snapshot),
+                                       signal_reader=Mock(possible_red_ahead=red), traffic_reader=vehicle)
+                finally:
+                    release.set()
+                    for worker in workers:
+                        worker.join(1)
+                self.assertEqual(len(workers), 1)
+                self.assertFalse(workers[0].is_alive())
+                self.assertFalse(timed_out.is_set())
+                _, rgb, metadata = saved.call_args.args
+                self.assertEqual(rgb, frame().rgb)
+                self.assertIs(metadata["signals"]["possible_red_ahead"], True if stalled == "traffic" else None)
+                if vehicle is not None:
+                    self.assertIs(metadata["traffic"]["possible_vehicle_ahead"], True if stalled == "signals" else None)
+
+    def test_signal_optional_failure_and_reverse_keep_valid_rgb_and_other_warning(self):
+        for direction, failed in ((False, "traffic"), (False, "signals"), (True, ""), (None, "")):
+            with self.subTest(direction=direction, failed=failed):
+                vehicle = Mock(side_effect=OSError("missing traffic") if failed == "traffic" else None,
+                               return_value=True)
+                red = Mock(side_effect=OSError("missing signals") if failed == "signals" else None,
+                           return_value=True)
+                with (patch.object(sample.time, "sleep"), patch.object(sample.time, "perf_counter_ns", return_value=NOW),
+                      patch.object(sample, "_save_scene") as saved):
+                    sample.capture(Mock(read=frame), Path("scene.zip"),
+                                   telemetry_reader=Mock(read=lambda: replace(snapshot(), moving_backward=direction)),
+                                   traffic_reader=Mock(possible_vehicle_ahead=vehicle),
+                                   signal_reader=Mock(possible_red_ahead=red))
+                _, rgb, meta = saved.call_args.args
+                self.assertEqual(rgb, frame().rgb)
+                self.assertIs(meta["signals"]["possible_red_ahead"], True if direction is False and failed != "signals" else None)
+                self.assertIs(meta["traffic"]["possible_vehicle_ahead"], True if direction is False and failed != "traffic" else None)
+                if direction is not False:
+                    vehicle.assert_not_called()
+                    red.assert_not_called()
+
+    def test_signal_only_respects_common_time_window_and_scene_option(self):
+        for elapsed, expected in ((50_000_000, True), (50_000_001, None)):
+            with self.subTest(elapsed=elapsed), patch.object(sample, "_save_scene") as saved, \
+                    patch.object(sample.time, "perf_counter_ns", side_effect=[NOW, NOW, NOW + elapsed, NOW + elapsed]):
+                sample.capture(Mock(read=frame), Path("scene.zip"), telemetry_reader=Mock(read=snapshot),
+                               signal_reader=Mock(possible_red_ahead=Mock(return_value=True)))
+                meta = saved.call_args.args[2]
+                self.assertNotIn("traffic", meta)
+                self.assertIs(meta["signals"]["possible_red_ahead"], expected)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as failure:
+            sample.main(["target.zip", "--with-signals"])
+        self.assertEqual(failure.exception.code, 2)

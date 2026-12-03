@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 import math
 import time
 import threading
+from typing import Literal
 
 from .driver_control import (DriverCommand, DriverInputs, MAX_TELEMETRY_AGE_S,
                              MIN_LANE_CONFIDENCE, compute_driver_command)
@@ -19,8 +20,21 @@ from .lane_perception import detect_front_clear, detect_lane
 from .perception_protocol import FrameFlags, PerceptionFrame
 from .perception_protocol import MAX_FRAME_AGE_NS, MAX_FRAME_TELEMETRY_SKEW_NS
 from .game_traffic import GameTrafficReader
+from .game_signals import GameSignalReader
+from .signal_perception import detect_red_signal
 from .telemetry import TelemetrySummary
 from .control_protocol import SafetyFlags
+
+
+SignalCaution = Literal["image", "game", "both"]
+
+
+def red_signal_sources(image: bool, game: bool) -> SignalCaution | None:
+    if image and game:
+        return "both"
+    if game:
+        return "game"
+    return "image" if image else None
 
 
 @dataclass(frozen=True)
@@ -30,17 +44,20 @@ class DriverTick:
     lane_confidence: float
     front_clear: bool | None
     game_traffic_caution: bool = False
+    signal_caution: SignalCaution | None = None
 
 
 class DriverAssistRuntime:
     """Combine road observations. Positive visual clearance requires validation."""
 
     def __init__(self, *, front_detector_validated: bool = False,
-                 traffic_reader: GameTrafficReader | None = None) -> None:
+                 traffic_reader: GameTrafficReader | None = None,
+                 signal_reader: GameSignalReader | None = None) -> None:
         self._ui_authorized = False
         self._front_detector_validated = front_detector_validated
         self._traffic_reader = traffic_reader
-        self._last_traffic_veto_ns = 0
+        self._signal_reader = signal_reader
+        self._last_road_veto_ns = 0
         self._last_traffic_caution_ns = 0
         self._clock_ns = lambda: time.perf_counter_ns()
         self._clock_lock = threading.Lock()
@@ -53,11 +70,11 @@ class DriverAssistRuntime:
         self._ui_authorized = authorized
 
     @staticmethod
-    def _untrusted_tick(frame: PerceptionFrame | None, reason: str) -> DriverTick:
+    def _untrusted_tick(frame: PerceptionFrame | None, reason: str, *, image_red: bool = False) -> DriverTick:
         manual = bool(frame and frame.manual_input_active)
         flags = SafetyFlags.MANUAL_INPUT_ACTIVE if manual else SafetyFlags(0)
-        return DriverTick(DriverCommand(reason="MANUAL_OVERRIDE" if manual else reason),
-                          flags, 0.0, None)
+        return DriverTick(DriverCommand(reason="MANUAL_OVERRIDE" if manual else reason), flags, 0.0, None,
+                          signal_caution="image" if image_red and reason == "TELEMETRY_STALE" else None)
 
     def _clock_at_or_after(self, minimum_ns: int) -> int | None:
         with self._clock_lock:
@@ -114,8 +131,23 @@ class DriverAssistRuntime:
         if entry_now_ns is None:
             return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
         timing_failure = self._timing_failure(telemetry, frame, caller_now_ns, entry_now_ns)
+        can_pair = (timing_failure is None and frame.frame_valid and frame.game_focused and
+                    telemetry.paused is False and telemetry.moving_backward is False and
+                    telemetry.world_placement is not None and
+                    abs(frame.timestamp_ns - telemetry.snapshot_timestamp_ns) <= MAX_FRAME_TELEMETRY_SKEW_NS)
+        if self._signal_reader is not None and not can_pair:
+            self._signal_reader.reset()
+        image_red = (timing_failure != "PERCEPTION_UNAVAILABLE" and frame.frame_valid and frame.game_focused and
+                     detect_red_signal(frame.rgb, width=160, height=90) is True)
         if timing_failure is not None:
-            return self._untrusted_tick(frame, timing_failure)
+            neutral = self._untrusted_tick(frame, timing_failure)
+            if image_red:
+                finished_ns = self._clock_at_or_after(entry_now_ns)
+                if finished_ns is not None and finished_ns - frame.timestamp_ns <= MAX_FRAME_AGE_NS:
+                    with self._clock_lock:
+                        self._last_road_veto_ns = max(self._last_road_veto_ns, finished_ns)
+                    return replace(neutral, signal_caution="image")
+            return neutral
         now_ns = entry_now_ns
 
         # Frame metadata cannot support positive safety claims once its timestamp
@@ -138,6 +170,7 @@ class DriverAssistRuntime:
         capture_age = None
         front_clear: bool | None = None
         saw_game_traffic = False
+        saw_game_red = False
         if frame is not None:
             capture_age = ((now_ns - frame.timestamp_ns) / 1_000_000_000
                            if frame.timestamp_ns <= now_ns else None)
@@ -152,28 +185,29 @@ class DriverAssistRuntime:
                 )
                 if visual_clear is False or self._front_detector_validated:
                     front_clear = visual_clear
-                if (self._traffic_reader is not None and frame.game_focused and
-                        telemetry.paused is False and telemetry.moving_backward is False and
-                        telemetry.world_placement is not None and
-                        abs(frame.timestamp_ns - telemetry.snapshot_timestamp_ns) <= MAX_FRAME_TELEMETRY_SKEW_NS):
+                if can_pair and self._traffic_reader is not None:
                     saw_game_traffic = self._traffic_reader.possible_vehicle_ahead(telemetry.world_placement) is True
+                if can_pair and self._signal_reader is not None:
+                    saw_game_red = self._signal_reader.possible_red_ahead(telemetry.world_placement) is True
 
         post_now_ns = self._clock_at_or_after(entry_now_ns)
         if post_now_ns is None:
             return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
+        # A warning vetoes reuse of either input. Only evidence from this evaluation
+        # identifies the source of a possible red light in the current scene.
+        oldest_input_ns = min(frame.timestamp_ns, telemetry.snapshot_timestamp_ns)
+        readings_paired = post_now_ns - oldest_input_ns <= MAX_FRAME_TELEMETRY_SKEW_NS
+        with self._clock_lock:
+            if saw_game_traffic or saw_game_red or image_red:
+                self._last_road_veto_ns = max(self._last_road_veto_ns, post_now_ns)
+            if saw_game_traffic and readings_paired:
+                self._last_traffic_caution_ns = max(self._last_traffic_caution_ns, post_now_ns)
+            veto = oldest_input_ns <= self._last_road_veto_ns
+            game_traffic_caution = oldest_input_ns <= self._last_traffic_caution_ns
+        signal_caution = red_signal_sources(image_red, saw_game_red and readings_paired)
         timing_failure = self._timing_failure(telemetry, frame, caller_now_ns, post_now_ns)
         if timing_failure is not None:
-            return self._untrusted_tick(frame, timing_failure)
-        # A retry can reuse a camera frame or telemetry snapshot after the optional feed disappears.
-        # Both observations must advance beyond a caution before vision can grant clearance again.
-        oldest_input_ns = min(frame.timestamp_ns, telemetry.snapshot_timestamp_ns)
-        with self._clock_lock:
-            if saw_game_traffic:
-                self._last_traffic_veto_ns = max(self._last_traffic_veto_ns, post_now_ns)
-                if post_now_ns - oldest_input_ns <= MAX_FRAME_TELEMETRY_SKEW_NS:
-                    self._last_traffic_caution_ns = max(self._last_traffic_caution_ns, post_now_ns)
-            veto = oldest_input_ns <= self._last_traffic_veto_ns
-            game_traffic_caution = oldest_input_ns <= self._last_traffic_caution_ns
+            return self._untrusted_tick(frame, timing_failure, image_red=image_red)
         if (veto or telemetry.moving_backward is True) and front_clear is True:
             front_clear = None
         capture_age = (post_now_ns - frame.timestamp_ns) / 1_000_000_000
@@ -216,6 +250,6 @@ class DriverAssistRuntime:
             return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
         timing_failure = self._timing_failure(telemetry, frame, caller_now_ns, result_now_ns)
         if timing_failure is not None:
-            return self._untrusted_tick(frame, timing_failure)
+            return self._untrusted_tick(frame, timing_failure, image_red=image_red)
 
-        return DriverTick(command, flags, lane_confidence, front_clear, game_traffic_caution)
+        return DriverTick(command, flags, lane_confidence, front_clear, game_traffic_caution, signal_caution)

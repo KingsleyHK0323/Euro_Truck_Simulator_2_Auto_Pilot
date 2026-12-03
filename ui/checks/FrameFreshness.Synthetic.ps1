@@ -1,6 +1,7 @@
 # Edited by: OpenAI-Codex_Source_Code (OpenAI-Codex_Responsible: Source_Code)
 # Edited by: OpenAI-Codex_desktop_review
 # Edited by: OpenAI-Codex
+# Edited by: OpenAI-Codex_driver_authorization
 # Runs the production reader and the unmodified Tick body with synthetic inputs.
 $ErrorActionPreference = 'Stop'
 
@@ -21,6 +22,14 @@ for ($i = $opening; $i -lt $serviceSource.Length; $i++) {
 }
 if ($closing -lt 0) { throw 'Cannot determine the production Tick method boundary.' }
 $tickSource = $serviceSource.Substring($signature.Index, $closing - $signature.Index + 1)
+$safetySource = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../InputMonitorSafety.cs')
+$safetyClass = $safetySource.IndexOf('internal static class InputMonitorSafety')
+$sessionSource = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../DriverAssistSession.cs')
+$sessionTypes = $sessionSource.IndexOf('internal enum DriverAssistStage')
+if ($sessionTypes -lt 0) { throw 'Cannot locate production assist session.' }
+if ($safetyClass -lt 0) { throw 'Cannot locate production input monitor policy.' }
+$coverage = [regex]::Match($serviceSource, 'private const bool PhysicalDeviceCoverageValidated = (true|false);')
+if (!$coverage.Success) { throw 'Cannot locate production coverage setting.' }
 
 $syntheticSource = @'
 
@@ -30,10 +39,7 @@ internal enum PerceptionFrameFlags : uint
     None = 0, GameFocused = 1, InputMonitorHealthy = 2, ManualInputActive = 4, FrameValid = 8
 }
 
-internal static class InputMonitorSafety
-{
-    internal static bool IsHealthy(bool raw, bool xinput, bool coverage, bool hid) => false;
-}
+__ACTUAL_MONITOR_POLICY__
 
 internal sealed class SyntheticButtons { internal bool IsActive => false; }
 internal readonly record struct XInputPoll(bool Active, bool Succeeded);
@@ -43,9 +49,19 @@ internal sealed class SyntheticLocalInputs
     internal void RecordPoll(nint window, ulong now, bool registered, XInputPoll poll) => Window = window;
     internal void Reset() => Window = 0;
 }
-internal sealed class SyntheticDriverAssist { internal void ClockFault() { } }
+__ACTUAL_ASSIST_SESSION__
 internal sealed class SyntheticPipe {
-    internal void Publish(bool raw, bool manual, ulong observed, bool focused, bool valid, bool healthy) { }
+    internal DriverAssistSession Session = new();
+    internal bool Authorized;
+    internal bool Verified = true;
+    internal (bool Focused, bool Valid, bool Healthy, bool Skipped)? Observation;
+    internal bool OwnsGameWindow(nint window) => Verified && window != 0;
+    internal void Publish(bool raw, bool manual, ulong observed, bool focused, bool valid, bool healthy,
+        bool pollSkippedForFocus)
+    {
+        Observation = (focused, valid, healthy, pollSkippedForFocus);
+        Authorized = Session.ObserveInput(observed, focused, valid, healthy, manual, pollSkippedForFocus).Authorized;
+    }
 }
 internal sealed class SyntheticPublisher
 {
@@ -63,16 +79,17 @@ internal sealed class SyntheticPublisher
 internal sealed class SyntheticCapture
 {
     private const int Rgb24Bytes = 160 * 90 * 3;
-    private const bool PhysicalDeviceCoverageValidated = false;
+    internal bool PhysicalDeviceCoverageValidated = __SHIPPING_COVERAGE__;
     private readonly GameFrameReader _gameFrameReader;
     private readonly SyntheticButtons _pressedKeys = new();
     private readonly SyntheticButtons _mouseButtons = new();
     private readonly SyntheticPipe _inputPipe = new();
-    private readonly SyntheticDriverAssist _driverAssist = new();
+    private DriverAssistSession _driverAssist => _inputPipe.Session;
     private readonly SyntheticPublisher _publisher = new();
     internal SyntheticLocalInputs LocalInputs { get; } = new();
     private bool _disposed = false;
-    private bool _rawInputHealthy = false;
+    internal bool _rawInputHealthy = false;
+    private bool _lastXInputPollFailed;
     private bool _rawInputRegistered = false;
     private bool _unclassifiedHidObserved = false;
     private ulong _manualUntilNs = 0;
@@ -80,6 +97,9 @@ internal sealed class SyntheticCapture
     private bool _focused;
     private bool _gdiSucceeds;
     private bool _loseFocusDuringPoll;
+    internal bool PollSucceeded = true;
+    internal bool PollActive;
+    internal SyntheticPipe Pipe => _inputPipe;
 
     internal SyntheticCapture(GameFrameReader reader) { _gameFrameReader = reader; }
     private ulong NowNanoseconds() => _clock;
@@ -88,7 +108,7 @@ internal sealed class SyntheticCapture
     private XInputPoll PollXInput()
     {
         if (_loseFocusDuringPoll) _focused = false;
-        return new XInputPoll(false, true);
+        return new XInputPoll(PollActive, PollSucceeded);
     }
     private bool TryCapture(nint window, byte[] rgb)
     {
@@ -110,6 +130,7 @@ __ACTUAL_TICK__
     internal ulong Timestamp => _publisher.Timestamp;
     internal bool FrameValid => (_publisher.Flags & PerceptionFrameFlags.FrameValid) != 0;
     internal byte Pixel => _publisher.Pixel;
+    internal bool Manual => (_publisher.Flags & PerceptionFrameFlags.ManualInputActive) != 0;
 }
 
 public static class FrameFreshnessSynthetic
@@ -185,6 +206,47 @@ public static class FrameFreshnessSynthetic
 
     public static int Run()
     {
+        Check("capture supplies background and focused input evidence", () =>
+        {
+            using var f = new Fixture();
+            var capture = new SyntheticCapture(f.Reader) { _rawInputHealthy = true };
+            void Expect(bool focus, (bool, bool, bool, bool) expected)
+            {
+                capture.Pipe.Observation = null;
+                capture.Fire(SourceTime, focus, true);
+                Require(capture.Pipe.Observation == expected, "Unexpected physical input evidence.");
+            }
+            Expect(false, (false, false, false, false));
+            capture.PhysicalDeviceCoverageValidated = true;
+            Expect(false, (false, false, false, true));
+            capture.Pipe.Verified = false;
+            Expect(false, (false, false, false, false));
+            Expect(true, (false, false, false, false));
+            capture.Pipe.Verified = true;
+            capture.PollSucceeded = false;
+            Expect(true, (true, true, false, false));
+            Expect(false, (false, false, false, false));
+            capture.PollSucceeded = true;
+            Expect(true, (true, true, true, false));
+        });
+        Check("active input sampled across focus loss cancels the pending desktop request", () =>
+        {
+            using var f = new Fixture();
+            var capture = new SyntheticCapture(f.Reader) { _rawInputHealthy = true, PhysicalDeviceCoverageValidated = true };
+            var session = capture.Pipe.Session;
+            session.BaselineSent(session.Connect(SourceTime));
+            capture.Fire(SourceTime + Ms, false, true);
+            Require(session.TryArm(SourceTime + 2 * Ms, 1, 1), "Expected desktop request.");
+            capture.PollActive = true;
+            capture.Fire(SourceTime + 3 * Ms, true, true, loseFocusDuringPoll: true);
+            Require(capture.Pipe.Observation == (false, false, false, false) && !capture.Manual &&
+                !capture.Pipe.Authorized && session.Stage(SourceTime + 3 * Ms, 1, 1) == DriverAssistStage.Idle,
+                "A focus transition preserved authorization or displayed background input.");
+            capture.PollActive = false;
+            capture.Fire(SourceTime + 4 * Ms, true, true);
+            Require(capture.Pipe.Observation == (true, true, true, false) && !capture.Pipe.Authorized,
+                "Refocus reused the request cancelled during polling.");
+        });
         Check("focus lost during input polling clears the captured frame and local observation", () =>
         {
             using var f = new Fixture();
@@ -292,7 +354,9 @@ public static class FrameFreshnessSynthetic
 }
 '@
 
-$source = "using System;`n" + $readerSource + "`n" + $syntheticSource.Replace('__ACTUAL_TICK__', $tickSource)
+$syntheticSource = $syntheticSource.Replace('__ACTUAL_MONITOR_POLICY__', $safetySource.Substring($safetyClass)).Replace('__SHIPPING_COVERAGE__', $coverage.Groups[1].Value)
+$syntheticSource = $syntheticSource.Replace('__ACTUAL_ASSIST_SESSION__', $sessionSource.Substring($sessionTypes))
+$source = "using System;`nusing System.Collections.Generic;`n" + $readerSource + "`n" + $syntheticSource.Replace('__ACTUAL_TICK__', $tickSource)
 Add-Type -TypeDefinition $source -Language CSharp -IgnoreWarnings
 $result = [ETS2AP.Ui.FrameFreshnessSynthetic]::Run()
 if ($result -ne 0) { throw "Synthetic frame checks failed: $result" }

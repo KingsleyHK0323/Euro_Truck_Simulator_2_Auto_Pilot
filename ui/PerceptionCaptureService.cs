@@ -1,6 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_Source_Code
 // Edited by: OpenAI-Codex_desktop_review
+// Edited by: OpenAI-Codex_driver_authorization
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -37,6 +38,7 @@ internal sealed class PerceptionCaptureService : IDisposable
     private HwndSource? _source;
     private ulong _manualUntilNs;
     private bool _rawInputHealthy;
+    private bool _lastXInputPollFailed;
     private bool _rawInputRegistered;
     internal LocalInputObservation LocalInputs { get; } = new();
     private bool _unclassifiedHidObserved;
@@ -105,7 +107,11 @@ internal sealed class PerceptionCaptureService : IDisposable
         ulong? nativeSourceTimestamp = focused && gameWindow != 0 && frameValid
             ? _gameFrameReader.LastSourceTimestampNs : null;
         focused = focused && GetForegroundWindow() == gameWindow;
+        bool pollSkippedForFocus = !focused && gameWindow != 0 && !_lastXInputPollFailed &&
+            InputMonitorSafety.AllowsBackgroundWait(_rawInputHealthy, PhysicalDeviceCoverageValidated,
+                _unclassifiedHidObserved);
         XInputPoll poll = focused ? PollXInput() : default;
+        if (focused) _lastXInputPollFailed = !poll.Succeeded;
         if (focused && GetForegroundWindow() == gameWindow)
             LocalInputs.RecordPoll(gameWindow, now, _rawInputRegistered, poll);
         else
@@ -121,13 +127,15 @@ internal sealed class PerceptionCaptureService : IDisposable
 
         PerceptionFrameFlags flags = PerceptionFrameFlags.None;
         if (focused) flags |= PerceptionFrameFlags.GameFocused;
-        bool monitorHealthy = InputMonitorSafety.IsHealthy(_rawInputHealthy, poll.Succeeded,
+        bool monitorHealthy = focused && InputMonitorSafety.IsHealthy(_rawInputHealthy, poll.Succeeded,
             PhysicalDeviceCoverageValidated, _unclassifiedHidObserved);
         if (monitorHealthy)
             flags |= PerceptionFrameFlags.InputMonitorHealthy;
         if (manual) flags |= PerceptionFrameFlags.ManualInputActive;
         if (frameValid) flags |= PerceptionFrameFlags.FrameValid;
-        _inputPipe.Publish(_rawInputHealthy, manual, now, focused, frameValid, monitorHealthy);
+        bool verifiedWindow = _inputPipe.OwnsGameWindow(gameWindow);
+        _inputPipe.Publish(_rawInputHealthy, manual, now, focused && verifiedWindow,
+            frameValid && verifiedWindow, monitorHealthy && verifiedWindow, pollSkippedForFocus && verifiedWindow);
         if (nativeSourceTimestamp is ulong sourceTimestamp) now = sourceTimestamp;
         try { _publisher.Publish(rgb, now, flags); }
         catch (Exception error) when (error is IOException or ObjectDisposedException or

@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
+// Edited by: OpenAI-Codex_driver_authorization
 using ETS2AP.Ui;
 
 internal static class DriverAssistSessionChecks
@@ -8,6 +9,30 @@ internal static class DriverAssistSessionChecks
 
     internal static void Run()
     {
+        var desktop = NewConnected();
+        Require(InputMonitorSafety.AllowsBackgroundWait(true, true, false) &&
+            !InputMonitorSafety.AllowsBackgroundWait(true, false, false) &&
+            !InputMonitorSafety.AllowsBackgroundWait(false, true, false) &&
+            !InputMonitorSafety.AllowsBackgroundWait(true, true, true),
+            "Background selection requires validated coverage, available raw input and recognized devices.");
+        Require(!desktop.ObserveInput(Second + 15, false, false, false, false, true).Authorized &&
+            desktop.CanArm(Second + 19) && desktop.TryArm(Second + 20, 1, 1),
+            "An intentionally unpolled desktop sample can start waiting without granting input.");
+        Require(!desktop.ObserveInput(Second + 30, false, false, false, false, true).Authorized &&
+            desktop.Stage(Second + 35, 1, 1) == DriverAssistStage.WaitingForGame,
+            "An unfocused desktop tick must preserve only the pending request.");
+        Require(desktop.ObserveInput(Second + 40, true, true, true, false).Authorized &&
+            !desktop.IsAuthorized(1, Second + 40, Second + 150_000_041),
+            "A verified healthy refocus permits a grant only while the exact sample is fresh.");
+        Require(!desktop.ObserveInput(Second + 150_000_042, false, false, false, false, true).Authorized &&
+            desktop.Stage(Second + 150_000_043, 1, 1) == DriverAssistStage.Idle,
+            "The desktop-only waiting exception must never survive a subsequent loss of focus.");
+        desktop = NewConnected();
+        _ = desktop.ObserveInput(Second + 15, false, false, false, false, true);
+        Require(desktop.TryArm(Second + 20, 1, 1) &&
+            !desktop.ObserveInput(Second + 30, true, true, false, false).Authorized &&
+            desktop.Stage(Second + 35, 1, 1) == DriverAssistStage.Idle,
+            "Failed monitoring or unvalidated device coverage on refocus must cancel the request.");
         var session = new DriverAssistSession();
         long first = session.Connect(Second);
         Require(first > 0, "A new physical-input connection must have a positive identity.");

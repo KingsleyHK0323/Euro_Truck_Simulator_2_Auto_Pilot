@@ -560,6 +560,7 @@ def perception_payload(frame: PerceptionFrame | None, now_ns: int,
         lane_confidence = None
     return {
         "frame_valid": valid,
+        "observation_timestamp_ns": str(frame.timestamp_ns),
         "frame_age_s": age_s,
         "game_focused": bool(frame and frame.game_focused),
         "input_monitor_healthy": bool(frame and frame.input_monitor_healthy),

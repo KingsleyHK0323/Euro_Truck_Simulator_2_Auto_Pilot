@@ -66,7 +66,7 @@ internal sealed class GameControlMovementProgress
         }
         bool repeatedEvent = identity.Sequence == _lastSequence;
         _lastSequence = identity.Sequence;
-        if (status.Control is not { Connection: "connected" } || status.Perception?.GameFocused == false ||
+        if (status.Control is not { Connection: "connected" } || !GameControlSetupPrompt.HasFreshFocusedFrame(status, nowNs) ||
             status.TelemetrySnapshotTimestampNs is not ulong source || source == 0 ||
             source > nowNs || nowNs - source > MaximumGapNs ||
             inputs is not { Steering: double steering, Throttle: double throttle, Brake: double brake } ||
@@ -87,7 +87,8 @@ internal sealed class GameControlMovementProgress
             Invalidate();
             return;
         }
-        if (_lastStatus is { } previous && !GameControlInputDisplay.HasCurrentAxisTiming(previous, nowNs))
+        if (_lastStatus is { } previous && (!GameControlInputDisplay.HasCurrentAxisTiming(previous, nowNs) ||
+            !GameControlSetupPrompt.HasFreshFocusedFrame(previous, nowNs)))
             ClearProgress();
         _lastStatus = status;
         if (repeatedEvent)

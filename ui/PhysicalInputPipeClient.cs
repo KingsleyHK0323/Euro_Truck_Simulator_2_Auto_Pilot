@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
+// Edited by: OpenAI-Codex_driver_authorization
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -22,7 +23,17 @@ internal sealed class PhysicalInputPipeClient : IDisposable
     private bool _uiAuthorized;
     private ulong _observedNs;
     private long _observedConnection;
+    private int _verifiedGamePid;
     private bool _disposed;
+    internal bool OwnsGameWindow(nint window)
+    {
+        int verified = Volatile.Read(ref _verifiedGamePid);
+        return verified > 0 && window != 0 && GetWindowThreadProcessId(window, out uint pid) != 0 &&
+            pid == (uint)verified;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
 
     internal PhysicalInputPipeClient(string? trustedServerImage, DriverAssistSession session)
     {
@@ -37,10 +48,10 @@ internal sealed class PhysicalInputPipeClient : IDisposable
     }
 
     internal void Publish(bool rawInputAvailable, bool manualInputActive, ulong observedNs,
-        bool focused, bool frameValid, bool monitorHealthy)
+        bool focused, bool frameValid, bool monitorHealthy, bool pollSkippedForFocus = false)
     {
         (long connection, bool authorized) = _session.ObserveInput(observedNs, focused,
-            frameValid, monitorHealthy, manualInputActive);
+            frameValid, monitorHealthy, manualInputActive, pollSkippedForFocus);
         lock (_stateLock)
         {
             _rawInputAvailable = rawInputAvailable;
@@ -66,12 +77,13 @@ internal sealed class PhysicalInputPipeClient : IDisposable
                 using var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.Out,
                     PipeOptions.Asynchronous);
                 await pipe.ConnectAsync(1000, cancellation);
-                if (!VerifyServer(pipe))
+                if (!VerifyServer(pipe, out uint gamePid))
                     throw new UnauthorizedAccessException("Untrusted physical-input pipe server.");
 
                 ulong connectedAtNs = ClockNow();
                 connection = _session.Connect(connectedAtNs);
                 if (connection == 0) break;
+                Volatile.Write(ref _verifiedGamePid, checked((int)gamePid));
                 ulong sequence = 0;
                 ulong lastObservationNs = 0;
                 while (!cancellation.IsCancellationRequested)
@@ -105,7 +117,7 @@ internal sealed class PhysicalInputPipeClient : IDisposable
                         continue;
                     }
                     authorized = sequence != 0 && authorized &&
-                        _session.IsAuthorized(connection, observedNs);
+                        _session.IsAuthorized(connection, observedNs, nowNs);
                     byte[] frame = PhysicalInputPipeProtocolV2.CreateFrame(
                         checked(++sequence), available, manual, observedNs, authorized);
                     await pipe.WriteAsync(frame, cancellation);
@@ -130,6 +142,7 @@ internal sealed class PhysicalInputPipeClient : IDisposable
             }
             finally
             {
+                Volatile.Write(ref _verifiedGamePid, 0);
                 if (connection != 0) _session.Disconnect(connection);
             }
         }
@@ -145,9 +158,9 @@ internal sealed class PhysicalInputPipeClient : IDisposable
         }
     }
 
-    private bool VerifyServer(NamedPipeClientStream pipe)
+    private bool VerifyServer(NamedPipeClientStream pipe, out uint pid)
     {
-        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out uint pid) || pid == 0)
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out pid) || pid == 0)
             return false;
         try
         {

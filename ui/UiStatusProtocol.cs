@@ -27,7 +27,10 @@ internal sealed record UiStatus(string State, string? ErrorCode, long Revision,
 
 internal sealed record PerceptionStatus(bool FrameValid, double? FrameAgeS,
     bool GameFocused, bool InputMonitorHealthy, bool ManualInputActive,
-    double? LaneConfidence, bool? FrontClear);
+    double? LaneConfidence, bool? FrontClear)
+{
+    internal ulong? ObservationTimestampNs { get; init; }
+}
 
 internal sealed record NativeControlStatus(string Connection, string? State, string? Reason);
 internal sealed record GameControlInputs(double? Steering, double? Throttle, double? Brake);
@@ -128,7 +131,10 @@ internal static class UiStatusProtocol
                 throw new InvalidDataException("Invalid lane confidence.");
             bool? frontClear = OptionalNullableBoolean(perceptionElement, "front_clear");
             perception = new PerceptionStatus(frameValid, frameAge, gameFocused,
-                monitorHealthy, manualInput, confidence, frontClear);
+                monitorHealthy, manualInput, confidence, frontClear)
+            {
+                ObservationTimestampNs = OptionalTimestamp(perceptionElement, "observation_timestamp_ns")
+            };
         }
         if (parseOptional && payload.TryGetProperty("control", out JsonElement controlElement))
         {
@@ -150,7 +156,7 @@ internal static class UiStatusProtocol
         }
         ulong? navigationTimestamp = OptionalNavigationTimestamp(telemetry);
         ulong? telemetryTimestamp = messageVersion == "1.3"
-            ? OptionalTelemetrySnapshotTimestamp(telemetry) : null;
+            ? OptionalTimestamp(telemetry, "telemetry_snapshot_timestamp_ns") : null;
         if (navigationTimestamp is ulong navigationSample &&
             telemetryTimestamp is ulong telemetrySample &&
             navigationSample != telemetrySample)
@@ -205,9 +211,9 @@ internal static class UiStatusProtocol
     }
 
     // Edited by: OpenAI-Codex_resume_ui
-    private static ulong? OptionalTelemetrySnapshotTimestamp(JsonElement telemetry)
+    private static ulong? OptionalTimestamp(JsonElement container, string name)
     {
-        if (!telemetry.TryGetProperty("telemetry_snapshot_timestamp_ns", out JsonElement field) ||
+        if (!container.TryGetProperty(name, out JsonElement field) ||
             field.ValueKind != JsonValueKind.String)
             return null;
         string? text = field.GetString();

@@ -70,7 +70,17 @@ internal static class GameControlMovementProgressChecks
         VerifyDoneRevoked((s, last) => s.Deliver(last, s.Now + 250_000_001));
         VerifyDoneRevoked((s, _) => s.Next(new GameControlInputs(0, null, 0)));
         VerifyDoneRevoked((s, last) => s.Deliver(last with { Control = new("disconnected", null, null) }, s.Now));
-        VerifyDoneRevoked((s, last) => s.Deliver(last with { Perception = new(true, 0, false, true, false, null, null) }, s.Now));
+        VerifyDoneRevoked((s, last) => s.Deliver(last with { Perception = null }, s.Now));
+        VerifyDoneRevoked((s, last) => s.Deliver(last with {
+            Perception = last.Perception! with { FrameValid = false, GameFocused = false } }, s.Now));
+        VerifyDoneRevoked((s, last) =>
+        {
+            ulong later = s.Now + 150_000_001UL;
+            UiStatus replacement = s.Report(later, ++s.Sequence, Neutral) with { Perception = last.Perception };
+            s.Deliver(replacement, later);
+            Require(!s.Progress.NeutralCaptured && !s.Progress.Complete,
+                "A new envelope and fresh axes cannot renew the old frame.");
+        });
         VerifyDoneRevoked((s, _) => s.Session = s.Session with { Generation = 2 });
         VerifyDoneRevoked((s, _) => s.Progress.Invalidate());
 
@@ -157,7 +167,10 @@ internal static class GameControlMovementProgressChecks
         Require(stale.Progress.NeutralCaptured && !stale.Progress.SteeringLeft, "Fresh later data can restart after expiry.");
 
         var boundary = new Scenario();
-        UiStatus edge = boundary.Report(boundary.Source, 1, Neutral);
+        ulong received = boundary.Source + 250_000_000UL;
+        UiStatus edge = boundary.Report(boundary.Source, 1, Neutral) with {
+            TimestampNs = received, Perception = new(true, 0, true, false, false, null, null)
+                { ObservationTimestampNs = received } };
         boundary.Deliver(edge, boundary.Source + 250_000_000UL);
         Require(boundary.Progress.NeutralCaptured, "A snapshot exactly 250 ms old remains eligible.");
         boundary.Deliver(edge, boundary.Source + 250_000_001UL);
@@ -243,7 +256,9 @@ internal static class GameControlMovementProgressChecks
         }
 
         internal static UiStatus Raw(ulong source, GameControlInputs? inputs) =>
-            new("ready", null, 1, 0, 0, 0, 0, null, new NativeControlStatus("connected", "disengaged", null),
+            new("ready", null, 1, 0, 0, 0, 0,
+                new PerceptionStatus(true, 0, true, false, false, null, null) { ObservationTimestampNs = source },
+                new NativeControlStatus("connected", "disengaged", null),
                 source, null, null)
             {
                 MessageVersion = "1.3", NegotiatedVersion = "1.3",

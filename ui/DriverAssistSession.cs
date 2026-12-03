@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
+// Edited by: OpenAI-Codex_driver_authorization
 namespace ETS2AP.Ui;
 
 internal enum DriverAssistStage
@@ -17,7 +18,7 @@ internal sealed class DriverAssistSession
     private long _uiEpoch, _uiGeneration;
     private ulong _connectedAt, _lastClock, _observedAt, _deadline, _armedAt, _grantSentAt;
     private bool _connected, _baselineSent, _healthy, _focused, _frameValid, _manual;
-    private bool _clockFaulted;
+    private bool _clockFaulted, _desktopWaitingSample;
     private DriverAssistStage _stage;
 
     internal long Connect(ulong nowNs)
@@ -55,7 +56,7 @@ internal sealed class DriverAssistSession
     }
 
     internal (long Connection, bool Authorized) ObserveInput(ulong observedNs,
-        bool focused, bool frameValid, bool healthy, bool manual)
+        bool focused, bool frameValid, bool healthy, bool manual, bool pollSkippedForFocus = false)
     {
         lock (_sync)
         {
@@ -66,10 +67,11 @@ internal sealed class DriverAssistSession
             _frameValid = frameValid;
             _healthy = healthy;
             _manual = manual;
+            _desktopWaitingSample = pollSkippedForFocus && !focused && !frameValid && !healthy && !manual;
             if (Expired(observedNs)) Reset();
             if (_stage == DriverAssistStage.WaitingForGame)
             {
-                if (!healthy || (focused && (manual || !frameValid))) Reset();
+                if (manual || (!healthy && !_desktopWaitingSample) || (focused && !frameValid)) Reset();
                 else if (focused && observedNs > _armedAt) _stage = DriverAssistStage.WaitingForReady;
             }
             else if (_stage != DriverAssistStage.Idle &&
@@ -83,14 +85,15 @@ internal sealed class DriverAssistSession
     {
         lock (_sync)
             return ObserveClock(nowNs) && _connected && _baselineSent &&
-                _stage == DriverAssistStage.Idle && _healthy && ObservationFresh(nowNs);
+                _stage == DriverAssistStage.Idle && CanStartWaiting(nowNs);
     }
 
-    internal bool IsAuthorized(long connection, ulong observedNs)
+    internal bool IsAuthorized(long connection, ulong observedNs, ulong nowNs)
     {
         lock (_sync)
             return _connected && _baselineSent && connection == _connection &&
-                observedNs == _observedAt && _focused && _frameValid && _healthy && !_manual &&
+                observedNs == _observedAt && ObservationFresh(nowNs) && !Expired(nowNs) &&
+                _focused && _frameValid && _healthy && !_manual &&
                 _stage is (DriverAssistStage.WaitingForReady or
                     DriverAssistStage.WaitingForConfirmation or DriverAssistStage.Engaged);
     }
@@ -112,7 +115,7 @@ internal sealed class DriverAssistSession
         lock (_sync)
         {
             if (!ObserveClock(nowNs) || !_connected || !_baselineSent ||
-                _stage != DriverAssistStage.Idle || !_healthy || !ObservationFresh(nowNs) ||
+                _stage != DriverAssistStage.Idle || !CanStartWaiting(nowNs) ||
                 uiEpoch <= 0 || uiGeneration <= 0 || nowNs > ulong.MaxValue - RequestWindowNs)
                 return false;
             _uiEpoch = uiEpoch;
@@ -195,6 +198,9 @@ internal sealed class DriverAssistSession
         _lastClock = nowNs;
         return true;
     }
+
+    private bool CanStartWaiting(ulong nowNs) => ObservationFresh(nowNs) && !_manual &&
+        (_desktopWaitingSample || (_healthy && (!_focused || _frameValid)));
 
     private bool ObservationFresh(ulong nowNs) => _observedAt != 0 &&
         _observedAt <= nowNs && nowNs - _observedAt <= MaximumObservationAgeNs;

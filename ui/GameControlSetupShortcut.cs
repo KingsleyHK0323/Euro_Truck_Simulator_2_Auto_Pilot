@@ -1,6 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -21,6 +22,9 @@ internal enum GameControlSetupDismissal { Skip, Done }
 // The prompt is informational and never requests a driving session.
 internal sealed class GameControlSetupPrompt
 {
+    private const ulong MaximumFrameAgeNs = 150_000_000UL;
+    private readonly Func<nint>? _foregroundWindow;
+    private nint _checkedWindow;
     private long _gameInstance;
     private long _phaseStarted;
     private long _attemptStartedMs;
@@ -29,6 +33,8 @@ internal sealed class GameControlSetupPrompt
     private ulong _attemptNs;
     internal bool TimedOutWaitingForAxes { get; private set; }
     internal GameControlSetupPhase Phase { get; private set; } = GameControlSetupPhase.Ready;
+
+    internal GameControlSetupPrompt(Func<nint>? foregroundWindow = null) => _foregroundWindow = foregroundWindow;
 
     internal void ObserveGame(long instance)
     {
@@ -39,7 +45,7 @@ internal sealed class GameControlSetupPrompt
         Phase = GameControlSetupPhase.Ready;
     }
 
-    internal bool TryStart(long instance, long now, ulong attemptNs)
+    internal bool TryStart(long instance, long now, ulong attemptNs, nint checkedWindow = 0)
     {
         if (instance <= 0 || instance != _gameInstance || Phase == GameControlSetupPhase.Checking)
             return false;
@@ -47,6 +53,7 @@ internal sealed class GameControlSetupPrompt
         _phaseStarted = now;
         _attemptStartedMs = now;
         _attemptNs = attemptNs;
+        _checkedWindow = checkedWindow;
         return true;
     }
 
@@ -68,11 +75,11 @@ internal sealed class GameControlSetupPrompt
         }
     }
 
-    internal bool ObserveForegroundChange(nint checkedWindow, nint foreground, uint eventTime, long now)
+    internal bool ObserveForegroundChange(nint foreground, uint eventTime, long now)
     {
         // WinEvent supplies the low 32 bits of tick count and may arrive after a new attempt starts.
         long occurred = now - unchecked((uint)now - eventTime);
-        if (checkedWindow == 0 || checkedWindow == foreground || occurred < _attemptStartedMs ||
+        if (_checkedWindow == 0 || _checkedWindow == foreground || occurred < _attemptStartedMs ||
             Phase is not (GameControlSetupPhase.Checking or GameControlSetupPhase.Succeeded)) return false;
         LoseForeground();
         return true;
@@ -80,11 +87,6 @@ internal sealed class GameControlSetupPrompt
 
     internal void ObserveStatus(UiStatus? status, Func<ulong> nowNs)
     {
-        if (status is { HasAgreedVersion: true, EventIdentity: not null, Perception.GameFocused: false })
-        {
-            LoseForeground();
-            return;
-        }
         if (status is not { HasAgreedVersion: true, Control.Connection: "connected", EventIdentity: { } origin })
         {
             CheckRegistration(null);
@@ -100,9 +102,34 @@ internal sealed class GameControlSetupPrompt
         }
         else if (_registered is { } session && (origin.Epoch != session.Epoch || origin.Generation != session.Generation))
             CheckRegistration(null);
+        else if (Phase is GameControlSetupPhase.Checking or GameControlSetupPhase.Succeeded &&
+            status.Perception is { GameFocused: false, ObservationTimestampNs: ulong source } &&
+            IsNewReading(source) && _checkedWindow != 0 && _foregroundWindow is not null)
+        {
+            // Capture also reports false when it could not identify a game window.
+            ulong now;
+            try { now = nowNs(); }
+            catch (Exception error) when (error is OverflowException or InvalidOperationException) { return; }
+            if (!HasFreshObservation(status, now)) return;
+            nint foreground = _foregroundWindow();
+            if (foreground != 0 && foreground != _checkedWindow) LoseForeground();
+        }
     }
 
     internal bool IsNewReading(ulong? source) => _attemptNs != 0 && source > _attemptNs;
+
+    private static bool HasFreshObservation(UiStatus? status, ulong nowNs)
+    {
+        if (status is not { HasAgreedVersion: true, Perception: {
+                FrameAgeS: double age, ObservationTimestampNs: ulong source } } ||
+            source == 0 || source > status.TimestampNs || status.TimestampNs > nowNs ||
+            nowNs - source > MaximumFrameAgeNs) return false;
+        ulong elapsedNs = nowNs - status.TimestampNs;
+        return age >= 0 && age <= (MaximumFrameAgeNs - elapsedNs) / 1_000_000_000.0;
+    }
+
+    internal static bool HasFreshFocusedFrame(UiStatus? status, ulong nowNs) =>
+        status?.Perception is { FrameValid: true, GameFocused: true } && HasFreshObservation(status, nowNs);
 
     internal GameControlSetupTransition Advance(long now, GameControlMovementSession? connected,
         ulong? completeReadingNs)
@@ -150,7 +177,7 @@ internal sealed class GameControlSetupPrompt
 
 public partial class MainWindow
 {
-    private readonly GameControlSetupPrompt _setupPrompt = new();
+    private readonly GameControlSetupPrompt _setupPrompt = new(GetForegroundWindow);
     private Action? _refreshVisibleGameSetup;
 
     private void InitializeGameControlSetup()
@@ -185,7 +212,7 @@ public partial class MainWindow
         var prompt = _setupPrompt;
         var inputs = new GameControlInputDisplay();
         var progress = new GameControlMovementProgress();
-        nint checkedWindow = 0, foregroundHook = 0;
+        nint foregroundHook = 0;
         bool shortcutHeld = false;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         var inputTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
@@ -296,7 +323,6 @@ public partial class MainWindow
                 return false;
             var session = new GameControlMovementSession(epoch, generation, gamePid, instance);
             bool connection = StillCurrent() && bound && status is { HasAgreedVersion: true, Control.Connection: "connected" } &&
-                status.Perception?.GameFocused != false &&
                 UiStatusFreshness.IsFresh(status, nowNs);
             ulong? completeReading = projected is { Steering: not null, Throttle: not null, Brake: not null }
                 ? status?.TelemetrySnapshotTimestampNs : null;
@@ -316,7 +342,9 @@ public partial class MainWindow
                 CultureInfo.CurrentCulture); }
             catch (FormatException) { inputLine.Text = Strings.GameSetupInputsUnavailable; }
             bool progressAvailable = foregroundHook != 0 && prompt.Phase == GameControlSetupPhase.Succeeded &&
-                connection && prompt.IsNewReading(completeReading);
+                connection && prompt.IsNewReading(completeReading) &&
+                prompt.IsNewReading(status?.Perception?.ObservationTimestampNs) &&
+                GameControlSetupPrompt.HasFreshFocusedFrame(status, nowNs);
             if (progressAvailable)
                 progress.Observe(session, status, projected, nowNs);
             else
@@ -343,8 +371,7 @@ public partial class MainWindow
                 _navigationTime.LatchClockFault();
                 return;
             }
-            if (!prompt.TryStart(instance, Environment.TickCount64, attemptNs)) return;
-            checkedWindow = hwnd;
+            if (!prompt.TryStart(instance, Environment.TickCount64, attemptNs, hwnd)) return;
             progress.Invalidate();
             ShowProgress(false);
             if (!HasCurrentGameControlConnection())
@@ -393,7 +420,7 @@ public partial class MainWindow
         inputTimer.Tick += (_, _) => _refreshVisibleGameSetup?.Invoke();
         ForegroundEvent foregroundChanged = (_, _, hwnd, _, _, _, time) =>
         {
-            if (!_isClosing && prompt.ObserveForegroundChange(checkedWindow, hwnd, time, Environment.TickCount64))
+            if (!_isClosing && prompt.ObserveForegroundChange(hwnd, time, Environment.TickCount64))
                 HidePanel();
         };
         SourceInitialized += (_, _) =>

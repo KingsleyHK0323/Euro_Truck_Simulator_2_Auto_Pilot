@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_driver_authorization
 namespace ETS2AP.Ui;
 
 internal static class InputMonitorSafety
@@ -24,8 +25,11 @@ internal static class InputMonitorSafety
 
     internal static bool IsHealthy(bool rawInputRegistered, bool xinputAvailable,
         bool physicalDeviceCoverageValidated, bool unclassifiedHidObserved) =>
-        rawInputRegistered && xinputAvailable && physicalDeviceCoverageValidated &&
-        !unclassifiedHidObserved;
+        xinputAvailable && AllowsBackgroundWait(rawInputRegistered, physicalDeviceCoverageValidated,
+            unclassifiedHidObserved);
+
+    internal static bool AllowsBackgroundWait(bool rawInputAvailable, bool coverageValidated, bool unknownHid) =>
+        rawInputAvailable && coverageValidated && !unknownHid;
 }
 
 internal sealed class RawKeyboardState

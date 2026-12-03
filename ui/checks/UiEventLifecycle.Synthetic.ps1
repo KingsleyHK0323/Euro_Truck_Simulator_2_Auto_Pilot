@@ -2,6 +2,7 @@
 # Edited by: OpenAI-Codex_desktop_review
 # Edited by: OpenAI-Codex_ownership_review
 # Edited by: OpenAI-Codex_Source_Code
+# Edited by: OpenAI-Codex
 # In-memory checks extract production methods and replace only external dependencies with fakes.
 $ErrorActionPreference = 'Stop'
 $lf = [string][char]10
@@ -203,7 +204,7 @@ void SystemEvents_UserPreferenceChanged(object? sender,EventArgs e){}
 internal void Close()=>Window_Closed(null,EventArgs.Empty);
 
 readonly NavigationTimeDisplay _navigationTime=new();
-readonly GameControlSetupPrompt _setupPrompt=new();
+readonly GameControlSetupPrompt _setupPrompt;
 internal Action? _refreshVisibleGameSetup;
 internal GameControlSetupPrompt SetupPrompt=>_setupPrompt;
 internal UiStatus? RawLatest=>_latestStatus;
@@ -222,7 +223,11 @@ SpeedValue=new(), SpeedLimitValue=new(), DistanceValue=new(), FrameCaptureValue=
 InputMonitoringValue=new(), ManualInputValue=new(), LaneConfidenceValue=new(), FrontObstacleValue=new(),
 GameCheck=new(),ConnectorCheck=new(),ControlCheck=new();
 internal readonly List<string> Activity=new();
-internal MainWindowExtract(UiPipeClientExtract? service){_service=service;}
+internal MainWindowExtract(UiPipeClientExtract? service, Func<nint>? foreground = null)
+{
+    _service = service;
+    _setupPrompt = new GameControlSetupPrompt(foreground);
+}
 internal UiPipeClientExtract? Service=>_service;
 readonly int _startsAtConstruction=FakeTransport.ProcessStarts;
 internal int Starts=>FakeTransport.ProcessStarts-_startsAtConstruction;
@@ -310,14 +315,16 @@ static bool CompletedSuccessfully(Task task)
 try{return task.Wait(TimeSpan.FromSeconds(3))&&task.IsCompletedSuccessfully;}
 catch(AggregateException){return false;}
 }
-public static string Run()
+public static string Run(string focusCasesJson)
 {
 CultureInfo.CurrentCulture=CultureInfo.InvariantCulture;
 UiPipeClient.Clock=1_200_000_000UL;UiPipeClient.ClockThrows=false;
 var report=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
 {
     var client=new UiPipeClientExtract();
-    var window=new MainWindowExtract(client);
+    nint foreground=42;
+    var window=new MainWindowExtract(client, () => foreground);
+    UiPipeClient.Clock=1_150_000_000UL;
     window.PrepareForEventProbe();
     var session=new GameControlMovementSession(1,1,42,100);
     UiStatus StatusAt(long sequence)=>report with {
@@ -341,20 +348,47 @@ var report=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
     C(delivered.Contains((2,false)) && delivered.Last()==(4,true),
         "the visible panel receives the incomplete sample and the later full sample between timer ticks");
     C(prompt.Phase==GameControlSetupPhase.Ready && !prompt.TryDismiss(GameControlSetupDismissal.Done,()=>true),"status delivery revokes setup even between panel ticks");
-    C(prompt.TryStart(100,3,200) && prompt.Advance(4,session,201)==GameControlSetupTransition.Connected,
+    C(prompt.TryStart(100,3,200,42) && prompt.Advance(4,session,201)==GameControlSetupTransition.Connected,
         "setup retry can re-register");
     window.OnEvent(client,new PipeEvent(1,1,5,PipeEventKind.Status,StatusAt(5) with {
         Perception=null, ControlInputs=new(0,0,0) }));
     C(prompt.Phase==GameControlSetupPhase.Succeeded,"missing focus observation preserves registration");
-    window.OnEvent(client,new PipeEvent(1,1,6,PipeEventKind.Status,StatusAt(6) with {
-        Perception=new(true,0,false,true,false,null,null), ControlInputs=new(0,0,0) }));
-    window.OnEvent(client,new PipeEvent(1,1,7,PipeEventKind.Status,StatusAt(7) with { ControlInputs=new(0,0,0) }));
+    using var fixture = JsonDocument.Parse(focusCasesJson);
+    var cases = fixture.RootElement.GetProperty("cases");
+    long sequence = 5;
+    UiStatus Deliver(string name)
+    {
+        var status = UiStatusProtocol.ParseStatus(Bytes(cases.GetProperty(name).GetRawText()), "1.3") with {
+            EventIdentity = new UiStatusEventIdentity(1, 1, ++sequence) };
+        window.OnEvent(client, new PipeEvent(1, 1, sequence, PipeEventKind.Status, status));
+        return status;
+    }
+    foreach (string name in new[] { "missing", "expired", "no_image", "no_focus" })
+    {
+        var status = Deliver(name);
+        C(prompt.Phase == GameControlSetupPhase.Succeeded &&
+            !GameControlSetupPrompt.HasFreshFocusedFrame(status, UiPipeClient.Clock),
+            name + " cannot complete a movement check or revoke registration while ETS2 is in front");
+    }
+    var focused = Deliver("focused");
+    C(GameControlSetupPrompt.HasFreshFocusedFrame(focused, UiPipeClient.Clock) &&
+        !GameControlSetupPrompt.HasFreshFocusedFrame(focused, UiPipeClient.Clock + 1),
+        "a captured frame from the service expires just after 150 ms");
+    C(!GameControlSetupPrompt.HasFreshFocusedFrame(focused with { Perception =
+        focused.Perception! with { FrameAgeS = 0.15 } }, UiPipeClient.Clock),
+        "a reported age at the limit cannot survive time spent in transit");
+    foreground = 99;
+    Deliver("no_focus");
+    foreground = 42;
+    Deliver("focused");
     C(prompt.Phase==GameControlSetupPhase.Ready,"delivered focus loss followed by recovery still requires a retry");
     C(prompt.TryStart(100,5,300) && prompt.Advance(6,session,301)==GameControlSetupTransition.Connected,
         "new attempt after reported focus loss can register");
-    window.OnEvent(client,new PipeEvent(1,1,8,PipeEventKind.Status,StatusAt(8) with { TimestampNs=1 }));
+    ++sequence;
+    window.OnEvent(client,new PipeEvent(1,1,sequence,PipeEventKind.Status,StatusAt(sequence) with { TimestampNs=1 }));
     C(prompt.Phase==GameControlSetupPhase.Ready,"expired status revokes setup");
 }
+UiPipeClient.Clock=1_200_000_000UL;
 var mismatch=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.2");
 var c=new UiPipeClientExtract();var w=new MainWindowExtract(c);w.PrepareForEventProbe();
 w.OnEvent(c,new PipeEvent(1,1,1,PipeEventKind.Status,report));
@@ -815,4 +849,5 @@ $compiledHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([T
 Write-Output "SOURCE_AND_FAKE_SHA256=$hash"
 Write-Output "COMPILED_SOURCE_SHA256=$compiledHash"
 Add-Type -TypeDefinition $compiled -ErrorAction Stop
-[ETS2AP.Ui.Probe]::Run()
+$focusCasesJson = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'setup-focus-status.json'))
+[ETS2AP.Ui.Probe]::Run($focusCasesJson)

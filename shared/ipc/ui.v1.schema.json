@@ -296,6 +296,14 @@
         "frame_age_s": {
           "$ref": "#/$defs/nullableNonnegative"
         },
+        "observation_timestamp_ns": {
+          "$comment": "Edited by: OpenAI-Codex",
+          "anyOf": [
+            { "allOf": [ { "$ref": "#/$defs/uint64Decimal" }, { "not": { "const": "0" } } ] },
+            { "type": "null" }
+          ],
+          "description": "Optional same-boot QPC timestamp of the perception sample in nanoseconds. Receivers enforce the uint64 maximum and check freshness at use."
+        },
         "game_focused": {
           "type": "boolean"
         },

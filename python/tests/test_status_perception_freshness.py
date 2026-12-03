@@ -6,10 +6,12 @@ Edited by: OpenAI-Codex_Source_Code
 from __future__ import annotations
 
 import inspect
+import json
 import sys
 import unittest
 import time
 from dataclasses import replace
+from pathlib import Path
 from unittest import mock
 
 from ets2ap import driver_runtime, ui_server
@@ -72,6 +74,29 @@ class StatusPerceptionFreshnessTests(unittest.TestCase):
         self.assertTrue(payload["manual_input_active"])
         self.assertIsNone(payload["lane_confidence"])
         self.assertIsNone(payload["front_clear"])
+
+    def test_setup_focus_wire_examples(self):
+        fixture = Path(__file__).resolve().parents[2] / "ui/checks/setup-focus-status.json"
+        expected = json.loads(fixture.read_text(encoding="utf-8"))["cases"]
+        sent = BASE_NS + 100 * MS
+        self._clock_ns[0] = sent
+        cases = {
+            "focused": self.frame(BASE_NS, FrameFlags.FRAME_VALID | FrameFlags.GAME_FOCUSED),
+            "no_image": self.frame(BASE_NS, FrameFlags.GAME_FOCUSED),
+            "no_focus": self.frame(BASE_NS, FrameFlags(0)),
+            "expired": self.frame(sent - 150 * MS - 1, FrameFlags.FRAME_VALID | FrameFlags.GAME_FOCUSED),
+            "missing": None,
+        }
+        self.assertEqual(set(cases), set(expected))
+        for name, source in cases.items():
+            with self.subTest(name=name):
+                perception = ui_server._StatusPerception({}, source, None, None)
+                control = ui_server._StatusControl({}, ControlStatus(1, sent, ControlState.DISENGAGED,
+                    ControlReason.NONE, 0, 0, 0), True)
+                telemetry = replace(self.telemetry(sent), steering_input=0.0, throttle_input=0.0, brake_input=0.0)
+                payload = ui_server.status_payload(telemetry, 0, perception, control, now_ns=sent)
+                packet = ui_protocol.frame(ui_protocol.message("status", "p-3", payload))
+                self.assertEqual(ui_protocol.parse(packet[4:]), expected[name])
 
     def test_forward_requires_opt_in_same_generation_and_live_gates(self):
         session = ui_server.ControlSession("fake-game")

@@ -24,6 +24,8 @@ In the same session, record the Windows input observation alongside the three ga
 
 The setup action only connects the input device. Keep setup separate from authorizing steering or setting a target speed. ETS2LA uses separate Assist and SET actions for these driving functions. See the [ETS2LA input guide](https://docs.ets2la.com/docs/Inputs%20and%20Settings/UserInput/) and its [controller input mappings](https://github.com/ETS2LA/controller/blob/main/docs/CONTROLS.md#driving).
 
+On a test configuration with validated input coverage, click **Request driving assist** while the desktop app has focus. Verify that the truck stays neutral while waiting. Return to ETS2 within five seconds with the controls at rest and record which checks pass before any output is accepted. Repeat after the deadline, with a pedal held, and with the input device disconnected. Each of those cases must require a new request before any later engagement. (Edited by: OpenAI-Codex)
+
 | Check | Required observation |
 | --- | --- |
 | Install and start | Windows Installer installs the app. ETS2 loads the matching connector DLL. The desktop app identifies the game and shows changing telemetry in the test drive. |

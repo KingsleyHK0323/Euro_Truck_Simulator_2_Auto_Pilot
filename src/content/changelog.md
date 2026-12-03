@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Clear pending driving commands and player consent when ETS2 reports a truck change, including a replacement of the same model. Driving requires a steering calibration matched to the current truck configuration and a fresh speed reading. The shipping build has no measured profiles. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)
+
 - Check original frame and telemetry timestamps when requesting or confirming driving assist. A delayed status or a missing frame timestamp keeps the request unavailable. (Edited by: OpenAI-Codex)
 
 - With multiple ETS2 instances running, the desktop follows the game connected to its input channel. Native images carry their producer's process ID. If the IDs differ or the connector predates this field, the desktop tries to capture the selected foreground window. (Edited by: OpenAI-Codex)

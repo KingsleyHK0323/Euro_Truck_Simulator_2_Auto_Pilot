@@ -1,6 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex
 namespace ETS2AP.Ui;
 
 internal readonly record struct GameControlMovementSession(long Epoch, long Generation, uint GamePid, long GameStartTicks);
@@ -66,7 +67,7 @@ internal sealed class GameControlMovementProgress
         }
         bool repeatedEvent = identity.Sequence == _lastSequence;
         _lastSequence = identity.Sequence;
-        if (status.Control is not { Connection: "connected" } || !GameControlSetupPrompt.HasFreshFocusedFrame(status, nowNs) ||
+        if (status.Control is not { Connection: "connected" } || !UiStatusFreshness.HasFreshFocusedFrame(status, nowNs) ||
             status.TelemetrySnapshotTimestampNs is not ulong source || source == 0 ||
             source > nowNs || nowNs - source > MaximumGapNs ||
             inputs is not { Steering: double steering, Throttle: double throttle, Brake: double brake } ||
@@ -87,8 +88,8 @@ internal sealed class GameControlMovementProgress
             Invalidate();
             return;
         }
-        if (_lastStatus is { } previous && (!GameControlInputDisplay.HasCurrentAxisTiming(previous, nowNs) ||
-            !GameControlSetupPrompt.HasFreshFocusedFrame(previous, nowNs)))
+        if (_lastStatus is { } previous && (!UiStatusFreshness.HasFreshTelemetrySample(previous, nowNs) ||
+            !UiStatusFreshness.HasFreshFocusedFrame(previous, nowNs)))
             ClearProgress();
         _lastStatus = status;
         if (repeatedEvent)

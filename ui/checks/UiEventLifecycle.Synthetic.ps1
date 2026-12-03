@@ -367,14 +367,14 @@ var report=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
     {
         var status = Deliver(name);
         C(prompt.Phase == GameControlSetupPhase.Succeeded &&
-            !GameControlSetupPrompt.HasFreshFocusedFrame(status, UiPipeClient.Clock),
+            !UiStatusFreshness.HasFreshFocusedFrame(status, UiPipeClient.Clock),
             name + " cannot complete a movement check or revoke registration while ETS2 is in front");
     }
     var focused = Deliver("focused");
-    C(GameControlSetupPrompt.HasFreshFocusedFrame(focused, UiPipeClient.Clock) &&
-        !GameControlSetupPrompt.HasFreshFocusedFrame(focused, UiPipeClient.Clock + 1),
+    C(UiStatusFreshness.HasFreshFocusedFrame(focused, UiPipeClient.Clock) &&
+        !UiStatusFreshness.HasFreshFocusedFrame(focused, UiPipeClient.Clock + 1),
         "a captured frame from the service expires just after 150 ms");
-    C(!GameControlSetupPrompt.HasFreshFocusedFrame(focused with { Perception =
+    C(!UiStatusFreshness.HasFreshFocusedFrame(focused with { Perception =
         focused.Perception! with { FrameAgeS = 0.15 } }, UiPipeClient.Clock),
         "a reported age at the limit cannot survive time spent in transit");
     foreground = 99;

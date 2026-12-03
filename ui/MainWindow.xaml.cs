@@ -769,17 +769,15 @@ public partial class MainWindow : Window
     {
         if (!status.HasAgreedVersion || status.MessageVersion != "1.3" ||
             status.State != (engaged ? "engaged" : "ready") || status.ErrorCode is not null ||
-            !HasFreshTelemetry(status, nowNs) ||
-            status.AgeS is not double age || !double.IsFinite(age) || age < 0 ||
+            !PassesSourceAndStatusGuard(status) || !UiStatusFreshness.HasFreshTelemetrySample(status, nowNs) ||
+            !UiStatusFreshness.HasFreshFocusedFrame(status, nowNs) ||
             status.SpeedMps is not double speed || !double.IsFinite(speed) || speed < 0 ||
-            status.SpeedLimitMps is not double limit || !double.IsFinite(limit) || limit <= 0 ||
-            status.Control is not { Connection: "connected", Reason: "none" } control ||
-            control.State != (engaged ? "engaged" : "disengaged") ||
-            status.Perception is not { FrameValid: true, GameFocused: true, InputMonitorHealthy: true,
-                ManualInputActive: false, FrontClear: true, LaneConfidence: >= 0.70 and <= 1.0,
-                FrameAgeS: double frameAge } || !double.IsFinite(frameAge) || frameAge < 0)
+            status.SpeedLimitMps is not double limit || !double.IsFinite(limit) || limit <= 0)
             return false;
-        return frameAge + (nowNs - status.TimestampNs) / 1_000_000_000.0 <= 0.15;
+        return status.Control is { Connection: "connected", Reason: "none" } control &&
+            control.State == (engaged ? "engaged" : "disengaged") &&
+            status.Perception is { InputMonitorHealthy: true, ManualInputActive: false,
+                FrontClear: true, LaneConfidence: >= 0.70 and <= 1.0 };
     }
 
     private void UpdateDriverAssistDisplay(ulong nowNs)

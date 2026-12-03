@@ -1,6 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_driver_authorization
+// Edited by: OpenAI-Codex
 using ETS2AP.Ui;
 
 internal static class DriverAssistSessionChecks
@@ -149,7 +150,10 @@ internal static class DriverAssistSessionChecks
 
     private static void CheckReportedReadiness()
     {
-        var perception = new PerceptionStatus(true, 0.04, true, true, false, 0.70, true);
+        var perception = new PerceptionStatus(true, 0.04, true, true, false, 0.70, true)
+        {
+            ObservationTimestampNs = 1_060_000_000UL
+        };
         var control = new NativeControlStatus("connected", "disengaged", "none");
         var status = new UiStatus("ready", null, 7, 10, 20, 100, 0.10,
             perception, control, 1_100_000_000UL, null, null)
@@ -186,6 +190,32 @@ internal static class DriverAssistSessionChecks
         };
         Require(MainWindow.DriverAssistReportReady(engaged, now, true),
             "An engaged report requires a matching native engaged state.");
+        foreach (var report in new[] { status, engaged })
+        {
+            bool confirming = report.State == "engaged";
+            foreach (ulong? source in new ulong?[] { null, 0, now - 150_000_001, report.TimestampNs + 1 })
+                Require(!MainWindow.DriverAssistReportReady(report with
+                {
+                    Perception = perception with { ObservationTimestampNs = source }
+                }, now, confirming), "A recent status cannot refresh missing, expired or future pixels.");
+
+            var boundaries = report with
+            {
+                TelemetrySnapshotTimestampNs = now - 250_000_000,
+                AgeS = 0.15,
+                Perception = perception with { ObservationTimestampNs = now - 150_000_000, FrameAgeS = 0.05 }
+            };
+            Require(MainWindow.DriverAssistReportReady(boundaries, now, confirming),
+                "The source and reported ages are inclusive at both limits.");
+            Require(!MainWindow.DriverAssistReportReady(boundaries with { AgeS = 0.150000001 }, now, confirming),
+                "Telemetry age includes time spent in transit even with a fresh source timestamp.");
+            Require(!MainWindow.DriverAssistReportReady(boundaries with
+            {
+                Perception = boundaries.Perception! with { FrameAgeS = 0.050000001 }
+            }, now, confirming), "Perception age includes time spent in transit independently of telemetry.");
+            Require(!MainWindow.DriverAssistReportReady(report with { TelemetrySnapshotTimestampNs = now - 250_000_001 },
+                now, confirming), "The source telemetry clock expires even when the reported age is recent.");
+        }
         Require(!MainWindow.DriverAssistReportReady(status with { State = "engaged" }, now, true),
             "A service claim alone must not confirm native engagement.");
     }

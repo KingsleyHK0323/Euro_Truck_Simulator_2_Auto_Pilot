@@ -3,6 +3,8 @@
 <!-- Edited by: OpenAI-Codex_Source_Code -->
 # Desktop UI preview
 
+The desktop checks the original frame and telemetry timestamps before requesting or confirming driving assist. The frame must be within 150 ms and telemetry within 250 ms. Both checks include the time in transit since the service reported each age. Older services can still display status when they omit the frame timestamp. (Edited by: OpenAI-Codex)
+
 With multiple ETS2 instances running, capture and the setup panel follow the game process verified by the physical-input connection. Before that connection is available, capture looks for the foreground game's main window and the setup panel checks the configured executable path. The desktop accepts native pixels only if their producer ID matches the selected game. An older connector or a different producer triggers a GDI capture of the selected foreground window. If that capture also fails, the frame is unavailable. (Edited by: OpenAI-Codex)
 
 The in-game setup panel shows ETS2's reported axes alongside local observations for the verified foreground game window. The existing capture tick polls four XInput slots. A successful slot can report activity or idle; only error 1167 means the slot has no controller. Other errors leave the overall probe unhealthy even when another slot reports activity. The panel expires its local sample after 250 ms. It shows key presses/releases, unclassified HID reports, device removals and raw read errors seen within the last second. These events do not identify a steering wheel model, an ETS2 binding or the physical source of a game axis. Setup confirmation and local observations do not grant driving permission. (Edited by: OpenAI-Codex_Source_Code)

@@ -2,6 +2,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
@@ -390,8 +391,29 @@ internal sealed class NavigationTimeDisplay
 internal static class UiStatusFreshness
 {
     private const ulong MaximumStatusAgeNs = 1_000_000_000;
+    private const ulong MaximumFrameAgeNs = 150_000_000;
+    private const ulong MaximumTelemetryAgeNs = 250_000_000;
 
     internal static bool IsFresh(UiStatus? status, ulong nowNs) =>
         status is not null && status.TimestampNs != 0 && status.TimestampNs <= nowNs &&
         nowNs - status.TimestampNs <= MaximumStatusAgeNs;
+
+    internal static bool HasFreshTelemetrySample(UiStatus status, ulong nowNs) =>
+        IsSampleFresh(status.TelemetrySnapshotTimestampNs, status.AgeS, status.TimestampNs, nowNs, MaximumTelemetryAgeNs);
+
+    internal static bool HasFreshObservation(UiStatus? status, ulong nowNs) =>
+        status is { HasAgreedVersion: true, Perception: { } frame } &&
+        IsSampleFresh(frame.ObservationTimestampNs, frame.FrameAgeS, status.TimestampNs, nowNs, MaximumFrameAgeNs);
+
+    internal static bool HasFreshFocusedFrame(UiStatus? status, ulong nowNs) =>
+        status?.Perception is { FrameValid: true, GameFocused: true } && HasFreshObservation(status, nowNs);
+
+    private static bool IsSampleFresh(ulong? sourceNs, double? reportedAgeS, ulong messageNs, ulong nowNs, ulong limitNs)
+    {
+        if (sourceNs is not ulong source || source == 0 || source > messageNs || messageNs > nowNs ||
+            nowNs - source > limitNs || reportedAgeS is not double age || !double.IsFinite(age) || age < 0)
+            return false;
+        // The service reports age before sending. Time in transit uses the same freshness budget.
+        return age <= (limitNs - (nowNs - messageNs)) / 1_000_000_000.0;
+    }
 }

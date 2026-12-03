@@ -22,7 +22,6 @@ internal enum GameControlSetupDismissal { Skip, Done }
 // The prompt is informational and never requests a driving session.
 internal sealed class GameControlSetupPrompt
 {
-    private const ulong MaximumFrameAgeNs = 150_000_000UL;
     private readonly Func<nint>? _foregroundWindow;
     private nint _checkedWindow;
     private long _gameInstance;
@@ -110,26 +109,13 @@ internal sealed class GameControlSetupPrompt
             ulong now;
             try { now = nowNs(); }
             catch (Exception error) when (error is OverflowException or InvalidOperationException) { return; }
-            if (!HasFreshObservation(status, now)) return;
+            if (!UiStatusFreshness.HasFreshObservation(status, now)) return;
             nint foreground = _foregroundWindow();
             if (foreground != 0 && foreground != _checkedWindow) LoseForeground();
         }
     }
 
     internal bool IsNewReading(ulong? source) => _attemptNs != 0 && source > _attemptNs;
-
-    private static bool HasFreshObservation(UiStatus? status, ulong nowNs)
-    {
-        if (status is not { HasAgreedVersion: true, Perception: {
-                FrameAgeS: double age, ObservationTimestampNs: ulong source } } ||
-            source == 0 || source > status.TimestampNs || status.TimestampNs > nowNs ||
-            nowNs - source > MaximumFrameAgeNs) return false;
-        ulong elapsedNs = nowNs - status.TimestampNs;
-        return age >= 0 && age <= (MaximumFrameAgeNs - elapsedNs) / 1_000_000_000.0;
-    }
-
-    internal static bool HasFreshFocusedFrame(UiStatus? status, ulong nowNs) =>
-        status?.Perception is { FrameValid: true, GameFocused: true } && HasFreshObservation(status, nowNs);
 
     internal GameControlSetupTransition Advance(long now, GameControlMovementSession? connected,
         ulong? completeReadingNs)
@@ -345,7 +331,7 @@ public partial class MainWindow
             bool progressAvailable = foregroundHook != 0 && prompt.Phase == GameControlSetupPhase.Succeeded &&
                 connection && prompt.IsNewReading(completeReading) &&
                 prompt.IsNewReading(status?.Perception?.ObservationTimestampNs) &&
-                GameControlSetupPrompt.HasFreshFocusedFrame(status, nowNs);
+                UiStatusFreshness.HasFreshFocusedFrame(status, nowNs);
             if (progressAvailable)
                 progress.Observe(session, status, projected, nowNs);
             else

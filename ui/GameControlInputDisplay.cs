@@ -1,6 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex
 using System.Globalization;
 
 namespace ETS2AP.Ui;
@@ -8,7 +9,6 @@ namespace ETS2AP.Ui;
 // Informational game telemetry only; these values never authorize control.
 internal sealed class GameControlInputDisplay
 {
-    private const ulong MaximumAgeNs = 250_000_000UL;
     private ulong _lastNowNs, _lastSourceNs;
     private bool _clockFaulted;
 
@@ -26,8 +26,7 @@ internal sealed class GameControlInputDisplay
             status.MessageVersion != "1.3" || status.NegotiatedVersion != "1.3" ||
             !status.HasAgreedVersion || !UiStatusFreshness.IsFresh(status, nowNs) ||
             status.ErrorCode is "TELEMETRY_UNAVAILABLE" or "TELEMETRY_STALE" or "GAME_NOT_RUNNING" ||
-            status.TelemetrySnapshotTimestampNs is not ulong source || source == 0 ||
-            source > status.TimestampNs || !HasCurrentAxisTiming(status, nowNs) ||
+            status.TelemetrySnapshotTimestampNs is not ulong source || !UiStatusFreshness.HasFreshTelemetrySample(status, nowNs) ||
             (status.NavigationTimeSampleTimestampNs is ulong navigation && navigation != source) ||
             status.ControlInputs is not GameControlInputs inputs || source < _lastSourceNs)
             return null;
@@ -37,16 +36,6 @@ internal sealed class GameControlInputDisplay
         if (filtered.Steering is not null || filtered.Throttle is not null || filtered.Brake is not null)
             _lastSourceNs = source;
         return filtered;
-    }
-
-    internal static bool HasCurrentAxisTiming(UiStatus status, ulong nowNs)
-    {
-        if (status.TelemetrySnapshotTimestampNs is not ulong source || source > nowNs || nowNs - source > MaximumAgeNs ||
-            status.TimestampNs > nowNs || status.AgeS is not double age || !double.IsFinite(age) || age < 0)
-            return false;
-        // The service samples its reported age before producing the envelope.
-        ulong elapsedNs = nowNs - status.TimestampNs;
-        return elapsedNs <= MaximumAgeNs && age <= (MaximumAgeNs - elapsedNs) / 1_000_000_000.0;
     }
 
     internal static string Format(GameControlInputs? inputs, string format, CultureInfo culture) =>

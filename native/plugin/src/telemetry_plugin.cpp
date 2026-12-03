@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_Source_Code
 #include "ets2ap/plugin/telemetry_plugin.h"
 
 #include "ets2ap/telemetry/convert.h"
@@ -8,6 +9,7 @@
 #include <Windows.h>
 
 #include <cstring>
+#include <string_view>
 #include <utility>
 
 namespace ets2ap::plugin {
@@ -56,6 +58,26 @@ const char* MappingFailureReason(MappingError error) noexcept {
     case MappingError::None: return "Telemetry mapping: unspecified failure";
     }
     return "Telemetry mapping: unspecified failure";
+}
+
+std::shared_ptr<const TruckConfiguration> ReadTruck(const scs_telemetry_configuration_t* config) {
+    if (!config || !config->attributes) return {};
+    const char* brand = nullptr;
+    const char* model = nullptr;
+    for (auto* attr = config->attributes; attr->name; ++attr) {
+        const bool is_brand = std::strcmp(attr->name, SCS_TELEMETRY_CONFIG_ATTRIBUTE_brand_id) == 0;
+        if (!is_brand && std::strcmp(attr->name, SCS_TELEMETRY_CONFIG_ATTRIBUTE_id) != 0) continue;
+        auto& id = is_brand ? brand : model;
+        if (id || attr->index != SCS_U32_NIL || attr->value.type != SCS_VALUE_TYPE_string ||
+            !attr->value.value_string.value || !*attr->value.value_string.value) return {};
+        id = attr->value.value_string.value;
+        constexpr std::string_view identifier_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_";
+        for (char ch : std::string_view{id}) {
+            if (identifier_chars.find(ch) == std::string_view::npos && (is_brand || ch != '.')) return {};
+        }
+    }
+    if (!brand || !model) return {};
+    return std::make_shared<const TruckConfiguration>(TruckConfiguration{brand, model});
 }
 } // namespace
 
@@ -142,6 +164,7 @@ void TelemetryPlugin::Publish() {
         (speed_observed_ns_ && speed_observed_ns_ < published_speed_ns_))
         speed_observed_ns_ = 0;
     published_timestamp_ns_ = sample.timestamp_ns;
+    published_.truck = truck_;
     published_.paused = valid(ValidityBits::Paused) && sample.paused != 0;
     published_.fresh = valid(ValidityBits::Paused) && !published_.paused;
     published_.speed_limit_available = valid(ValidityBits::SpeedLimit);
@@ -161,22 +184,38 @@ TelemetryControlSnapshot TelemetryPlugin::ControlSnapshot(std::uint64_t now_ns) 
     return result;
 }
 
-void TelemetryPlugin::HandleEvent(scs_event_t event) {
+void TelemetryPlugin::InvalidateTruck() {
+    truck_.reset();
+    speed_observed_ns_ = 0;
+    {
+        const std::lock_guard lock(control_mutex_);
+        published_ = {};
+    }
+    // The host reads telemetry while holding its operation mutex. Notify outside control_mutex_.
+    if (options_.invalidate_truck_commands) options_.invalidate_truck_commands();
+}
+
+void TelemetryPlugin::HandleEvent(scs_event_t event, const void* info) {
     switch (event) {
     case SCS_TELEMETRY_EVENT_paused: speed_observed_ns_ = 0; state_.SetPaused(true); Publish(); break;
     case SCS_TELEMETRY_EVENT_started: state_.SetPaused(false); Publish(); break;
     case SCS_TELEMETRY_EVENT_frame_end: Publish(); break;
-    case SCS_TELEMETRY_EVENT_configuration:
-        // Conservative reset on every configuration callback; the contract does not define a narrower trigger.
+    case SCS_TELEMETRY_EVENT_configuration: {
+        const auto* config = static_cast<const scs_telemetry_configuration_t*>(info);
+        if (!config || !config->id || !*config->id || std::strcmp(config->id, SCS_TELEMETRY_CONFIG_truck) == 0) {
+            InvalidateTruck();
+            if (config && config->id && *config->id) truck_ = ReadTruck(config);
+        }
         speed_observed_ns_ = 0; state_.Reset(); Publish(); break;
+    }
     default: break;
     }
 }
 
-SCSAPI_VOID TelemetryPlugin::OnEvent(scs_event_t event, const void*, scs_context_t context) {
+SCSAPI_VOID TelemetryPlugin::OnEvent(scs_event_t event, const void* info, scs_context_t context) {
     auto* plugin = static_cast<TelemetryPlugin*>(context);
     if (!plugin) return;
-    try { plugin->HandleEvent(event); }
+    try { plugin->HandleEvent(event, info); }
     catch (...) {
         try { plugin->Log(SCS_LOG_TYPE_error, "Telemetry event callback failed"); } catch (...) {}
         try { plugin->Shutdown(); } catch (...) {}
@@ -233,6 +272,7 @@ SCSAPI_VOID TelemetryPlugin::OnChannel(scs_string_t, scs_u32_t, const scs_value_
 
 void TelemetryPlugin::Shutdown() {
     if (!mapping_) { log_ = nullptr; return; }
+    InvalidateTruck();
     state_.Reset();
     try { Publish(); } catch (...) {
         // A failed clock/log cannot leave the writer mutex held.

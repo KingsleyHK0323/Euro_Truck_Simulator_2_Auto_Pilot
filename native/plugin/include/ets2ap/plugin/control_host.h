@@ -1,9 +1,11 @@
 // Edited by: OpenAI-Codex (OpenAI-Codex_Responsible: Source_Code)
+// Edited by: OpenAI-Codex_Source_Code
 #pragma once
 
 #include "ets2ap/input/control_core.h"
 #include "ets2ap/input/steering_curve.h"
 #include "ets2ap/plugin/physical_input_monitor.h"
+#include "ets2ap/plugin/telemetry_plugin.h"
 
 #include <array>
 #include <atomic>
@@ -20,6 +22,13 @@
 
 namespace ets2ap::plugin {
 
+struct TruckSteeringCalibration {
+    TruckConfiguration measured_model;
+    std::vector<input::SteeringCurvePoint> curve;
+    // A repeated truck notification creates a different instance, even for the same SDK IDs.
+    std::shared_ptr<const TruckConfiguration> configuration;
+};
+
 struct ControlHostOptions {
     std::function<std::optional<std::uint64_t>()> now_ns{};
     std::function<bool(const input::ControlSnapshot&, std::uint64_t, std::uint64_t)> apply_output{};
@@ -29,8 +38,8 @@ struct ControlHostOptions {
     std::chrono::milliseconds tick_interval{10};
     std::function<bool()> ui_authorized{}; // Edited by: OpenAI-Codex_native_readiness
     std::function<void()> invalidate_input_connection{};
-    std::function<std::optional<double>(std::uint64_t)> fresh_speed_mps{};
-    std::vector<input::SteeringCurvePoint> steering_curve{};
+    std::function<TelemetryControlSnapshot(std::uint64_t)> telemetry{};
+    std::function<std::shared_ptr<const TruckSteeringCalibration>()> steering_calibration{};
 };
 
 class ControlHost {
@@ -51,6 +60,7 @@ public:
     std::optional<std::array<std::byte, 68>> EncodeStatus() noexcept;
     void SetManualInput(bool active) noexcept;
     void Disconnect() noexcept;
+    void TruckConfigurationChanged() noexcept;
 
 private:
     void Run(std::stop_token stop_token) noexcept;

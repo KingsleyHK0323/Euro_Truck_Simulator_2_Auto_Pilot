@@ -1,10 +1,12 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_Source_Code
 #include "ets2ap/plugin/telemetry_plugin.h"
 #include "ets2ap/plugin/input_plugin.h"
 #include "ets2ap/plugin/control_host.h"
 #include "ets2ap/plugin/control_pipe_server.h"
 #include "ets2ap/plugin/gameframe_capture.h"
 #include "ets2ap/plugin/physical_input_pipe_server.h"
+#include <utility>
 
 SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version,
                                 const scs_telemetry_init_params_t* const params) {
@@ -12,8 +14,10 @@ SCSAPI_RESULT scs_telemetry_init(const scs_u32_t version,
         if (version != SCS_TELEMETRY_VERSION_1_00 && version != SCS_TELEMETRY_VERSION_1_01)
             return SCS_RESULT_unsupported;
         if (!params) return SCS_RESULT_invalid_parameter;
+        ets2ap::plugin::PluginOptions options{};
+        options.invalidate_truck_commands = [] { ets2ap::plugin::GlobalControlHost().TruckConfigurationChanged(); };
         const auto result = ets2ap::plugin::GlobalTelemetryPlugin().Init(
-            static_cast<const scs_telemetry_init_params_v100_t*>(params));
+            static_cast<const scs_telemetry_init_params_v100_t*>(params), std::move(options));
         if (result == SCS_RESULT_ok) (void)ets2ap::plugin::StartGameFrameCapture();
         return result;
     } catch (...) {

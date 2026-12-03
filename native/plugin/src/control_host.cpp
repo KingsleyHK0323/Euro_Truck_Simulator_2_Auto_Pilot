@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex (OpenAI-Codex_Responsible: Source_Code)
+// Edited by: OpenAI-Codex_Source_Code
 #include "ets2ap/plugin/control_host.h"
 
 #include "ets2ap/plugin/input_plugin.h"
@@ -17,8 +18,8 @@ constexpr auto kMaximumTickInterval = std::chrono::milliseconds{10};
 ControlHostOptions GlobalOptions() {
     ControlHostOptions options{};
     options.now_ns = [] { return GlobalInputPlugin().NowNs(); };
-    options.fresh_speed_mps = [](std::uint64_t now_ns) {
-        return GlobalTelemetryPlugin().ControlSnapshot(now_ns).speed_mps;
+    options.telemetry = [](std::uint64_t now_ns) {
+        return GlobalTelemetryPlugin().ControlSnapshot(now_ns);
     };
     // Production calibration is intentionally empty until ETS2 measurements are validated.
     options.device_activity = [] { return GlobalInputPlugin().DeviceActivity(); };
@@ -287,6 +288,15 @@ void ControlHost::Disconnect() noexcept {
     }
 }
 
+void ControlHost::TruckConfigurationChanged() noexcept {
+    const std::lock_guard lock(operation_mutex_);
+    core_.Disconnect();
+    ForceNeutralLocked(); // Also invalidates remaining SDK axes from an already captured input frame.
+    if (options_.invalidate_input_connection) {
+        try { options_.invalidate_input_connection(); } catch (...) {}
+    }
+}
+
 void ControlHost::Run(std::stop_token stop_token) noexcept {
     try {
         auto next_tick = std::chrono::steady_clock::now() + options_.tick_interval;
@@ -343,11 +353,16 @@ std::optional<std::uint64_t> ControlHost::ReadNowNsLocked() noexcept {
 }
 
 std::optional<double> ControlHost::SteeringLimitLocked(std::uint64_t now_ns) const noexcept {
-    if (options_.steering_curve.empty() || !options_.fresh_speed_mps) return {};
+    if (!options_.steering_calibration || !options_.telemetry) return {};
     try {
-        const auto speed = options_.fresh_speed_mps(now_ns);
-        if (!speed) return {};
-        const auto limit = input::SteeringLimitForSpeed(options_.steering_curve, *speed);
+        const auto calibration = options_.steering_calibration();
+        const auto sample = options_.telemetry(now_ns);
+        if (!calibration || !sample.fresh || !sample.speed_mps || !sample.truck ||
+            sample.truck != calibration->configuration ||
+            sample.truck->brand_id.empty() || sample.truck->model_id.empty() ||
+            sample.truck->brand_id != calibration->measured_model.brand_id ||
+            sample.truck->model_id != calibration->measured_model.model_id) return {};
+        const auto limit = input::SteeringLimitForSpeed(calibration->curve, *sample.speed_mps);
         if (limit) return std::min(0.30, *limit);
     } catch (...) {}
     return {};

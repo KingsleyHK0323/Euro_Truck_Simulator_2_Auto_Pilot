@@ -53,6 +53,7 @@ void ControlCore::Connect(std::uint64_t now_ns) noexcept {
     connected_ = true;
     ever_connected_ = true;
     has_accepted_command_ = false;
+    connected_ns_ = now_ns;
     neutral_ready_ = false;
     last_receive_ns_ = now_ns;
     last_command_timestamp_ns_ = 0;
@@ -194,7 +195,9 @@ CommandResult ControlCore::AcceptCommand(std::span<const std::byte> packet,
         return {CommandOutcome::SafetyBlocked, false};
     }
 
-    if (!SafetyReadyLocked(effective_gates)) {
+    // A packet queued before the new connection cannot drive a replacement truck.
+    // Edited by: OpenAI-Codex_Source_Code (OpenAI-Codex_Responsible: Source_Code)
+    if (timestamp <= connected_ns_ || !SafetyReadyLocked(effective_gates)) {
         accept_metadata();
         neutral_ready_ = false;
         snapshot_.state = ControlState::Disengaged;

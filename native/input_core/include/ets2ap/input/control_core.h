@@ -114,6 +114,8 @@ private:
     bool manual_input_active_{};
     bool manual_override_latched_{};
     bool client_disconnected_reason_pending_{};
+    // Edited by: OpenAI-Codex_Source_Code (OpenAI-Codex_Responsible: Source_Code)
+    std::uint64_t connected_ns_{};
     std::uint64_t last_receive_ns_{};
     std::uint64_t last_command_timestamp_ns_{};
     std::uint64_t last_slew_ns_{};

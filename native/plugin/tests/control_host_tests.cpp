@@ -151,8 +151,13 @@ struct CapturedOutput {
 ControlHostOptions OptionsFor(std::atomic<std::uint64_t>& now_ns,
                               CapturedOutput& output) {
     ControlHostOptions options{};
-    options.steering_curve = {{0.0, 1.0}, {10.0, 0.0}};
-    options.fresh_speed_mps = [](std::uint64_t) { return std::optional{0.0}; };
+    const auto truck = std::make_shared<const TruckConfiguration>(TruckConfiguration{"test", "test.model"});
+    const auto calibration = std::make_shared<const TruckSteeringCalibration>(
+        TruckSteeringCalibration{*truck, {{0.0, 1.0}, {10.0, 0.0}}, truck});
+    options.steering_calibration = [calibration] { return calibration; };
+    options.telemetry = [truck](std::uint64_t) {
+        return TelemetryControlSnapshot{true, false, true, 0.0, truck};
+    };
     options.ui_authorized = [] { return true; };
     options.sample_physical_input = [] {
         return PhysicalInputStatus{.sample_valid = true, .healthy = true,
@@ -637,7 +642,7 @@ ETS2AP_TEST(MissingCalibrationPermitsNeutralHandshakeButBlocksPositiveThrottle) 
     std::atomic<std::uint64_t> now_ns{kStartNs};
     CapturedOutput output;
     auto options = OptionsFor(now_ns, output);
-    options.steering_curve.clear();
+    options.steering_calibration = {};
     ControlHost host(std::move(options));
     CHECK(host.Start());
     CHECK(host.Connect());
@@ -650,12 +655,74 @@ ETS2AP_TEST(MissingCalibrationPermitsNeutralHandshakeButBlocksPositiveThrottle) 
     host.Stop();
 }
 
+ETS2AP_TEST(ChangingTruckRevokesQueuedOutputAndRequiresAnExactCalibrationBinding) {
+    std::atomic<std::uint64_t> now{kStartNs};
+    CapturedOutput output;
+    auto options = OptionsFor(now, output);
+    const auto measured = options.steering_calibration();
+    std::atomic<std::shared_ptr<const TruckConfiguration>> truck{measured->configuration};
+    std::atomic<std::shared_ptr<const TruckSteeringCalibration>> calibration{measured};
+    options.telemetry = [&](std::uint64_t) { return TelemetryControlSnapshot{true, false, true, 1.0, truck.load()}; };
+    options.steering_calibration = [&] { return calibration.load(); };
+    unsigned grant_resets = 0;
+    options.invalidate_input_connection = [&] { ++grant_resets; };
+    ControlHost host(std::move(options));
+    const auto send = [&](std::uint64_t seq, bool engage) {
+        return host.AcceptCommand(Packet(seq, ++now, 0, engage ? 1.0 : 0.0, 0, engage), SafeGates()).outcome;
+    };
+    CHECK(host.Start());
+    CHECK(host.Connect());
+    CHECK_EQ(send(1, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(2, true), CommandOutcome::Accepted);
+    now += 10'000'000;
+    CHECK_EQ(send(3, true), CommandOutcome::Accepted);
+    CHECK(host.Snapshot().throttle > 0);
+    const auto queued = Packet(4, ++now, 0, 1.0, 0, true);
+    host.TruckConfigurationChanged();
+    CHECK_EQ(grant_resets, 2U); // Start and truck change.
+    {
+        const std::lock_guard lock(output.mutex);
+        CHECK_EQ(output.neutralizations, std::size_t{1});
+    }
+    CHECK_EQ(host.Snapshot().throttle, 0.0);
+    CHECK_EQ(host.AcceptCommand(queued, SafeGates()).outcome, CommandOutcome::ConnectionFatal);
+    CHECK(host.Connect());
+    truck.store({});
+    CHECK_EQ(send(1, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(2, true), CommandOutcome::SafetyBlocked);
+    const auto replacement = std::make_shared<const TruckConfiguration>(measured->measured_model);
+    truck.store(replacement);
+    CHECK_EQ(send(3, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(4, true), CommandOutcome::SafetyBlocked); // Same SDK IDs, different configuration.
+    auto rebound = *measured;
+    rebound.configuration = replacement;
+    rebound.measured_model.model_id = "unrelated";
+    calibration.store(std::make_shared<const TruckSteeringCalibration>(rebound));
+    CHECK_EQ(send(5, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(6, true), CommandOutcome::SafetyBlocked);
+    rebound.measured_model = *replacement;
+    calibration.store(std::make_shared<const TruckSteeringCalibration>(rebound));
+    now += 10;
+    CHECK(host.Connect());
+    const auto boundary = now.load();
+    CHECK_EQ(host.AcceptCommand(Packet(1, boundary - 2)).outcome, CommandOutcome::Accepted);
+    CHECK_EQ(host.AcceptCommand(Packet(2, boundary - 1, 0, 1, 0, true), SafeGates()).outcome,
+             CommandOutcome::SafetyBlocked);
+    CHECK_EQ(send(3, false), CommandOutcome::Accepted);
+    CHECK_EQ(send(4, true), CommandOutcome::Accepted);
+    host.Stop();
+}
+
 ETS2AP_TEST(ControlHostRechecksCalibratedSteeringOnIdleTicks) {
     std::atomic<std::uint64_t> now_ns{kStartNs};
     std::atomic<double> speed{0.0};
     CapturedOutput output;
     auto options = OptionsFor(now_ns, output);
-    options.fresh_speed_mps = [&](std::uint64_t) { return std::optional{speed.load()}; };
+    options.telemetry = [sample = options.telemetry, &speed](std::uint64_t now) {
+        auto result = sample(now);
+        result.speed_mps = speed.load();
+        return result;
+    };
     ControlHost host(std::move(options));
     CHECK(host.Start());
     CHECK(host.Connect());

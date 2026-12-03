@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_Source_Code
 #include "ets2ap/plugin/telemetry_plugin.h"
 #include "ets2ap/plugin/input_plugin.h"
 #include "ets2ap/plugin/control_host.h"
@@ -55,9 +56,9 @@ class FakeSdk {
   FakeSdk& operator=(const FakeSdk&) = delete;
 
   const scs_telemetry_init_params_v100_t* params() const { return &params_; }
-  void Emit(scs_event_t event) const {
+  void Emit(scs_event_t event, const void* info = nullptr) const {
     for (const auto& item : events) {
-      if (item.event == event) item.callback(event, nullptr, item.context);
+      if (item.event == event) item.callback(event, info, item.context);
     }
   }
   void Emit(const char* name, const scs_value_t* value) const {
@@ -421,6 +422,65 @@ ETS2AP_TEST(ConfigurationEventClearsAllValidity) {
   CHECK_EQ(after.speed_mps, 0.0);
   CHECK_EQ(after.paused, std::uint8_t{0});
   plugin.Shutdown();
+}
+
+ETS2AP_TEST(TruckConfigurationBindsFreshSpeedToOneSdkNotification) {
+  FakeSdk sdk;
+  TelemetryPlugin plugin;
+  auto options = Options(UniqueNames());
+  const auto now = *options.now_ns();
+  unsigned revoked = 0;
+  options.invalidate_truck_commands = [&] {
+    ++revoked;
+    CHECK(!plugin.ControlSnapshot(now).truck);
+  };
+  CHECK_EQ(plugin.Init(sdk.params(), options), SCS_RESULT_ok);
+  std::array<scs_named_value_t, 4> attrs{};
+  attrs[0].name = SCS_TELEMETRY_CONFIG_ATTRIBUTE_brand_id;
+  attrs[1].name = SCS_TELEMETRY_CONFIG_ATTRIBUTE_id;
+  for (std::size_t i = 0; i < 2; ++i) {
+    attrs[i].index = SCS_U32_NIL;
+    attrs[i].value.type = SCS_VALUE_TYPE_string;
+  }
+  attrs[0].value.value_string.value = "brand";
+  attrs[1].value.value_string.value = "brand.model";
+  scs_telemetry_configuration_t config{SCS_TELEMETRY_CONFIG_truck, attrs.data()};
+  const auto notify = [&] { sdk.Emit(SCS_TELEMETRY_EVENT_configuration, &config); };
+  notify();
+  const auto first = plugin.ControlSnapshot(now).truck;
+  CHECK(first && first->brand_id == "brand" && first->model_id == "brand.model");
+  sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  const auto speed = FloatValue(4);
+  sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_speed, &speed);
+  sdk.Emit(SCS_TELEMETRY_EVENT_frame_end);
+  CHECK_EQ(plugin.ControlSnapshot(now).speed_mps.value_or(-1.0), 4.0);
+  notify();
+  const auto second = plugin.ControlSnapshot(now);
+  CHECK(second.truck && second.truck != first && !second.speed_mps);
+  config.id = SCS_TELEMETRY_CONFIG_job;
+  notify();
+  CHECK(plugin.ControlSnapshot(now).truck == second.truck && revoked == 2);
+  config.id = SCS_TELEMETRY_CONFIG_truck;
+  attrs[1].value.value_string.value = "brand.other";
+  notify();
+  const auto other = plugin.ControlSnapshot(now).truck;
+  CHECK(other && other->model_id == "brand.other");
+  attrs[2] = attrs[1]; // Ambiguous duplicate scalar ID.
+  notify();
+  CHECK(!plugin.ControlSnapshot(now).truck);
+  attrs[2] = {};
+  attrs[1].value.type = SCS_VALUE_TYPE_float;
+  notify();
+  CHECK(!plugin.ControlSnapshot(now).truck);
+  attrs[1].value.type = SCS_VALUE_TYPE_string;
+  attrs[1].value.value_string.value = " ";
+  notify();
+  CHECK(!plugin.ControlSnapshot(now).truck);
+  attrs[0] = {}; // The SDK's empty, sentinel-terminated attribute list removes the truck.
+  notify();
+  CHECK(!plugin.ControlSnapshot(now).truck && revoked == 7);
+  plugin.Shutdown();
+  CHECK(revoked == 8);
 }
 
 ETS2AP_TEST(ShutdownPublishesInvalidSnapshotAndAllowsReinit) {

@@ -40,6 +40,7 @@ The [shared contract overview](../shared/README.md) defines versioning and commo
 - Driver override always wins; any manual input disengages autopilot.
 - Control commands are rate- and range-limited in Python and again in `native/input`.
 - The control host applies the lower of the independent 0.30 cap and the interpolated limit at the current native game speed. The speed channel is requested each frame and expires after 250 ms independently of other telemetry. The command path and scheduler disallow engaged output without a usable curve result, while preserving neutral handshakes and status. The production curve is empty pending in-game calibration. (Edited by: OpenAI-Codex_native_readiness)
+- Each SDK truck configuration event invalidates the previous control session, player consent and pending axis output. A calibration must match both the reported brand and model and the current configuration instance, even when two successive trucks have the same model. (Edited by: OpenAI-Codex)
 
 ## Cross-cutting
 - Platform: Windows 10/11 x64 only.

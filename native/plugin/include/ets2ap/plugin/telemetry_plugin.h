@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_Source_Code
 #pragma once
 
 #include "ets2ap/telemetry/shared_mapping.h"
@@ -12,12 +13,19 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 
 namespace ets2ap::plugin {
 
 struct PluginOptions {
     telemetry::MappingNames mapping_names{};
     std::function<std::optional<std::uint64_t>()> now_ns{};
+    std::function<void()> invalidate_truck_commands{};
+};
+
+struct TruckConfiguration {
+    std::string brand_id;
+    std::string model_id;
 };
 
 struct TelemetryControlSnapshot {
@@ -25,6 +33,7 @@ struct TelemetryControlSnapshot {
     bool paused{};
     bool speed_limit_available{};
     std::optional<double> speed_mps{}; // Edited by: OpenAI-Codex_native_readiness
+    std::shared_ptr<const TruckConfiguration> truck{};
 };
 
 class TelemetryPlugin {
@@ -41,7 +50,8 @@ private:
     static SCSAPI_VOID OnEvent(scs_event_t event, const void* info, scs_context_t context);
     static SCSAPI_VOID OnChannel(scs_string_t name, scs_u32_t index,
                                  const scs_value_t* value, scs_context_t context);
-    void HandleEvent(scs_event_t event);
+    void HandleEvent(scs_event_t event, const void* info);
+    void InvalidateTruck();
     void HandleChannel(std::size_t index, const scs_value_t* value) noexcept;
     void Publish();
     void Log(scs_log_type_t type, const char* message) const;
@@ -53,6 +63,7 @@ private:
     std::array<ChannelContext, 17> channel_contexts_{};
     mutable std::mutex control_mutex_;
     TelemetryControlSnapshot published_{};
+    std::shared_ptr<const TruckConfiguration> truck_{};
     std::uint64_t published_timestamp_ns_{};
     std::uint64_t speed_observed_ns_{};
     std::uint64_t published_speed_ns_{};

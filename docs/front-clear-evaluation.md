@@ -34,3 +34,30 @@ Use `--scene --with-signals` to record the optional signal feed alongside the im
 For a camera-only benchmark, create a CSV with the same `frame,expected` header using both `red_visible` and `no_visible_red` labels. Exclude images whose signal color cannot be established independently. Run `python -B python/tests/evaluate_front_clear.py --red-signals manifest.csv` on the corresponding raw frames. The report names misses and false warnings separately. Exit code 1 indicates a false warning, 2 invalid input, and 3 one or more misses without a false warning. Zero describes only the supplied sample.
 
 The compatible signal mapping has 40 records. Positions combine local coordinates with 512 m map sectors. Each observed light must change to red or show a decreasing red countdown before the service will warn. Changes in other lights cannot refresh its 150 ms allowance. The search covers up to 40 m straight ahead, 6 m to each side and a lamp elevation between 1 m below and 8 m above the truck position. Signals facing cross traffic and separate signal heads for turning traffic can fall inside this area. The available fields give no lane assignment, phase permission, publisher timestamp or game-process identity. [Signal layout](https://github.com/ETS2LA/plugin/blob/31f1cf1406d03f0d647a10c72887eaab5c2a748e/src/core.hpp#L150-L172) · [Position and signal states](https://github.com/ETS2LA/ETS2LA/blob/3dfa5bd642b33181ed81a0fb7b8de7267bb3ea20/ETS2LA.Game/SDK/Semaphores.cs).
+
+## Reproduce the held-out signal check
+
+The manifest below uses public ETS2 screenshots from [ETS2LA's dataset at revision fcdc36b](https://huggingface.co/datasets/ETS2LA/ets2-object-detection-2k/tree/fcdc36b62a0078e62ba7c7cf7ca6d4fe5a938041/images/train). Each RGB file corresponds to the PNG with the same stem under `images/train/`. Convert the original 1920 by 1080 PNG to RGB and resize to 160 by 90 using Pillow's `Image.Resampling.NEAREST`. Save the raw RGB bytes at the manifest path and use `--red-signals` as above. The SHA-256 of the concatenated binary SHA-256 digests of those RGB files, in the listed order, is `4cd2b84a9bb84d23b96ab6244c99423c75a780899114bca48d81c4548406ed70`.
+
+The dataset's stoplight annotations were used to find candidate scenes. A reviewer labelled the visible colors before running the detector. Red means that a vehicle traffic light displays red somewhere in the view. A side-facing light can count. Ten seconds on either side of both development frames were excluded by filename timestamp. The screenshots can still depict the same drive and provide no synchronized game-side signal records.
+
+```csv
+frame,expected
+train/data_1780145962_08.rgb,no_visible_red
+train/data_1780232070_81.rgb,no_visible_red
+train/data_1780232269_0.rgb,no_visible_red
+train/data_1780232302_11.rgb,no_visible_red
+train/data_1780232344_31.rgb,no_visible_red
+train/data_1780232432_38.rgb,red_visible
+train/data_1780232489_19.rgb,no_visible_red
+train/data_1780232608_61.rgb,no_visible_red
+train/data_1780232671_55.rgb,no_visible_red
+train/data_1780232681_57.rgb,no_visible_red
+train/data_1780232756_25.rgb,red_visible
+train/data_1780234837_42.rgb,no_visible_red
+train/data_1780234850_37.rgb,red_visible
+```
+
+<!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
+
+In this manifest the 160 by 90 detector returned unknown for all three visible reds and all ten non-red controls. In the largest annotated signal box of each red scene, centre-sampling left respectively one, zero and one strong red pixel. The corresponding original PNG boxes contained 141, 22 and 99. Here a strong red pixel has a red channel of at least 160 and at least twice both other channels. These counts help explain missed distant lights. They do not measure the game feed, which was absent from the screenshots.

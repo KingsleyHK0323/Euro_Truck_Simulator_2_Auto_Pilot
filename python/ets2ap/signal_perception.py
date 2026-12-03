@@ -69,52 +69,107 @@ def _housing(rgb: bytes, x: int, y: int, size: int) -> bool:
     return False
 
 
-def _small_head_height(rgb: bytes, x: int, y: int, size: int) -> int | None:
-    """Measure a small illuminated lens above a narrow, independently outlined housing."""
-    def pixel(px: int, py: int) -> bytes:
-        i = (py * WIDTH + px) * 3
-        return rgb[i:i + 3]
+def _pixel(rgb: bytes, x: int, y: int) -> bytes:
+    offset = 3 * (y * WIDTH + x)
+    return rgb[offset:offset + 3]
 
-    # The brightest lens row has a red fringe above and below. Flat red
-    # panels, yellow/orange markers and single hot pixels lack this profile.
-    core = [pixel(px, y) for px in range(x, x + size)]
-    peak = max(p[0] for p in core)
-    if peak < 200 or any(p[0] < 3 * max(p[1:]) for p in core):
+
+def _red_components(rgb: bytes, left: int, right: int):
+    """Yield four-connected red areas in the upper road view."""
+    remaining = set()
+    for y in range(1, HEIGHT // 3):
+        for x in range(left, right):
+            red, green, blue = _pixel(rgb, x, y)
+            if red >= 2.5 * max(green, blue) and red - max(green, blue) >= 45:
+                remaining.add((x, y))
+    while remaining:
+        group = [remaining.pop()]
+        for x, y in group:
+            for point in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                if point in remaining:
+                    remaining.remove(point)
+                    group.append(point)
+        yield group
+
+
+def _head_profile(rgb, group, left, right):
+    xs, ys = zip(*group)
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    width, height = x1 - x0 + 1, y1 - y0 + 1
+    if (not 1 <= width <= 5 or not 2 <= height <= 6 or width > 2 * height
+            or y0 < 2 or y1 >= HEIGHT // 3 - 1 or x0 - width - 1 < left or x1 + width + 1 >= right):
         return None
-    for row in (y - 1, y + 1):
-        fringe = [pixel(px, row) for px in range(x, x + size)]
-        if not any(_red(*p) for p in fringe) or max(p[0] for p in fringe) > peak - 12:
-            return None
-
-    middle = x + size // 2
-    if (max(pixel(middle, y - 3)) < 80 or
-            min(max(pixel(px, y - 2)) for px in range(x, x + size)) > 65):
+    colors = (_pixel(rgb, x, y) for x, y in group)
+    powers = [red - max(green, blue) for red, green, blue in colors]
+    if max(powers) - min(powers) < 16:
         return None
 
-    # Follow the dark lower section to its bottom. At least four rows
-    # must be visible. Allow one crossbar to interrupt exterior contrast.
-    outlined = 0
+    center = (x0 + x1) // 2
+    backdrop = _pixel(rgb, center, max(0, y0 - height))
+    lip = [_pixel(rgb, x, y0 - 1) for x in range(x0, x1 + 1)]
+    halo = any(p[0] - backdrop[0] >= 15 and max(abs(p[k] - backdrop[k]) for k in (1, 2)) <= 18
+               for p in lip)
+    if not halo and not any(max(backdrop) - max(p) >= 24 for p in lip):
+        return None
+
+    # Follow the dark housing to its base. Allow a crossbar on one row.
     levels = []
-    for row in range(y + 2, y + 12):
-        pixels = [pixel(px, row) for px in range(x, x + size)]
-        if any(max(r, g) >= 80 and max(r, g) >= 2 * b for r, g, b in pixels):
-            return None
-        body = [max(p) for p in pixels]
-        if max(body) > 75:
+    outlined = 0
+    for row in range(y1 + 1, y1 + 3 * height + 2):
+        level = max(_pixel(rgb, center, row))
+        if max(backdrop) - level < 32:
             break
-        levels.append(body[size // 2])
-        if min(max(pixel(px, row)) for px in (x - 3, x + size + 2)) >= max(80, max(body) + 25):
+        levels.append(level)
+        sides = (x0 - width - 1, x1 + width + 1)
+        if all(max(_pixel(rgb, x, row)) - level >= 20 for x in sides):
             outlined += 1
-    if not 4 <= len(levels) <= 9 or outlined < len(levels) - 1:
+    depth = len(levels)
+    if not height <= depth <= 3 * height or outlined < max(height, depth - 1):
         return None
-    # Require some lower-lens relief inside the dark body, and background
-    # beyond its base. Two reflectors on one dark fascia lack separate edges.
-    below = y + 3 + len(levels)
-    # A narrow mounting stem may continue below the middle of the casing.
-    if (max(levels[-2:]) < min(levels[:-2]) + 10 or
-            sum(max(pixel(px, below)) >= 80 for px in range(x, x + size)) < 2):
+    if not halo and max(levels[1:]) < min(levels[:-1]) + 10:
         return None
-    return len(levels) + 4
+    bottom = y1 + depth
+    for row in range(y0, bottom + 2):
+        for x in range(x0 - 1, x1 + 2):
+            r, g, b = _pixel(rgb, x, row)
+            if max(r, g) >= 85 and max(r, g) > 1.5 * b and g >= 0.4 * r:
+                return None
+    return center, y0, bottom, width, backdrop
+
+
+def _paired_heads(rgb: bytes, left: int, right: int) -> bool:
+    heads = []
+    for group in _red_components(rgb, left, right):
+        profile = _head_profile(rgb, group, left, right)
+        if profile is not None:
+            heads.append(profile)
+    heads.sort()
+    for index, (x, top, bottom, width, backdrop) in enumerate(heads):
+        height = bottom - top + 1
+        for i in range(index + 1, len(heads)):
+            other_x, other_top, other_bottom, other_width, _ = heads[i]
+            gap = other_x - x
+            if gap > 5 * height:
+                break
+            other_height = other_bottom - other_top + 1
+            if (gap <= max(height, other_height) or gap > 5 * other_height
+                    or abs(top - other_top) > max(1, height // 5)
+                    or abs(bottom - other_bottom) > max(1, height // 4)
+                    or max(width, other_width) > 2 * min(width, other_width)):
+                continue
+            if x + width + 1 >= other_x - other_width:
+                continue
+            # The backdrop must reappear between and beneath the two housings.
+            base = max(bottom, other_bottom)
+            for row, columns in ((min(top, other_top), range(x + width + 1, other_x - other_width)),
+                                 (base + 2, range(x - 1, other_x + 2)),
+                                 (base + 1 + max(2, height // 2), range(x - 1, other_x + 2))):
+                if any(max(abs(v - ref) for v, ref in zip(_pixel(rgb, col, row), backdrop)) > 32
+                       for col in columns):
+                    break
+            else:
+                return True
+    return False
 
 
 def detect_red_signal(rgb: bytes, *, width: int, height: int) -> Literal[True] | None:
@@ -123,27 +178,14 @@ def detect_red_signal(rgb: bytes, *, width: int, height: int) -> Literal[True] |
             or type(rgb) is not bytes or len(rgb) != WIDTH * HEIGHT * 3):
         return None
     left, right = WIDTH // 5, WIDTH * 4 // 5
-    previous_heads = []
-    for y in range(3, HEIGHT // 2):
-        previous_heads = [head for head in previous_heads if y - head[1] <= 1]
+    for y in range(HEIGHT // 12, HEIGHT // 2):
         start = left
         for x in range(left, right):
             i = (y * WIDTH + x) * 3
             if _red(rgb[i], rgb[i + 1], rgb[i + 2]):
                 continue
             size = x - start
-            if 2 <= size <= 5 and start >= left + 3 and x + 2 < right:
-                if y >= HEIGHT // 12 and _housing(rgb, start, y, size):
-                    return True
-                if size <= 3 and y < HEIGHT // 3:
-                    head_height = _small_head_height(rgb, start, y, size)
-                    if head_height is not None:
-                        center = start + size // 2
-                        for other_x, _, other_height in previous_heads:
-                            separation = abs(center - other_x)
-                            if (abs(head_height - other_height) <= 2 and
-                                    head_height <= separation <= 5 * min(head_height, other_height)):
-                                return True
-                        previous_heads.append((center, y, head_height))
+            if 2 <= size <= 5 and start >= left + 3 and x + 2 < right and _housing(rgb, start, y, size):
+                return True
             start = x + 1
-    return None
+    return True if _paired_heads(rgb, left, right) else None

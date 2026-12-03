@@ -50,6 +50,56 @@ def small_head(image, x, y, *, core=RED, fringe=(158, 20, 18), housing=True):
 
 
 class RedSignalTests(unittest.TestCase):
+    def test_sampling_phase_scale_and_brightness(self):
+        image = background()
+        for x, y in ((66, 17), (87, 18)):
+            small_head(image, x, y)
+        for scale, phase, brightness in ((1.0, 0.0, 0.62), (1.5, 0.1, 0.9), (1.5, 0.7, 1.0)):
+            with self.subTest(scale=scale, phase=phase, brightness=brightness):
+                output = background()
+                for y in range(HEIGHT):
+                    sy = int(20 + (y + phase - 20) / scale)
+                    for x in range(WIDTH):
+                        sx = int(80 + (x + phase - 80) / scale)
+                        start = 3 * (sy * WIDTH + sx)
+                        offset = 3 * (y * WIDTH + x)
+                        output[offset:offset + 3] = bytes(round(v * brightness) for v in image[start:start + 3])
+                self.assertIs(detect(output), True)
+
+    def test_distant_pair_requires_two_suspended_heads(self):
+        def distant_head(image, x, y):
+            rect(image, x, y - 1, 1, 1, (174, 168, 185))
+            rect(image, x, y, 1, 1, RED)
+            rect(image, x, y + 1, 1, 1, (164, 26, 22))
+            rect(image, x, y + 2, 1, 2, CASE)
+
+        for x, y, spacing in ((46, 11, 14), (85, 23, 18)):
+            image = background()
+            distant_head(image, x, y)
+            self.assertIsNone(detect(image))
+            distant_head(image, x + spacing, y)
+            self.assertIs(detect(image), True)
+            rect(image, x, y - 1, 1, 5, SKY)
+            self.assertIsNone(detect(image))
+
+        x, y, gap = 63, 25, 12
+        pair = background()
+        for column in (x, x + gap):
+            distant_head(pair, column, y)
+        for label, rectangles in (
+                ("truck rear fascia", [(x - 3, y + 2, gap + 7, 5, CASE)]),
+                ("convoy near horizon", [(x - 4, y + 6, 9, 3, CASE), (x + gap - 3, y + 6, 8, 4, CASE)]),
+                ("roof markers above body", [(x - 2, y + 5, gap + 5, 6, (111, 118, 130))]),
+                ("electronic sign backing", [(x + 2, y - 1, gap - 3, 5, CASE)]),
+                ("offset amber aspect", [(x + 1, y + 3, 1, 1, (198, 115, 21))]),
+                ("missing lower silhouette", [(x, y + 2, 1, 2, SKY)]),
+                ("plain reflectors", [(x, y - 1, 1, 1, SKY), (x + gap, y - 1, 1, 1, SKY)])):
+            with self.subTest(label=label):
+                image = pair.copy()
+                for rectangle in rectangles:
+                    rect(image, *rectangle)
+                self.assertIsNone(detect(image))
+
     def test_two_compact_overhead_heads(self):
         for x, y, gap, rise in ((43, 5, 19, 0), (84, 14, 27, 1)):
             with self.subTest(x=x):

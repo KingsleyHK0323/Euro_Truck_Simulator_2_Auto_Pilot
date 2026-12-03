@@ -1,6 +1,7 @@
 """Conservative RGB lane-marking estimator used by the supervised assist prototype.
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
+Edited by: OpenAI-Codex_Source_Code
 """
 
 from __future__ import annotations
@@ -62,6 +63,71 @@ def _best_boundary(candidates: list[tuple[float, float]], expected: float,
     return x, brightness
 
 
+def _expected_half_width(width: int, fraction: float) -> float:
+    progress = (fraction - _SCAN_FRACTIONS[0]) / (_SCAN_FRACTIONS[-1] - _SCAN_FRACTIONS[0])
+    return width * (0.07 + 0.22 * progress)
+
+
+def _dashed_position(rgb: bytes, width: int, height: int, *, dashed_left: bool) -> LaneEstimate | None:
+    """Require two visible dashes beside one continuous marking in the measured strip."""
+    rows: list[tuple[int, list[float], list[float]]] = []
+    center = width / 2
+    # At most 28 rows, at approximately one-row resolution in a 160 x 90 frame.
+    for i in range(28):
+        fraction = _SCAN_FRACTIONS[0] + (_SCAN_FRACTIONS[-1] - _SCAN_FRACTIONS[0]) * i / 27
+        y = round(height * fraction)
+        if rows and y == rows[-1][0]:
+            continue
+        half = _expected_half_width(width, fraction)
+        runs = _runs(rgb, width, y, 0, width)
+        left = [x for x, _ in runs if x < center - 3 and abs(x - (center - half)) <= width * 0.13]
+        right = [x for x, _ in runs if x > center + 3 and abs(x - (center + half)) <= width * 0.13]
+        rows.append((y, left, right))
+
+    pairs = [(i, y, left[0], right[0]) for i, (y, left, right) in enumerate(rows)
+             if len(left) == len(right) == 1 and width * 0.12 <= right[0] - left[0] <= width * 0.72]
+    if len(pairs) < 6:
+        return None
+    first, far_y, far_left, far_right = pairs[0]
+    last, near_y, near_left, near_right = pairs[-1]
+    span = near_y - far_y
+    if span < height * 0.10 or min(far_left - near_left, near_right - far_right) < width * 0.04:
+        return None
+
+    streak = dashes = 0
+    last_dash_end = None
+    for i, (y, left, right) in enumerate(rows[first:last + 1]):
+        solid, dashed = (right, left) if dashed_left else (left, right)
+        if len(solid) != 1 or len(dashed) > 1:
+            return None
+        # Interpolation only checks agreement. No missing pixel contributes a position.
+        t = (y - far_y) / span
+        if ((left and abs(left[0] - (far_left + t * (near_left - far_left))) > width * 0.015) or
+                (right and abs(right[0] - (far_right + t * (near_right - far_right))) > width * 0.015)):
+            return None
+        if dashed:
+            if not width * 0.12 <= right[0] - left[0] <= width * 0.72:
+                return None
+            streak += 1
+            # A one-row dropout in a stripe does not establish a separate dash.
+            if streak == 2 and (last_dash_end is None or i - 1 - last_dash_end > 2):
+                dashes += 1
+            if streak >= 2:
+                last_dash_end = i
+        else:
+            streak = 0
+    if dashes < 2:
+        return None
+    center_x = sum((left + right) / 2 for _, _, left, right in pairs) / len(pairs)
+    half_width = sum((right - left) / 2 for _, _, left, right in pairs) / len(pairs)
+    offset = (center_x - width / 2) / half_width
+    if abs(offset) > 1.5:
+        return None
+    heading = math.atan2((far_left + far_right - near_left - near_right) / 2, span)
+    # Diagnostic only: no far corridor and at most 0.5 confidence.
+    return LaneEstimate(offset, heading, 0.5 * len(pairs) / len(rows), center_x)
+
+
 def detect_lane(rgb: bytes, *, width: int, height: int) -> LaneEstimate:
     """Estimate lane alignment from a tightly packed RGB24 frame.
 
@@ -78,8 +144,7 @@ def detect_lane(rgb: bytes, *, width: int, height: int) -> LaneEstimate:
     right_points: list[tuple[int, float, float]] = []
     for fraction in _SCAN_FRACTIONS:
         y = round(height * fraction)
-        progress = (fraction - _SCAN_FRACTIONS[0]) / (_SCAN_FRACTIONS[-1] - _SCAN_FRACTIONS[0])
-        expected_half_width = width * (0.07 + 0.22 * progress)
+        expected_half_width = _expected_half_width(width, fraction)
         max_distance = width * 0.13
         row = _runs(rgb, width, y, 0, width)
         left = _best_boundary([(x, score) for x, score in row if x < center - 3],
@@ -101,6 +166,10 @@ def detect_lane(rgb: bytes, *, width: int, height: int) -> LaneEstimate:
         if left_x < right_x:
             valid.append((y, left_x, right_x, (left_score + right_score) / 2))
     if len(valid) < 5:
+        if (len(left_points) >= 5) != (len(right_points) >= 5):
+            diagnostic = _dashed_position(rgb, width, height, dashed_left=len(left_points) < 5)
+            if diagnostic is not None:
+                return diagnostic
         return LaneEstimate(None, None, len(valid) / len(_SCAN_FRACTIONS) * 0.5)
 
     widths = [right_x - left_x for _, left_x, right_x, _ in valid]

@@ -52,6 +52,23 @@ def _frame(*, lane_shift: int = 0, obstacle: bool = False) -> bytes:
     return bytes(pixels)
 
 
+def _dashed_frame(*, dash_rows=(*range(52, 55), *range(64, 69)), mirror=False, parallel=False,
+                  extra_mark=False) -> bytes:
+    pixels = bytearray([48] * (160 * 90 * 3))
+    for y in range(49, 79):
+        half = 22 if parallel else round(10 + (y - 49) * 0.95)
+        xs = [80 + half + 4]
+        if y in dash_rows:
+            xs.append(80 - half + 4)
+        if extra_mark and y == 60:
+            xs.append(xs[0] + 5)
+        for x in xs:
+            x = 159 - x if mirror else x
+            at = (y * 160 + x) * 3
+            pixels[at:at + 3] = bytes((240, 240, 240))
+    return bytes(pixels)
+
+
 def _safe_inputs(**changes: object) -> DriverInputs:
     values: dict[str, object] = {
         "speed_mps": 8.0,
@@ -73,6 +90,28 @@ def _safe_inputs(**changes: object) -> DriverInputs:
 
 
 class LanePerceptionTests(unittest.TestCase):
+    def test_dashed_positions_use_both_measured_edges_and_cannot_confirm_clear(self):
+        for mirror in (False, True):
+            rgb = _dashed_frame(mirror=mirror)
+            lane = detect_lane(rgb, width=160, height=90)
+            self.assertAlmostEqual(lane.center_x, 75 if mirror else 84)
+            self.assertAlmostEqual(lane.heading_rad, 0)
+            self.assertGreater(lane.offset * (-1 if mirror else 1), 0)
+            self.assertLess(lane.confidence, 0.70)
+            self.assertIsNone(lane.far_corridor)
+            self.assertIsNone(detect_front_clear(rgb, width=160, height=90, lane=lane,
+                                                lane_confidence=lane.confidence))
+            self.assertIsNone(detect_front_clear(rgb, width=160, height=90, lane_confidence=1.0))
+
+    def test_dashed_position_rejects_insufficient_or_ambiguous_evidence(self):
+        for case in (dict(dash_rows=()), dict(dash_rows=range(57, 63)),
+                     dict(dash_rows=(*range(52, 57), *range(58, 63))),
+                     dict(dash_rows=range(51, 76, 3)), dict(parallel=True), dict(extra_mark=True)):
+            with self.subTest(case=case):
+                lane = detect_lane(_dashed_frame(**case), width=160, height=90)
+                self.assertIsNone(lane.offset)
+                self.assertIsNone(lane.heading_rad)
+
     # Edited by: OpenAI-Codex_driver_authorization
     def test_far_corridor_checks_supported_lane_interior(self):
         for shift in (-6, 0, 4):
@@ -299,6 +338,18 @@ class DriverRuntimeTests(unittest.TestCase):
         self.assertFalse(tick.command.engage)
         self.assertEqual(tick.command.reason, "MANUAL_OVERRIDE")
         self.assertTrue(tick.safety_flags & SafetyFlags.MANUAL_INPUT_ACTIVE)
+
+    def test_dashed_position_keeps_all_outputs_neutral_with_front_check_enabled(self):
+        runtime = DriverAssistRuntime(front_detector_validated=True)
+        runtime.authorize(True)
+        frame = PerceptionFrame(2, 1_000_000_000,
+            FrameFlags.GAME_FOCUSED | FrameFlags.INPUT_MONITOR_HEALTHY | FrameFlags.FRAME_VALID,
+            _dashed_frame())
+        tick = runtime.evaluate(TelemetrySummary(8.0, 18.0, 1000.0, 0.05, False), frame, 1_050_000_000)
+        self.assertIsNone(tick.front_clear)
+        self.assertFalse(tick.safety_flags & (SafetyFlags.PERCEPTION_READY | SafetyFlags.FRONT_CLEAR))
+        self.assertFalse(tick.command.engage)
+        self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
 
     def test_future_capture_timestamp_is_not_treated_as_fresh(self) -> None:
         runtime = DriverAssistRuntime()

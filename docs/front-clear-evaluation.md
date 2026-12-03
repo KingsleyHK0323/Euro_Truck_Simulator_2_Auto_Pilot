@@ -61,3 +61,23 @@ train/data_1780234850_37.rgb,red_visible
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
 
 In this manifest the 160 by 90 detector returned unknown for all three visible reds and all ten non-red controls. In the largest annotated signal box of each red scene, centre-sampling left respectively one, zero and one strong red pixel. The corresponding original PNG boxes contained 141, 22 and 99. Here a strong red pixel has a red channel of at least 160 and at least twice both other channels. These counts help explain missed distant lights. They do not measure the game feed, which was absent from the screenshots.
+
+## Compare a scene with external road geometry
+
+The optional ETS2LA **Visualization Sockets** plugin publishes nearby road endpoints, road lengths, lane offsets and junction templates. The simulator telemetry delivered by the ETS2AP connector includes the truck's pose. It does not include those road shapes. To compare the two, use an existing compatible ETS2LA session with Visualization Sockets enabled and capture both near the same location. Record the game build, map and loaded mods separately. [Upstream plugin and endpoint](https://github.com/ETS2LA/official-plugins/blob/a05484a65451b7e8b872e5f337b630e344b105a7/Plugins/VisualizationSockets/VisualizationSockets.cs#L24-L78) · [Road format](https://github.com/ETS2LA/official-plugins/blob/a05484a65451b7e8b872e5f337b630e344b105a7/Plugins/VisualizationSockets/Classes.cs#L16-L74).
+
+From the source checkout on Windows, use PowerShell 7.3 or later and a new output filename for each capture.
+
+```powershell
+pwsh -NoProfile -File python/tests/capture_map_stream.ps1 -OutputPath road.jsonl
+python -B python/tests/sample_game_frame.py --scene scene.zip
+python -B python/tests/compare_scene_road.py scene.zip --map-stream road.jsonl
+```
+
+The first command connects to the static road feed on the loopback interface. The provider resets its list of sent objects on a new connection and may resend nearby geometry to other viewers. An optional `-MessageCount` requests additional messages on that same connection. The provider sends changes when objects enter or leave its observed area, so more messages may take time to arrive. A capture contains at most 16 messages, 4 MiB per message and 16 MiB total. A capture can contain only part of the local road network. [Upstream area and update logic](https://github.com/ETS2LA/official-plugins/blob/a05484a65451b7e8b872e5f337b630e344b105a7/Plugins/VisualizationSockets/VisualizationSockets.cs#L181-L257) · [Additions and removals](https://github.com/ETS2LA/official-plugins/blob/a05484a65451b7e8b872e5f337b630e344b105a7/Plugins/VisualizationSockets/Classes.cs#L357-L405).
+
+Read `image_lane` for the visual estimate and `map_road` for the independent road observation in simulator coordinates. A previous manual drive, if supplied, remains in `reference_track`. The static stream supplies neither a producer timestamp nor the game instance, build or mod load order. A possible geometric match cannot assign a travel lane or authorize steering.
+
+The comparison currently projects isolated straight roads with a matching elevation and node direction. Near junction templates, overlapping decks, road endpoints or unsupported curves, it reports unknown. A heading opposite to the stored node order can occur during legal two-way travel. A lane-center result is the horizontal distance from a unique template center at the truck's position. It does not measure road banking. [Upstream lane interpolation](https://github.com/ETS2LA/ETS2LA/blob/3dfa5bd642b33181ed81a0fb7b8de7267bb3ea20/ETS2LA.Game/Data/Classes.cs#L335-L366) · [Road tangent and rotation](https://github.com/ETS2LA/TruckLib/blob/f51328b336acc134a7d29c7d8edb76c597c34416/TruckLib/ScsMap/PolylineItem.cs#L400-L405).
+
+<!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->

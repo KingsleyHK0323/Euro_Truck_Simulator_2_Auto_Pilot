@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Compare the camera lane in a saved scene with nearby road geometry from the optional ETS2LA Visualization Sockets feed. Capture map updates from one local connection and replay them offline. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
 - Detect pairs of overhead red lamps at different sizes using the outline of each housing. Add a reproducible camera benchmark. Distant red lights still went unreported in held-out ETS2 screenshots. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
 
 - Report possible red lights from the game image and from a compatible signal feed. The desktop names each source, withdraws a pending assist request on a warning, and the service rechecks the capture and telemetry before accepting an engage request. The sources can observe different lights at the same junction. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)

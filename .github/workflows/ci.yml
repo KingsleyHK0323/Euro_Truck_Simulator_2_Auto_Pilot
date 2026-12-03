@@ -1,5 +1,6 @@
 # Edited by: Anthropic-Claude_Code
 # Edited by: OpenAI-Codex_Responsible: Source_Code
+# Edited by: OpenAI-Codex_traffic_display
 # Each module job runs only when its directory exists, so CI can go live before the code does.
 name: CI
 
@@ -72,6 +73,15 @@ jobs:
           python-version: "3.12"
       - run: python -m compileall -q ets2ap tests
       - run: python -m unittest discover -s tests -v
+      - name: Check map stream capture and offline scene comparison
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          . ./tests/test_capture_map_stream.ps1
+          Test-MapMessageValidation
+          Test-MapCaptureLimits
+          Test-MapCapturePublication
+          python -B tests/check_map_stream_capture.py
 
   ui:
     needs: detect

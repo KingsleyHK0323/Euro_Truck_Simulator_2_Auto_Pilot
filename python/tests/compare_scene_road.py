@@ -3,6 +3,7 @@
 To also compare road direction, supply reference scene ZIPs in capture order from a
 separate manual pass of the same lane and map build. Scene v1 does not identify
 the map, boot or game process, or record camera calibration.
+Use --map-stream to inspect recorded ETS2LA static road geometry beside the image.
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_road_reference
@@ -17,11 +18,13 @@ from pathlib import Path
 import sys
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_TOOLS = Path(__file__).resolve().parent
+sys.path[:0] = [str(_TOOLS.parent), str(_TOOLS)]
 from ets2ap.lane_perception import detect_front_clear, detect_lane
 from ets2ap.perception_protocol import HEIGHT, MAX_FRAME_TELEMETRY_SKEW_NS, PIXEL_BYTES, WIDTH
 from ets2ap.signal_perception import detect_red_signal
 from ets2ap.telemetry import WorldPlacement
+from scene_map_road import map_road
 
 
 # Limits for comparing offline samples, in metres and radians.
@@ -201,13 +204,20 @@ def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.partition("Edited by:")[0].strip())
     parser.add_argument("target", type=Path, help="scene ZIP to inspect")
     parser.add_argument("reference", nargs="*", type=Path, help="ordered scene ZIPs from a separate manual pass")
-    args = parser.parse_args(argv)
+    parser.add_argument("--map-stream", type=Path, help="recorded VisualizationSockets static messages (UTF-8 JSONL)")
+    args = parser.parse_intermixed_args(argv)
     if len(args.reference) == 1 or len(args.reference) > MAX_REFERENCE_SCENES:
         parser.error(f"omit the reference scenes or supply 2 to {MAX_REFERENCE_SCENES}")
     try:
-        report = compare(read_scene(args.target), [read_scene(path) for path in args.reference])
+        scene = read_scene(args.target)
+        report = compare(scene, [read_scene(path) for path in args.reference])
     except (OSError, ValueError, KeyError, TypeError, BadZipFile, OverflowError, RecursionError) as error:
         parser.exit(2, f"Invalid scene input: {error}\n")
+    if args.map_stream is not None:
+        road = map_road(scene.pose, args.map_stream)
+        report["map_road"] = road
+        if road["status"] == "projected":
+            report["available_directions"].append("map_road")
     print(json.dumps(report, indent=2, allow_nan=False))
 
 

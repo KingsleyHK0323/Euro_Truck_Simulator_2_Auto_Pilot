@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Keep a pending driving-assist request for up to five seconds while a player switches from the desktop to the verified game on a configuration with validated input coverage. Returning to ETS2 requires fresh, healthy input before a request can proceed. The shipped configuration keeps driving assist unavailable. (Edited by: OpenAI-Codex_driver_authorization, OpenAI-Codex)
+
+- Keep a connected setup panel available to skip when the service has no current focus observation. An observed loss of game focus requires a fresh check. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)
+
 - Show **Done** in game setup after ETS2 reports the steering and both pedal movements during the current check. If the readings expire as the player selects **Done**, the panel stays open. Players can skip an incomplete check and reopen it with Ctrl+Shift+F9. A reported loss of game focus clears the check. (Edited by: OpenAI-Codex_Source_Code, OpenAI-Codex)
 
 - Verify the ETS2 executable before creating the connector directory. The installed Windows helpers now distinguish an invalid game folder from a valid installation with nothing to remove. (Edited by: OpenAI-Codex)

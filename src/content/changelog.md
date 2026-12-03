@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Check original frame and telemetry timestamps when requesting or confirming driving assist. A delayed status or a missing frame timestamp keeps the request unavailable. (Edited by: OpenAI-Codex)
+
 - With multiple ETS2 instances running, the desktop follows the game connected to its input channel. Native images carry their producer's process ID. If the IDs differ or the connector predates this field, the desktop tries to capture the selected foreground window. (Edited by: OpenAI-Codex)
 
 - Keep a pending driving-assist request for up to five seconds while a player switches from the desktop to the verified game on a configuration with validated input coverage. Returning to ETS2 requires fresh, healthy input before a request can proceed. The shipped configuration keeps driving assist unavailable. (Edited by: OpenAI-Codex_driver_authorization, OpenAI-Codex)

@@ -1,7 +1,7 @@
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
 # Game Frame IPC v1
 
-Status: v1.0 prototype. The native plugin publishes a best-effort D3D11 back-buffer image to WPF. WPF reads this mapping and remains the sole writer of `perception.v1`; Python reads only `perception.v1`.
+The v1.1 prototype publishes a best-effort D3D11 back-buffer image from the native plugin to WPF. WPF reads this mapping and remains the sole writer of `perception.v1`. Python reads only `perception.v1`. (Edited by: OpenAI-Codex)
 
 ## Mapping and snapshot
 
@@ -11,7 +11,7 @@ The mapping is `Local\ETS2AP_GameFrame_v1`, with a single-writer semaphore named
 |---:|---:|---|---|---|---|
 | 0 | 4 | magic | byte[4] | — | ASCII `E2GF` |
 | 4 | 2 | version_major | uint16 | — | 1 |
-| 6 | 2 | version_minor | uint16 | — | 0 |
+| 6 | 2 | version_minor | uint16 | — | 1 |
 | 8 | 4 | header_size | uint32 | bytes | 64 |
 | 12 | 4 | flags | uint32 | bitmask | Bit 0 is `FRAME_VALID`; all other bits are zero |
 | 16 | 8 | sequence | uint64 | count | Nonzero even for a stable frame; odd while writing |
@@ -20,12 +20,15 @@ The mapping is `Local\ETS2AP_GameFrame_v1`, with a single-writer semaphore named
 | 34 | 2 | height | uint16 | pixels | 90 |
 | 36 | 4 | pixel_format | uint32 | enum | 1 = tightly packed RGB24 |
 | 40 | 4 | payload_size | uint32 | bytes | 43,200 |
-| 44 | 20 | reserved | byte[20] | — | All zero |
+| 44 | 4 | process_id | uint32 | PID | Producing game process, nonzero |
+| 48 | 16 | reserved | byte[16] | — | All zero |
 | 64 | 43,200 | pixels | byte[43,200] | RGB bytes | Each channel is 0–255 |
 
 **Implementation note:** For a valid frame, the producer obtains the QPC timestamp before scheduling the GPU copy. It is a conservative lower bound for the source frame's GPU-copy timing, not the exact time pixel copying completed. The timestamp alone does not establish focus, the image contents, or when the underlying pixels were rendered. (Edited by: OpenAI-Codex_Source_Code)
 
-Consumers accept only v1.0 packets with `FRAME_VALID`, known dimensions and pixel format, zero reserved bytes, a stable sequence, and a timestamp no older than 150 ms. A consumer may reuse the same stable snapshot until it becomes stale, but must reject any sequence or timestamp decrease. A missing or invalid mapping, a stale frame, an unknown flag, a future timestamp, or malformed header means no frame is available. Consumers must not assume a fixed publication rate.
+WPF accepts v1.1 packets with `FRAME_VALID`, the selected game process ID, known dimensions and pixel format, zero reserved bytes, a stable sequence, and a timestamp no older than 150 ms. A consumer may reuse the same stable snapshot until it becomes stale, but must reject any sequence or timestamp decrease. A missing or invalid mapping, a stale frame, an unknown flag, a future timestamp, or a malformed header makes the native frame unavailable. Consumers must not assume a fixed publication rate.
+
+The v1.0 header reserved bytes 44–63. WPF falls back to foreground window capture when an old connector omits the process ID. A v1.0 desktop also uses its existing fallback when it encounters v1.1. The process ID correlates frames from cooperating game instances. The physical-input pipe verifies its peer independently.
 
 The WPF reader retains the highest accepted source timestamp for its lifetime, including across a closed and reopened mapping. A new mapping may restart its sequence, but a source timestamp earlier than that retained value is rejected. (Edited by: OpenAI-Codex_Source_Code)
 

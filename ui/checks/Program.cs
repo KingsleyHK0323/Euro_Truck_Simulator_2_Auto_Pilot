@@ -1,6 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex
 using System.Collections;
 using System.Buffers.Binary;
 using System.Diagnostics;
@@ -85,6 +86,7 @@ internal static class Program
             ("Driver-assist session authorization", DriverAssistSessionChecks.Run),
             ("Windows canonical peer paths", CheckWindowsCanonicalPeerPaths),
             ("Perception frame protocol", CheckPerceptionFrameProtocol),
+            ("Capture follows the connected game window", CheckCaptureGameWindow),
             ("Bundled Python service launch and restart policy", CheckPythonServiceLaunchConfiguration),
             ("Connector release metadata", CheckConnectorReleaseMetadata),
             ("Connector release download", CheckConnectorReleaseDownload),
@@ -239,6 +241,27 @@ internal static class Program
             "A key without Ctrl unexpectedly navigated.");
         Require(NavigationState.FromShortcut(Key.D5, ModifierKeys.Control) is null,
             "An unassigned shortcut unexpectedly navigated.");
+    }
+
+    private static void CheckCaptureGameWindow()
+    {
+        static nint GameMainWindow(int pid) => pid switch { 41 => 541, 42 => 542, _ => 0 };
+        static (nint Window, int ProcessId, bool Focused) Select(int verified, nint foreground, uint owner) =>
+            PerceptionCaptureService.SelectGameWindow(verified, foreground, owner, GameMainWindow);
+
+        Require(Select(42, 542, 42) == ((nint)542, 42, true), "Capture the connected foreground game.");
+        Require(Select(42, 541, 41) == ((nint)542, 42, false), "Keep the connected game when another game takes focus.");
+        Require(Select(42, 0, 0) == ((nint)542, 42, false), "A missing foreground window cannot confirm focus.");
+        Require(!Select(42, 542, 41).Focused, "The window and its observed owner must agree.");
+        Require(Select(99, 541, 41).Window == 0, "Do not substitute another game while its connected peer has no window.");
+        Require(Select(0, 541, 41) == ((nint)541, 41, true), "Allow foreground capture before connecting.");
+        Require(Select(0, 777, 41).Window == 0, "An auxiliary window cannot stand in for the game main window.");
+        Require(Select(0, 888, 88).Window == 0, "An unrelated foreground process has no game window.");
+        Require(Select(0, 542, 0).Window == 0, "An unknown foreground owner cannot select the game.");
+        Require(!PerceptionCaptureService.MatchesForegroundProcess(42, 41) &&
+            PerceptionCaptureService.MatchesForegroundProcess(0, 41) &&
+            !PerceptionCaptureService.MatchesForegroundProcess(0, uint.MaxValue),
+            "Setup may discover the foreground game before connecting and must follow its verified peer afterward.");
     }
 
     private static void CheckPerceptionFrameProtocol()

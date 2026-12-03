@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex
 #include "ets2ap/plugin/gameframe_capture.h"
 
 #include <Aclapi.h>
@@ -25,7 +26,7 @@ constexpr wchar_t kProbeClassName[] = L"ETS2AP_GameFrameProbe_v1";
 constexpr wchar_t kMappingName[] = L"Local\\ETS2AP_GameFrame_v1";
 constexpr wchar_t kWriterSemaphoreName[] = L"Local\\ETS2AP_GameFrame_v1.writer";
 constexpr std::uint16_t kVersionMajor = 1;
-constexpr std::uint16_t kVersionMinor = 0;
+constexpr std::uint16_t kVersionMinor = 1;
 constexpr std::uint32_t kHeaderSize = 64;
 constexpr std::uint32_t kFrameValid = 1U;
 constexpr std::uint16_t kWidth = 160;
@@ -50,7 +51,8 @@ struct GameFrameHeader {
     std::uint16_t height;
     std::uint32_t pixel_format;
     std::uint32_t payload_size;
-    std::uint8_t reserved[20];
+    std::uint32_t process_id;
+    std::uint8_t reserved[16];
 };
 
 struct GameFramePacket {
@@ -62,6 +64,7 @@ struct GameFramePacket {
 static_assert(sizeof(GameFrameHeader) == kHeaderSize);
 static_assert(offsetof(GameFrameHeader, sequence) == 16);
 static_assert(offsetof(GameFrameHeader, timestamp_ns) == 24);
+static_assert(offsetof(GameFrameHeader, process_id) == 44);
 static_assert(sizeof(GameFramePacket) == kPacketSize);
 
 using PresentFunction = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
@@ -218,6 +221,7 @@ public:
         packet.header.height = kHeight;
         packet.header.pixel_format = kPixelFormatRgb24;
         packet.header.payload_size = kPixelBytes;
+        packet.header.process_id = GetCurrentProcessId();
         if (valid) std::memcpy(packet.pixels.data(), pixels, kPixelBytes);
 
         auto* bytes = static_cast<std::byte*>(view_);

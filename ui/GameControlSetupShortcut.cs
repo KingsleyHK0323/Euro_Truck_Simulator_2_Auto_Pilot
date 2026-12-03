@@ -302,6 +302,7 @@ public partial class MainWindow
             GameControlSetupPhase phase = prompt.Phase;
             bool StillCurrent() => !_isClosing && panel.IsVisible && prompt.IsVisible(true) &&
                 prompt.Phase == phase && prompt.MatchesGame(instance) && GetForegroundWindow() == gameWindow &&
+                MatchesSetupProcess(gamePid) &&
                 ReferenceEquals(status, _latestStatus) && ReferenceEquals(service, _service) &&
                 _uiEpoch == epoch && _uiGeneration == generation && _uiSequence == sequence && !_tokenFault && !_generationClosed &&
                 !_statusExpired && _serviceLaunchReady && service is not null && service.IsLive(epoch, generation) &&
@@ -463,13 +464,16 @@ public partial class MainWindow
         return 3; // MA_NOACTIVATE: deliver the click without activating the panel.
     }
 
+    private bool MatchesSetupProcess(uint pid) =>
+        PerceptionCaptureService.MatchesForegroundProcess(_perceptionCapture?.VerifiedGameProcessId ?? 0, pid);
+
     private bool TryGetSetupGame(out nint hwnd, out long instance, out uint pid)
     {
         hwnd = GetForegroundWindow();
         instance = 0;
         pid = 0;
         if (hwnd == 0 || string.IsNullOrWhiteSpace(_preferences.GameFolder) ||
-            GetWindowThreadProcessId(hwnd, out pid) == 0 || pid == 0 || pid > int.MaxValue)
+            GetWindowThreadProcessId(hwnd, out pid) == 0 || !MatchesSetupProcess(pid))
             return false;
         try
         {

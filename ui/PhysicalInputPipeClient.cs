@@ -1,6 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_driver_authorization
+// Edited by: OpenAI-Codex
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -25,9 +26,11 @@ internal sealed class PhysicalInputPipeClient : IDisposable
     private long _observedConnection;
     private int _verifiedGamePid;
     private bool _disposed;
+    internal int VerifiedGameProcessId => Volatile.Read(ref _verifiedGamePid);
+
     internal bool OwnsGameWindow(nint window)
     {
-        int verified = Volatile.Read(ref _verifiedGamePid);
+        int verified = VerifiedGameProcessId;
         return verified > 0 && window != 0 && GetWindowThreadProcessId(window, out uint pid) != 0 &&
             pid == (uint)verified;
     }
@@ -131,20 +134,16 @@ internal sealed class PhysicalInputPipeClient : IDisposable
                 UnauthorizedAccessException or InvalidOperationException or
                 OperationCanceledException or OverflowException)
             {
-                if (connection != 0)
-                {
-                    _session.Disconnect(connection);
-                    connection = 0;
-                }
-                if (cancellation.IsCancellationRequested) break;
-                try { await Task.Delay(500, cancellation); }
-                catch (OperationCanceledException) { break; }
+                // Retire the failed connection before waiting to retry.
             }
             finally
             {
                 Volatile.Write(ref _verifiedGamePid, 0);
                 if (connection != 0) _session.Disconnect(connection);
             }
+            if (cancellation.IsCancellationRequested) break;
+            try { await Task.Delay(500, cancellation); }
+            catch (OperationCanceledException) { break; }
         }
     }
 

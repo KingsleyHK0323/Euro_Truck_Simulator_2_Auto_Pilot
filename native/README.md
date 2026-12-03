@@ -1,6 +1,8 @@
 <!-- Edited by: OpenAI-Codex (OpenAI-Codex_Responsible: Source_Code) -->
 # Native modules
 
+The D3D11 frame publisher includes its game process ID in the v1.1 frame header. The desktop uses this ID to match pixels to the selected game window. (Edited by: OpenAI-Codex)
+
 The keyboard sampler treats an all-zero `GetAsyncKeyState` scan as indeterminate because Windows also returns zero for some call failures. Only a high-order key-down bit proves an observable keyboard state; the low-order recently-pressed bit is ignored as unreliable.
 
 This directory contains the Windows x64 telemetry writer, production SCS semantic input-device registration, and a best-effort D3D11 game-frame publisher. `telemetry_core` owns the telemetry IPC layout, conversions, validity groups, seqlock, and shared mapping. `plugin` connects SCS Telemetry SDK callbacks to that core and builds `ets2ap_plugin.dll`; its semantic input device exposes `steering`, `aforward`, and `abackward` mixes without a player-side binding screen. The Present capture prototype publishes a separate read-only-for-WPF `gameframe.v1` mapping; see [its contract](../shared/ipc/gameframe.v1.md) for capture limits and fallback behavior.

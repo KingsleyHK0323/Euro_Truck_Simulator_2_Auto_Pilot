@@ -2,6 +2,7 @@
 // Edited by: OpenAI-Codex_Source_Code
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_driver_authorization
+// Edited by: OpenAI-Codex
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -41,6 +42,7 @@ internal sealed class PerceptionCaptureService : IDisposable
     private bool _lastXInputPollFailed;
     private bool _rawInputRegistered;
     internal LocalInputObservation LocalInputs { get; } = new();
+    internal int VerifiedGameProcessId => _inputPipe.VerifiedGameProcessId;
     private bool _unclassifiedHidObserved;
     private bool _disposed;
 
@@ -99,10 +101,10 @@ internal sealed class PerceptionCaptureService : IDisposable
             LocalInputs.Reset();
             return;
         }
-        nint gameWindow = FindGameWindow(out bool focused);
+        var (gameWindow, gamePid, focused) = FindGameWindow();
         byte[] rgb = new byte[Rgb24Bytes];
         bool frameValid = focused && gameWindow != 0 &&
-            (_gameFrameReader.TryRead(rgb, now) || TryCapture(gameWindow, rgb));
+            (_gameFrameReader.TryRead(rgb, now, gamePid) || TryCapture(gameWindow, rgb));
         // A failed read clears this value; an unfocused tick must not reuse an earlier one.
         ulong? nativeSourceTimestamp = focused && gameWindow != 0 && frameValid
             ? _gameFrameReader.LastSourceTimestampNs : null;
@@ -263,25 +265,44 @@ internal sealed class PerceptionCaptureService : IDisposable
         return poll;
     }
 
-    private static nint FindGameWindow(out bool focused)
+    private (nint Window, int ProcessId, bool Focused) FindGameWindow()
     {
-        focused = false;
+        nint foreground = GetForegroundWindow();
+        uint foregroundPid = 0;
+        if (foreground != 0 && GetWindowThreadProcessId(foreground, out foregroundPid) == 0)
+            foregroundPid = 0;
+        return SelectGameWindow(VerifiedGameProcessId, foreground, foregroundPid, GetGameMainWindow);
+    }
+
+    internal static bool MatchesForegroundProcess(int verifiedPid, uint foregroundPid) =>
+        foregroundPid is > 0 and <= int.MaxValue && (verifiedPid == 0 || foregroundPid == (uint)verifiedPid);
+
+    internal static (nint Window, int ProcessId, bool Focused) SelectGameWindow(
+        int verifiedPid, nint foreground, uint foregroundPid, Func<int, nint> getGameMainWindow)
+    {
+        int candidatePid = verifiedPid;
+        if (candidatePid == 0 && foreground != 0 && foregroundPid <= int.MaxValue)
+            candidatePid = (int)foregroundPid;
+        if (candidatePid <= 0) return default;
+        nint window = getGameMainWindow(candidatePid);
+        if (window == 0) return default;
+        bool focused = window == foreground && MatchesForegroundProcess(verifiedPid, foregroundPid);
+        return verifiedPid > 0 || focused ? (window, candidatePid, focused) : default;
+    }
+
+    private static nint GetGameMainWindow(int processId)
+    {
         try
         {
-            foreach (Process process in Process.GetProcessesByName("eurotrucks2"))
-            {
-                using (process)
-                {
-                    nint window = process.MainWindowHandle;
-                    if (window == 0) continue;
-                    if (GetForegroundWindow() == window) focused = true;
-                    return window;
-                }
-            }
+            using Process process = Process.GetProcessById(processId);
+            return string.Equals(process.ProcessName, "eurotrucks2", StringComparison.OrdinalIgnoreCase)
+                ? process.MainWindowHandle : 0;
         }
-        catch (InvalidOperationException) { }
-        catch (System.ComponentModel.Win32Exception) { }
-        return nint.Zero;
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or
+            System.ComponentModel.Win32Exception)
+        {
+            return 0;
+        }
     }
 
     private static bool IsGameWindow(nint foreground)

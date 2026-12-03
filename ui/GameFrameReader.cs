@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex
 using System.Buffers.Binary;
 using System.IO;
 using System.IO.MemoryMappedFiles;
@@ -29,10 +30,10 @@ internal sealed class GameFrameReader : IDisposable
 
     internal ulong? LastSourceTimestampNs { get; private set; }
 
-    internal bool TryRead(byte[] rgb, ulong nowNs)
+    internal bool TryRead(byte[] rgb, ulong nowNs, int gameProcessId)
     {
         LastSourceTimestampNs = null;
-        if (rgb.Length != PixelBytes || nowNs == 0) return false;
+        if (rgb.Length != PixelBytes || nowNs == 0 || gameProcessId <= 0) return false;
         if (_view is null && !TryOpen(nowNs)) return false;
 
         try
@@ -50,14 +51,15 @@ internal sealed class GameFrameReader : IDisposable
                 BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(16, 8)) != firstSequence ||
                 !packet.Slice(0, 4).SequenceEqual("E2GF"u8) ||
                 BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(4, 2)) != 1 ||
-                BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(6, 2)) != 0 ||
+                BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(6, 2)) != 1 ||
                 BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(8, 4)) != HeaderSize ||
                 BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(12, 4)) != FrameValid ||
                 BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(32, 2)) != Width ||
                 BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(34, 2)) != Height ||
                 BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(36, 4)) != 1 ||
                 BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(40, 4)) != PixelBytes ||
-                packet.Slice(44, 20).IndexOfAnyExcept((byte)0) >= 0)
+                BinaryPrimitives.ReadUInt32LittleEndian(packet.Slice(44, 4)) != (uint)gameProcessId ||
+                packet.Slice(48, 16).IndexOfAnyExcept((byte)0) >= 0)
                 return false;
 
             ulong timestampNs = BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(24, 8));

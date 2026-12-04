@@ -4,7 +4,7 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
-- Preserve an upper-center detail image from the same game capture to improve distant red-light warnings. On 41 withheld ETS2 screenshots, the two image sizes together detected four of ten visible reds and produced no warnings on the other 31 images. The base image alone missed all ten. Driving assist remains unavailable. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+- Preserve an upper-center detail image from the same game capture to improve distant red-light warnings. On 56 withheld ETS2 screenshots, the two image sizes together detected five of 15 visible reds and produced no warnings on the other 41 images. The base image alone missed all 15. Driving assist remains unavailable. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
 
 - Compare the camera lane in a saved scene with nearby road geometry from the optional ETS2LA Visualization Sockets feed. Capture map updates from one local connection and replay them offline. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
 

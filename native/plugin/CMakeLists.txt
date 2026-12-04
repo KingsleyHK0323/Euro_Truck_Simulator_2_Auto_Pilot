@@ -18,3 +18,4 @@ add_test(NAME plugin_tests COMMAND ets2ap_plugin_tests)
 target_sources(ets2ap_plugin_tests PRIVATE tests/physical_input_v2_compile_tests.cpp)
 # Edited by: OpenAI-Codex_native_readiness
 target_sources(ets2ap_plugin_tests PRIVATE tests/neutralization_frame_tests.cpp)
+target_sources(ets2ap_plugin_tests PRIVATE tests/gameframe_signal_detail_tests.cpp)

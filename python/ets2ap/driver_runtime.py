@@ -4,6 +4,7 @@ Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_perception
 Edited by: OpenAI-Codex_Source_Code
 Edited by: OpenAI-Codex
+Edited by: OpenAI-Codex_traffic_reader
 """
 
 from __future__ import annotations
@@ -17,11 +18,11 @@ from typing import Literal
 from .driver_control import (DriverCommand, DriverInputs, MAX_TELEMETRY_AGE_S,
                              MIN_LANE_CONFIDENCE, compute_driver_command)
 from .lane_perception import detect_front_clear, detect_lane
-from .perception_protocol import FrameFlags, PerceptionFrame
+from .perception_protocol import FrameFlags, PerceptionFrame, SIGNAL_DETAIL_BYTES
 from .perception_protocol import MAX_FRAME_AGE_NS, MAX_FRAME_TELEMETRY_SKEW_NS
 from .game_traffic import GameTrafficReader
 from .game_signals import GameSignalReader
-from .signal_perception import detect_red_signal
+from .signal_perception import detect_detail_red, detect_red_signal
 from .telemetry import TelemetrySummary
 from .control_protocol import SafetyFlags
 
@@ -137,8 +138,12 @@ class DriverAssistRuntime:
                     abs(frame.timestamp_ns - telemetry.snapshot_timestamp_ns) <= MAX_FRAME_TELEMETRY_SKEW_NS)
         if self._signal_reader is not None and not can_pair:
             self._signal_reader.reset()
-        image_red = (timing_failure != "PERCEPTION_UNAVAILABLE" and frame.frame_valid and frame.game_focused and
-                     detect_red_signal(frame.rgb, width=160, height=90) is True)
+        image_red = False
+        if timing_failure != "PERCEPTION_UNAVAILABLE" and frame.frame_valid and frame.game_focused:
+            image_red = detect_red_signal(frame.rgb, width=160, height=90) is True
+            detail = frame.signal_detail
+            if not image_red and isinstance(detail, bytes) and len(detail) == SIGNAL_DETAIL_BYTES:
+                image_red = detect_detail_red(detail) is True
         if timing_failure is not None:
             neutral = self._untrusted_tick(frame, timing_failure)
             if image_red:

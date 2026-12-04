@@ -22,7 +22,7 @@ from ets2ap.game_signals import GameSignalReader
 from ets2ap.game_traffic import GameTrafficReader
 from ets2ap.perception import PerceptionReader
 from ets2ap.perception_protocol import (
-    HEIGHT, MAX_FRAME_AGE_NS, MAX_FRAME_TELEMETRY_SKEW_NS, PIXEL_BYTES, WIDTH, PerceptionFrame,
+    HEIGHT, MAX_FRAME_AGE_NS, MAX_FRAME_TELEMETRY_SKEW_NS, PIXEL_BYTES, SIGNAL_DETAIL_BYTES, WIDTH, PerceptionFrame,
 )
 from ets2ap.telemetry import TelemetryReader, TelemetrySummary
 
@@ -53,13 +53,15 @@ def _scene_metadata(frame: PerceptionFrame, telemetry: TelemetrySummary | None, 
     }
 
 
-def _save_scene(target: Path, rgb: bytes, metadata: dict) -> None:
+def _save_scene(target: Path, rgb: bytes, metadata: dict, *, signal_detail: bytes | None = None) -> None:
     # Publish the closed archive on the same filesystem without replacing another capture.
     with TemporaryDirectory(dir=target.parent, prefix=".ets2ap-scene-") as staging:
         archive = Path(staging) / "scene.zip"
         with ZipFile(archive, "x") as output:
             output.writestr("frame.rgb", rgb)
             output.writestr("metadata.json", json.dumps(metadata, allow_nan=False, indent=2))
+            if signal_detail is not None:
+                output.writestr("signal-detail.rgb", signal_detail)
         if os.name == "nt":
             archive.rename(target)  # Windows rename rejects an existing destination.
         else:
@@ -127,14 +129,15 @@ def _game_observations(sources, frame_ns: int, telemetry: TelemetrySummary, now_
     return observations
 
 
-def capture(reader, target, timeout_s=10, *, telemetry_reader=None, traffic_reader=None, signal_reader=None):
+def capture(reader, target, timeout_s=10, *, telemetry_reader=None, traffic_reader=None, signal_reader=None,
+            with_signal_detail=False):
     sources = []
     if traffic_reader is not None:
         sources.append(("traffic", "possible_vehicle_ahead", traffic_reader.possible_vehicle_ahead))
     if signal_reader is not None:
         sources.append(("signals", "possible_red_ahead", signal_reader.possible_red_ahead))
-    if sources and telemetry_reader is None:
-        raise ValueError("game observations require scene capture")
+    if (sources or with_signal_detail) and telemetry_reader is None:
+        raise ValueError("optional scene observations require scene capture")
     deadline = time.monotonic() + timeout_s
     outstanding = {}
     while time.monotonic() < deadline:
@@ -162,7 +165,9 @@ def capture(reader, target, timeout_s=10, *, telemetry_reader=None, traffic_read
             if metadata is not None:
                 if time.monotonic() >= deadline:
                     break
-                _save_scene(target, frame.rgb, metadata)
+                detail = frame.signal_detail if with_signal_detail else None
+                _save_scene(target, frame.rgb, metadata, signal_detail=(
+                    detail if type(detail) is bytes and len(detail) == SIGNAL_DETAIL_BYTES else None))
                 return frame.sequence
         time.sleep(0.05)
     if telemetry_reader is not None:
@@ -179,14 +184,17 @@ def main(argv=None):
                         help="include an optional forward-traffic warning in a scene ZIP")
     parser.add_argument("--with-signals", action="store_true",
                         help="include an optional game red-light warning in a scene ZIP")
+    parser.add_argument("--with-signal-detail", action="store_true",
+                        help="include the same frame's 768x320 RGB24 signal crop when available")
     args = parser.parse_args(argv)
-    if (args.with_traffic or args.with_signals) and not args.scene:
-        parser.error("game warning options require --scene")
+    if (args.with_traffic or args.with_signals or args.with_signal_detail) and not args.scene:
+        parser.error("scene options require --scene")
     try:
         sequence = capture(PerceptionReader(), args.output,
                            telemetry_reader=TelemetryReader() if args.scene else None,
                            traffic_reader=GameTrafficReader() if args.with_traffic else None,
-                           signal_reader=GameSignalReader() if args.with_signals else None)
+                           signal_reader=GameSignalReader() if args.with_signals else None,
+                           with_signal_detail=args.with_signal_detail)
     except OSError as error:
         parser.exit(1, f"{error}\n")
     print(f"Saved perception frame {sequence} to {args.output}")

@@ -1,6 +1,8 @@
 <!-- Edited by: OpenAI-Codex (OpenAI-Codex_Responsible: Source_Code) -->
 # Native modules
 
+On a back buffer at least 1280 × 720, the frame publisher samples a 768 × 320 upper-center RGB crop from the same mapped pixels as the 160 × 90 image. Both images share one capture timestamp and one publication. The desktop can read the base image from an older connector. [Signal detail layout](../shared/ipc/perception.v1.md#optional-signal-detail).
+
 The D3D11 frame publisher includes its game process ID in the v1.1 frame header. The desktop uses this ID to match pixels to the selected game window. (Edited by: OpenAI-Codex)
 
 The keyboard sampler treats an all-zero `GetAsyncKeyState` scan as indeterminate because Windows also returns zero for some call failures. Only a high-order key-down bit proves an observable keyboard state; the low-order recently-pressed bit is ignored as unreliable.

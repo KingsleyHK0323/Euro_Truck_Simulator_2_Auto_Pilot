@@ -4,6 +4,8 @@
 <!-- Edited by: OpenAI-Codex_Source_Code -->
 # Desktop UI preview
 
+The desktop can forward a 768 × 320 upper-center signal crop with the game's 160 × 90 image. It first tries the connector for the selected game process. For foreground GDI capture between 1280 × 720 and 3840 × 2160 inclusive on both axes, it can sample both images from one screen copy using nearest pixel centers. The older small GDI path uses Windows stretch filtering, so the two paths can yield different base pixels. Capture timing, overlays and fullscreen behavior still require a game check. [Image mapping](../shared/ipc/perception.v1.md#optional-signal-detail). (Edited by: OpenAI-Codex)
+
 The desktop checks the original frame and telemetry timestamps before requesting or confirming driving assist. The frame must be within 150 ms and telemetry within 250 ms. Both checks include the time in transit since the service reported each age. Older services can still display status when they omit the frame timestamp. (Edited by: OpenAI-Codex)
 
 With a v1.3 connection, the front-obstacle field can warn of a possible vehicle ahead from optional game traffic data. It also identifies when the camera reports an obstruction. The desktop rechecks the paired telemetry and focused frame when it displays or copies the warning. Their timestamps must be within 50 ms of each other. The game traffic source has no independently verified sample time or game process ID. A missing warning does not establish that the road is clear. A traffic warning blocks a driving assist request or confirmation even if the same report marks the road clear.

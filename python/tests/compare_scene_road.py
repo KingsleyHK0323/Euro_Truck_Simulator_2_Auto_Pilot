@@ -11,7 +11,6 @@ Edited by: OpenAI-Codex_road_reference
 
 import argparse
 from dataclasses import dataclass
-import io
 import json
 import math
 from pathlib import Path
@@ -21,8 +20,8 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile
 _TOOLS = Path(__file__).resolve().parent
 sys.path[:0] = [str(_TOOLS.parent), str(_TOOLS)]
 from ets2ap.lane_perception import detect_front_clear, detect_lane
-from ets2ap.perception_protocol import HEIGHT, MAX_FRAME_TELEMETRY_SKEW_NS, PIXEL_BYTES, WIDTH
-from ets2ap.signal_perception import detect_red_signal
+from ets2ap.perception_protocol import HEIGHT, MAX_FRAME_TELEMETRY_SKEW_NS, PIXEL_BYTES, SIGNAL_DETAIL_BYTES, WIDTH
+from ets2ap.signal_perception import detect_detail_red, detect_red_signal
 from ets2ap.telemetry import WorldPlacement
 from scene_map_road import map_road
 
@@ -31,7 +30,7 @@ from scene_map_road import map_road
 MAX_CROSS_TRACK_M = 1.5
 MAX_ELEVATION_ERROR_M = 1.5
 MAX_HEADING_ERROR = math.radians(30)
-MAX_ARCHIVE_BYTES = 64 * 1024
+MAX_ARCHIVE_BYTES = 64 * 1024 + SIGNAL_DETAIL_BYTES
 MAX_REFERENCE_SCENES = 128
 
 
@@ -44,6 +43,7 @@ class Scene:
     pose: WorldPlacement
     traffic_warning: bool | None = None
     signal_warning: bool | None = None
+    signal_detail: bytes | None = None
 
 
 def _timestamp(value: str) -> int:
@@ -71,23 +71,38 @@ def _game_warning(record, field: str, moving_backward, frame_ns: int, snapshot_n
     return None
 
 
-def read_scene(path: Path) -> Scene:
+def _image_member(archive, name, keep):
+    with archive.open(name) as source:
+        if keep:
+            return source.read()
+        # ZipExtFile verifies the CRC at EOF. Reference passes only retain poses.
+        while source.read(32 * 1024):
+            pass
+    return None
+
+
+def read_scene(path: Path, *, reference=False) -> Scene:
     """Read bounded, stored members produced by sample_game_frame.py --scene."""
     with path.open("rb") as stream:
-        raw = stream.read(MAX_ARCHIVE_BYTES + 1)
-    if len(raw) > MAX_ARCHIVE_BYTES:
-        raise ValueError("scene archive exceeds size limit")
-    with ZipFile(io.BytesIO(raw)) as archive:
-        entries = archive.infolist()
-        if (sorted(item.filename for item in entries) != ["frame.rgb", "metadata.json"] or
-                any(item.compress_type != ZIP_STORED or item.flag_bits & 1 for item in entries) or
-                archive.getinfo("frame.rgb").file_size != PIXEL_BYTES or
-                not 0 < archive.getinfo("metadata.json").file_size <= 8192):
-            raise ValueError("invalid scene archive members")
-        rgb = archive.read("frame.rgb")
-        data = json.loads(archive.read("metadata.json"))
-    if len(rgb) != PIXEL_BYTES:
-        raise ValueError("incomplete RGB24 frame")
+        if stream.seek(0, 2) > MAX_ARCHIVE_BYTES:
+            raise ValueError("scene archive exceeds size limit")
+        with ZipFile(stream) as archive:
+            entries = archive.infolist()
+            names = sorted(item.filename for item in entries)
+            base = ["frame.rgb", "metadata.json"]
+            if (names not in (base, base + ["signal-detail.rgb"])
+                    or any(item.compress_type != ZIP_STORED or item.flag_bits & 1 or
+                           item.compress_size != item.file_size for item in entries)
+                    or archive.getinfo("frame.rgb").file_size != PIXEL_BYTES
+                    or not 0 < archive.getinfo("metadata.json").file_size <= 8192):
+                raise ValueError("invalid scene archive members")
+            detail = None
+            if "signal-detail.rgb" in names:
+                if archive.getinfo("signal-detail.rgb").file_size != SIGNAL_DETAIL_BYTES:
+                    raise ValueError("invalid signal-detail.rgb size")
+                detail = _image_member(archive, "signal-detail.rgb", not reference)
+            rgb = _image_member(archive, "frame.rgb", not reference)
+            data = json.loads(archive.read("metadata.json"))
     frame, telemetry = data["frame"], data["telemetry"]
     if (data["format"] != "ets2ap-scene-v1" or data["clock"] != "same-boot QPC nanoseconds" or
             data["same_game_process_verified"] is not False or telemetry["placement_observed_ns"] is not None or
@@ -107,7 +122,7 @@ def read_scene(path: Path) -> Scene:
     backward = telemetry.get("moving_backward")
     traffic = _game_warning(data.get("traffic"), "possible_vehicle_ahead", backward, frame_ns, snapshot_ns)
     signal = _game_warning(data.get("signals"), "possible_red_ahead", backward, frame_ns, snapshot_ns)
-    return Scene(rgb, frame["sequence"], frame_ns, snapshot_ns, pose, traffic, signal)
+    return Scene(rgb or b"", frame["sequence"], frame_ns, snapshot_ns, pose, traffic, signal, detail)
 
 
 def _unknown(reason: str) -> dict:
@@ -174,7 +189,9 @@ def compare(scene: Scene, references: list[Scene]) -> dict:
     lane = detect_lane(scene.rgb, width=WIDTH, height=HEIGHT)
     visual_clear = detect_front_clear(scene.rgb, width=WIDTH, height=HEIGHT, lane_confidence=lane.confidence,
                                       lane_center_x=lane.center_x, lane=lane)
-    image_red = detect_red_signal(scene.rgb, width=WIDTH, height=HEIGHT)
+    base_red = detect_red_signal(scene.rgb, width=WIDTH, height=HEIGHT)
+    detail_red = detect_detail_red(scene.signal_detail) if scene.signal_detail is not None else None
+    image_red = True if base_red is True or detail_red is True else None
     track = reference_direction(scene, references)
     observations = []
     if lane.heading_rad is not None:
@@ -190,6 +207,8 @@ def compare(scene: Scene, references: list[Scene]) -> dict:
                       "unverified_game_vehicle_ahead": scene.traffic_warning},
         "signals": {"evidence": _evidence(image_red is True, scene.signal_warning),
                     "image_possible_red": True if image_red is True else None,
+                    "base_image_possible_red": base_red, "detail_image_possible_red": detail_red,
+                    "detail_image_available": scene.signal_detail is not None,
                     "unverified_game_red_ahead": scene.signal_warning,
                     "same_signal_and_lane_verified": False},
         "reference_track": track,
@@ -210,7 +229,7 @@ def main(argv=None) -> None:
         parser.error(f"omit the reference scenes or supply 2 to {MAX_REFERENCE_SCENES}")
     try:
         scene = read_scene(args.target)
-        report = compare(scene, [read_scene(path) for path in args.reference])
+        report = compare(scene, [read_scene(path, reference=True) for path in args.reference])
     except (OSError, ValueError, KeyError, TypeError, BadZipFile, OverflowError, RecursionError) as error:
         parser.exit(2, f"Invalid scene input: {error}\n")
     if args.map_stream is not None:

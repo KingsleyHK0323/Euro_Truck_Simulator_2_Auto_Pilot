@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex
 using System.Buffers.Binary;
 using System.IO;
@@ -20,6 +21,7 @@ internal sealed class GameFrameReader : IDisposable
     private const ulong RetryIntervalNs = 1_000_000_000;
     private const uint FrameValid = 1;
     private readonly byte[] _snapshot = new byte[PacketSize];
+    private readonly byte[] _detailHeader = new byte[SignalDetailFrame.HeaderSize];
     private MemoryMappedFile? _mapping;
     private MemoryMappedViewAccessor? _view;
     private ulong _retryAfterNs;
@@ -30,9 +32,13 @@ internal sealed class GameFrameReader : IDisposable
 
     internal ulong? LastSourceTimestampNs { get; private set; }
 
-    internal bool TryRead(byte[] rgb, ulong nowNs, int gameProcessId)
+    internal bool TryRead(byte[] rgb, ulong nowNs, int gameProcessId) =>
+        TryRead(rgb, nowNs, gameProcessId, null, out _);
+
+    internal bool TryRead(byte[] rgb, ulong nowNs, int gameProcessId, byte[]? detail, out bool detailValid)
     {
         LastSourceTimestampNs = null;
+        detailValid = false;
         if (rgb.Length != PixelBytes || nowNs == 0 || gameProcessId <= 0) return false;
         if (_view is null && !TryOpen(nowNs)) return false;
 
@@ -44,11 +50,8 @@ internal sealed class GameFrameReader : IDisposable
             Thread.MemoryBarrier();
             if (view.ReadArray(0, _snapshot, 0, _snapshot.Length) != _snapshot.Length)
                 return false;
-            Thread.MemoryBarrier();
-            ulong secondSequence = view.ReadUInt64(16);
             ReadOnlySpan<byte> packet = _snapshot;
-            if (firstSequence != secondSequence ||
-                BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(16, 8)) != firstSequence ||
+            if (BinaryPrimitives.ReadUInt64LittleEndian(packet.Slice(16, 8)) != firstSequence ||
                 !packet.Slice(0, 4).SequenceEqual("E2GF"u8) ||
                 BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(4, 2)) != 1 ||
                 BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(6, 2)) != 1 ||
@@ -70,11 +73,19 @@ internal sealed class GameFrameReader : IDisposable
             if (firstSequence == _lastSequence && timestampNs != _lastTimestampNs)
                 return false;
             if (timestampNs < _sourceTimestampHighWaterNs) return false;
+            bool hasDetail = detail?.Length == SignalDetailFrame.PixelBytes &&
+                view.Capacity >= SignalDetailFrame.MappingSize &&
+                view.ReadArray(SignalDetailFrame.Offset, _detailHeader, 0, _detailHeader.Length) == _detailHeader.Length &&
+                SignalDetailFrame.Matches(_detailHeader, firstSequence, timestampNs) &&
+                view.ReadArray(SignalDetailFrame.Offset + SignalDetailFrame.HeaderSize, detail, 0, detail.Length) == detail.Length;
+            Thread.MemoryBarrier();
+            if (view.ReadUInt64(16) != firstSequence) return false;
             packet.Slice(HeaderSize, PixelBytes).CopyTo(rgb);
             _lastSequence = firstSequence;
             _lastTimestampNs = timestampNs;
             _sourceTimestampHighWaterNs = timestampNs;
             LastSourceTimestampNs = timestampNs;
+            detailValid = hasDetail;
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -92,7 +103,7 @@ internal sealed class GameFrameReader : IDisposable
         try
         {
             _mapping = MemoryMappedFile.OpenExisting(MappingName, MemoryMappedFileRights.Read);
-            _view = _mapping.CreateViewAccessor(0, PacketSize, MemoryMappedFileAccess.Read);
+            _view = SignalDetailFrame.OpenView(_mapping, MemoryMappedFileAccess.Read);
             _retryAfterNs = 0;
             return true;
         }

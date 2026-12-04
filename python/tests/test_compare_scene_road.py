@@ -12,11 +12,12 @@ import math
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
+import warnings
 from zipfile import ZipFile
 
-from compare_scene_road import MAX_ARCHIVE_BYTES, Scene, compare, main, reference_direction
+from compare_scene_road import MAX_ARCHIVE_BYTES, Scene, compare, main, read_scene, reference_direction
 from ets2ap import game_signals
-from ets2ap.perception_protocol import FrameFlags, PerceptionFrame, PIXEL_BYTES
+from ets2ap.perception_protocol import FrameFlags, PerceptionFrame, PIXEL_BYTES, SIGNAL_DETAIL_BYTES
 from ets2ap.telemetry import TelemetrySummary, WorldPlacement
 import sample_game_frame
 from test_driver_assist import _frame
@@ -191,6 +192,7 @@ class SceneRoadTests(unittest.TestCase):
                 report = target_report(target, traffic=True, signals=game)
                 self.assertEqual(report["signals"], {
                     "evidence": expected, "image_possible_red": image,
+                    "base_image_possible_red": image, "detail_image_possible_red": None, "detail_image_available": False,
                     "unverified_game_red_ahead": True if game else None, "same_signal_and_lane_verified": False,
                 })
                 self.assertIs(report["obstacles"]["unverified_game_vehicle_ahead"], True)
@@ -220,7 +222,48 @@ class SceneRoadTests(unittest.TestCase):
         self.assertEqual(metadata["signals"]["local_read_finished_ns"], str(stamp + 25_000_000))
         report = read_cli_report(zip_bytes(rgb, metadata))
         self.assertEqual(report["signals"], {"evidence": "both_sources", "image_possible_red": True,
+                                             "base_image_possible_red": True, "detail_image_possible_red": None,
+                                             "detail_image_available": False,
                                              "unverified_game_red_ahead": True, "same_signal_and_lane_verified": False})
+
+    def test_detail_members_are_bounded_and_crc_checked_even_for_references(self):
+        marker = b"unmistakable-pixel-marker"
+        pixels = marker + bytes(SIGNAL_DETAIL_BYTES - len(marker))
+        base = archive_bytes(self.target)
+
+        def extended(names):
+            out = io.BytesIO(base)
+            with warnings.catch_warnings(), ZipFile(out, "a") as bundle:
+                warnings.simplefilter("ignore", UserWarning)
+                for name, data in names:
+                    bundle.writestr(name, data)
+            return out.getvalue()
+
+        name = "signal-detail.rgb"
+        good = extended([(name, pixels)])
+        with patch.object(Path, "open", lambda *args: io.BytesIO(good)):
+            reference = read_scene(Path("reference.zip"), reference=True)
+            self.assertEqual(reference.rgb, b"")
+            self.assertIsNone(reference.signal_detail)
+            with redirect_stdout(io.StringIO()), patch("compare_scene_road.compare", return_value={}) as inspected:
+                main(["target.zip", *(f"reference{i}.zip" for i in range(128))])
+            target, references = inspected.call_args.args
+            self.assertEqual(len(target.signal_detail), SIGNAL_DETAIL_BYTES)
+            self.assertEqual(len(references), 128)
+            self.assertTrue(all(ref.rgb == b"" and ref.signal_detail is None for ref in references))
+        bad_data = (good.replace(marker, b"X" * len(marker)), extended([(name, b"short")]),
+                    extended([(name, pixels), (name, b"")]), extended([("other.rgb", b"")]))
+        for invalid in bad_data:
+            for is_reference in (True, False):
+                def open_archive(path, *args):
+                    return io.BytesIO(invalid if path.name == "bad.zip" else base)
+
+                args = ["target.zip", "bad.zip", "valid.zip"] if is_reference else ["bad.zip"]
+                with (self.subTest(is_reference=is_reference, size=len(invalid)),
+                      patch.object(Path, "open", open_archive), redirect_stderr(io.StringIO()),
+                      self.assertRaises(SystemExit) as failure):
+                    main(args)
+                self.assertEqual(failure.exception.code, 2)
 
     def test_invalid_signal_or_vehicle_extension_does_not_invalidate_the_other(self):
         stamp = self.target.frame_ns

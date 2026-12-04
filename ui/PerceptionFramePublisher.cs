@@ -1,5 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_traffic_display
 using System.Buffers.Binary;
+using System.IO;
 using System.IO.MemoryMappedFiles;
 
 namespace ETS2AP.Ui;
@@ -12,6 +14,48 @@ internal enum PerceptionFrameFlags : uint
     InputMonitorHealthy = 1 << 1,
     ManualInputActive = 1 << 2,
     FrameValid = 1 << 3
+}
+
+// Both v1 mappings retain the same legacy pixel prefix and optional detail trailer.
+internal static class SignalDetailFrame
+{
+    internal const int Offset = PerceptionFramePublisher.PacketSize;
+    internal const int HeaderSize = 32;
+    internal const int Width = 768;
+    internal const int Height = 320;
+    internal const int PixelBytes = Width * Height * 3;
+    internal const int MappingSize = Offset + HeaderSize + PixelBytes;
+
+    internal static MemoryMappedViewAccessor OpenView(MemoryMappedFile file, MemoryMappedFileAccess access)
+    {
+        try { return file.CreateViewAccessor(0, MappingSize, access); }
+        catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            return file.CreateViewAccessor(0, Offset, access);
+        }
+    }
+
+    internal static bool Matches(ReadOnlySpan<byte> header, ulong sequence, ulong timestamp) =>
+        header[..4].SequenceEqual("E2SD"u8) &&
+        BinaryPrimitives.ReadUInt16LittleEndian(header[4..]) == 1 &&
+        BinaryPrimitives.ReadUInt16LittleEndian(header[6..]) == 0 &&
+        BinaryPrimitives.ReadUInt64LittleEndian(header[8..]) == sequence &&
+        BinaryPrimitives.ReadUInt64LittleEndian(header[16..]) == timestamp &&
+        BinaryPrimitives.ReadUInt16LittleEndian(header[24..]) == Width &&
+        BinaryPrimitives.ReadUInt16LittleEndian(header[26..]) == Height &&
+        BinaryPrimitives.ReadUInt32LittleEndian(header[28..]) == PixelBytes;
+
+    internal static void WriteHeader(Span<byte> header, ulong sequence, ulong timestamp)
+    {
+        "E2SD"u8.CopyTo(header);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[4..], 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[6..], 0);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[8..], sequence);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[16..], timestamp);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[24..], Width);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[26..], Height);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[28..], PixelBytes);
+    }
 }
 
 internal sealed class PerceptionFramePublisher : IDisposable
@@ -27,17 +71,23 @@ internal sealed class PerceptionFramePublisher : IDisposable
     private readonly MemoryMappedFile _mapping;
     private readonly MemoryMappedViewAccessor _view;
     private readonly Mutex _writerMutex;
+    private readonly byte[] _detailHeader = new byte[SignalDetailFrame.HeaderSize];
     private bool _disposed;
 
-    internal PerceptionFramePublisher()
+    internal PerceptionFramePublisher() : this(MappingName, MutexName) { }
+
+    internal PerceptionFramePublisher(string mappingName, string mutexName)
     {
-        _mapping = MemoryMappedFile.CreateOrOpen(MappingName, PacketSize,
+        _mapping = MemoryMappedFile.CreateOrOpen(mappingName, SignalDetailFrame.MappingSize,
             MemoryMappedFileAccess.ReadWrite);
-        _view = _mapping.CreateViewAccessor(0, PacketSize, MemoryMappedFileAccess.ReadWrite);
-        _writerMutex = new Mutex(false, MutexName);
+        _view = SignalDetailFrame.OpenView(_mapping, MemoryMappedFileAccess.ReadWrite);
+        _writerMutex = new Mutex(false, mutexName);
     }
 
-    internal void Publish(ReadOnlySpan<byte> rgb, ulong timestampNs, PerceptionFrameFlags flags)
+    internal void Publish(ReadOnlySpan<byte> rgb, ulong timestampNs, PerceptionFrameFlags flags) =>
+        Publish(rgb, timestampNs, flags, null);
+
+    internal void Publish(ReadOnlySpan<byte> rgb, ulong timestampNs, PerceptionFrameFlags flags, byte[]? detail)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (rgb.Length != PixelBytes || timestampNs == 0 ||
@@ -56,8 +106,23 @@ internal sealed class PerceptionFramePublisher : IDisposable
             ulong oddSequence = evenSequence - 1UL;
             byte[] packet = CreatePacket(rgb, timestampNs, flags, evenSequence);
             _view.Write(16, oddSequence);
+            Thread.MemoryBarrier();
             _view.WriteArray(0, packet, 0, 16);
             _view.WriteArray(24, packet, 24, PacketSize - 24);
+            if (_view.Capacity >= SignalDetailFrame.MappingSize)
+            {
+                const PerceptionFrameFlags validImage = PerceptionFrameFlags.GameFocused | PerceptionFrameFlags.FrameValid;
+                if (detail?.Length == SignalDetailFrame.PixelBytes && (flags & validImage) == validImage)
+                {
+                    SignalDetailFrame.WriteHeader(_detailHeader, evenSequence, timestampNs);
+                    _view.WriteArray(SignalDetailFrame.Offset + SignalDetailFrame.HeaderSize, detail, 0, detail.Length);
+                }
+                else
+                {
+                    Array.Clear(_detailHeader);
+                }
+                _view.WriteArray(SignalDetailFrame.Offset, _detailHeader, 0, _detailHeader.Length);
+            }
             Thread.MemoryBarrier();
             _view.Write(16, evenSequence);
         }

@@ -2,6 +2,7 @@
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex
+Edited by: OpenAI-Codex_traffic_reader
 """
 
 from __future__ import annotations
@@ -19,6 +20,12 @@ WIDTH = 160
 HEIGHT = 90
 PIXEL_BYTES = WIDTH * HEIGHT * 3
 MAX_PACKET_SIZE = HEADER_SIZE + PIXEL_BYTES
+SIGNAL_DETAIL_WIDTH = 768
+SIGNAL_DETAIL_HEIGHT = 320
+SIGNAL_DETAIL_BYTES = SIGNAL_DETAIL_WIDTH * SIGNAL_DETAIL_HEIGHT * 3
+SIGNAL_DETAIL_HEADER = struct.Struct("<4sHHQQHHI")
+SIGNAL_DETAIL_OFFSET = MAX_PACKET_SIZE + SIGNAL_DETAIL_HEADER.size
+EXTENDED_PACKET_SIZE = SIGNAL_DETAIL_OFFSET + SIGNAL_DETAIL_BYTES
 MAX_FRAME_AGE_NS = 150_000_000
 # Comparison window for a camera frame and telemetry snapshot on the same boot clock.
 MAX_FRAME_TELEMETRY_SKEW_NS = 50_000_000
@@ -33,12 +40,16 @@ class FrameFlags(IntFlag):
     FRAME_VALID = 1 << 3
 
 
+_SIGNAL_DETAIL_FLAGS = int(FrameFlags.GAME_FOCUSED | FrameFlags.FRAME_VALID)
+
+
 @dataclass(frozen=True)
 class PerceptionFrame:
     sequence: int
     timestamp_ns: int
     flags: FrameFlags
     rgb: bytes
+    signal_detail: bytes | None = None
 
     @property
     def game_focused(self) -> bool:
@@ -72,9 +83,16 @@ def encode_frame(sequence: int, timestamp_ns: int, rgb: bytes,
                        PIXEL_FORMAT_RGB24, len(rgb), bytes(20)) + rgb
 
 
+def signal_detail_header_matches(header: bytes, sequence: int, timestamp_ns: int, flags: int) -> bool:
+    return (flags & _SIGNAL_DETAIL_FLAGS == _SIGNAL_DETAIL_FLAGS and not flags & ~_KNOWN_FLAGS
+            and len(header) == SIGNAL_DETAIL_HEADER.size and sequence > 0 and sequence % 2 == 0
+            and SIGNAL_DETAIL_HEADER.unpack(header) == (
+                b"E2SD", 1, 0, sequence, timestamp_ns, SIGNAL_DETAIL_WIDTH, SIGNAL_DETAIL_HEIGHT, SIGNAL_DETAIL_BYTES))
+
+
 def decode_frame(packet: bytes, *, now_ns: int, previous_sequence: int = 0,
                  max_age_ns: int = MAX_FRAME_AGE_NS) -> PerceptionFrame:
-    if not isinstance(packet, bytes) or len(packet) != MAX_PACKET_SIZE:
+    if not isinstance(packet, bytes) or len(packet) < MAX_PACKET_SIZE:
         raise ValueError("perception packet size is invalid")
     if type(now_ns) is not int or now_ns < 1:
         raise ValueError("now_ns must be a positive integer")
@@ -96,5 +114,8 @@ def decode_frame(packet: bytes, *, now_ns: int, previous_sequence: int = 0,
         raise ValueError("perception sequence did not strictly increase")
     if timestamp_ns < 1 or timestamp_ns > now_ns or now_ns - timestamp_ns > max_age_ns:
         raise ValueError("perception frame timestamp is invalid or stale")
-    return PerceptionFrame(sequence, timestamp_ns, FrameFlags(raw_flags),
-                           packet[HEADER_SIZE:])
+    detail = None
+    if (len(packet) == EXTENDED_PACKET_SIZE and
+            signal_detail_header_matches(packet[MAX_PACKET_SIZE:SIGNAL_DETAIL_OFFSET], sequence, timestamp_ns, raw_flags)):
+        detail = packet[SIGNAL_DETAIL_OFFSET:]
+    return PerceptionFrame(sequence, timestamp_ns, FrameFlags(raw_flags), packet[HEADER_SIZE:MAX_PACKET_SIZE], detail)

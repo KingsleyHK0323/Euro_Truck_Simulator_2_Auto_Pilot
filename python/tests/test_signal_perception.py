@@ -7,7 +7,7 @@ Edited by: OpenAI-Codex_Source_Code
 import unittest
 
 from ets2ap.perception_protocol import HEIGHT, WIDTH
-from ets2ap.signal_perception import detect_red_signal
+from ets2ap.signal_perception import detect_detail_red, detect_red_signal
 
 
 SKY = (146, 168, 185)
@@ -47,6 +47,82 @@ def small_head(image, x, y, *, core=RED, fringe=(158, 20, 18), housing=True):
         rect(image, x, y + 5, 2, 1, DIM)
     rect(image, x, y - 1, 1, 3, fringe)
     rect(image, x, y, 2, 1, core)
+
+
+def _detail_rect(image, x, y, w, h, color):
+    for row in range(y, y + h):
+        offset = (row * 768 + x) * 3
+        image[offset:offset + 3 * w] = bytes(color) * w
+
+
+def _detail_head(image, x, y, radius, brightness):
+    _detail_rect(image, x - radius - 1, y - radius - 2, 2 * radius + 3, 5 * radius + 2, CASE)
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            squared = dx * dx + dy * dy
+            if squared <= radius * radius:
+                intensity = brightness - 70 * squared // (radius * radius)
+                _detail_rect(image, x + dx, y + dy, 1, 1, (intensity, 12, 10))
+
+
+def detail_red_fixture() -> bytes:
+    """Return a synthetic positive, top-down RGB24 crop for service integration checks."""
+    image = bytearray(bytes(SKY) * (768 * 320))
+    _detail_head(image, 330, 205, 7, 220)
+    _detail_head(image, 406, 207, 7, 200)
+    return bytes(image)
+
+
+class DetailSignalTests(unittest.TestCase):
+    def test_real_entry_size_and_aligned_pair(self):
+        rgb = detail_red_fixture()
+        self.assertEqual(len(rgb), 737280)
+        self.assertIs(detect_detail_red(rgb), True)
+        for invalid in (None, bytearray(rgb), rgb[:-1], rgb + b"x", bytes(WIDTH * HEIGHT * 3)):
+            self.assertIsNone(detect_detail_red(invalid))
+        for center in (330, 406):
+            masked = bytearray(rgb)
+            _detail_rect(masked, center - 11, 195, 23, 41, SKY)
+            self.assertIsNone(detect_detail_red(bytes(masked)))
+
+    def test_dim_near_horizon_and_sampling_phase(self):
+        for phase in range(3):
+            img = bytearray(bytes((80, 90, 112)) * (768 * 320))
+            _detail_head(img, 327 + phase, 278 + phase, 5, 160)
+            _detail_head(img, 361 + phase, 278 + phase, 5, 153)
+            self.assertIs(detect_detail_red(bytes(img)), True)
+
+    def test_detail_lookalikes_and_excessive_clutter(self):
+        for label in ("red sign", "green", "amber", "red and amber", "common tail panel",
+                      "bare lamps", "staggered markers", "bottom clipped"):
+            image = bytearray(bytes(SKY) * (768 * 320))
+            for x in (330, 406):
+                y = 311 if label == "bottom clipped" else 205
+                if label == "bottom clipped":
+                    _detail_rect(image, x - 6, y, 13, 9, RED)
+                    continue
+                if label == "staggered markers" and x == 406:
+                    y += 25
+                _detail_head(image, x, y, 7, 220)
+                if label in ("red sign", "green", "amber"):
+                    color = {"red sign": RED, "green": GREEN, "amber": (220, 150, 20)}[label]
+                    _detail_rect(image, x - 8, y - 8, 17, 17, color)
+                elif label == "red and amber":
+                    _detail_rect(image, x - 3, y + 12, 6, 4, (220, 150, 20))
+                elif label == "bare lamps":
+                    _detail_rect(image, x - 9, y + 7, 19, 23, SKY)
+            if label == "common tail panel":
+                _detail_rect(image, 305, 213, 125, 24, CASE)
+            with self.subTest(label=label):
+                self.assertIsNone(detect_detail_red(bytes(image)))
+        self.assertIsNone(detect_detail_red(bytes(RED) * (768 * 320)))
+
+    def test_edge_overlay_and_dark_road_background(self):
+        for background_color, centers in ((SKY, (12, 66)), ((9, 12, 16), (330, 406))):
+            image = bytearray(bytes(background_color) * (768 * 320))
+            for x in centers:
+                _detail_head(image, x, 205, 7, 220)
+            self.assertIsNone(detect_detail_red(bytes(image)))
 
 
 class RedSignalTests(unittest.TestCase):

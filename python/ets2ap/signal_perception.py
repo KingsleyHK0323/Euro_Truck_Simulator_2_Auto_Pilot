@@ -189,3 +189,129 @@ def detect_red_signal(rgb: bytes, *, width: int, height: int) -> Literal[True] |
                 return True
             start = x + 1
     return True if _paired_heads(rgb, left, right) else None
+
+
+# Central upper crop of the virtual 1280 x 720 frame. Sampling every third
+# pixel bounds the search; the housing checks use the original RGB bytes.
+_DETAIL_WIDTH = 768
+_DETAIL_HEIGHT = 320
+_STEP = 3
+
+
+def _detail_lenses(rgb):
+    sites = set()
+    for gy, y in enumerate(range(1, _DETAIL_HEIGHT, _STEP)):
+        row = y * _DETAIL_WIDTH * 3
+        for gx, i in enumerate(range(row + 3, row + _DETAIL_WIDTH * 3, 3 * _STEP)):
+            r = rgb[i]
+            if r >= 75 and 5 * rgb[i + 1] <= 2 * r and 5 * rgb[i + 2] <= 2 * r:
+                sites.add((gx, gy))
+                if len(sites) > 768:
+                    return
+    while sites:
+        group = [sites.pop()]
+        for x, y in group:
+            for p in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                if p in sites:
+                    sites.remove(p)
+                    group.append(p)
+        xs, ys = zip(*group)
+        w, h = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+        if not (2 <= w <= 13 and 2 <= h <= 13 and 0.57 * w <= h <= 1.6 * w
+                and len(group) >= max(5, w * h * 0.52)):
+            continue
+        # Measure the gradient inside the red component. Contrast between
+        # a flat sign and the background at its edge cannot supply this cue.
+        reds = [rgb[((1 + gy * _STEP) * _DETAIL_WIDTH + 1 + gx * _STEP) * 3]
+                for gx, gy in group]
+        if max(reds) - min(reds) >= 25:
+            yield (1 + _STEP * (max(xs) + min(xs)) // 2, 1 + _STEP * min(ys), w * _STEP, h * _STEP)
+
+
+def _detail_housing(rgb, x, top, width, height):
+    def pixel(col, row):
+        i = (row * _DETAIL_WIDTH + col) * 3
+        return rgb[i:i + 3]
+
+    base = top + height
+    if x < width + 3 or x + width + 3 >= _DETAIL_WIDTH or base + width >= _DETAIL_HEIGHT:
+        return None
+    # Require a luminous core above a less luminous fringe. A flat red
+    # rectangle painted above a black strip is insufficient.
+    core = [pixel(col, row)[0] for row in range(top, top + height - 1, 2)
+            for col in (x - width // 5, x, x + width // 5)]
+    if max(core) - min(core) < 30 or max(core) < 110:
+        return None
+    interior = (x - max(1, width // 6), x, x + max(1, width // 6))
+    outlined = 0
+    last_dark = base - 1
+    levels = []
+    for row in range(base, min(base + 3 * width + 1, _DETAIL_HEIGHT - 2)):
+        body = [pixel(col, row) for col in interior]
+        bg = min(max(pixel(side, row)) for side in (x - width, x + width))
+        level = sorted(max(p) for p in body)[1]
+        if level > 85 or level + 18 > bg:
+            if row - last_dark <= max(1, width // 5):
+                continue
+            break
+        last_dark = row
+        outlined += level + 30 <= bg
+        levels.append(level)
+    if (len(levels) < max(4, width * 0.65, (last_dark - base + 1) * 0.67)
+            or outlined < len(levels) * 0.75):
+        return None
+    # The background must reappear immediately underneath the narrow body.
+    bottom = last_dark + 1
+    below = min(bottom + max(2, width // 4), _DETAIL_HEIGHT - 1)
+    outside = [pixel(side, below) for side in (x - width, x + width)]
+    if not any(max(abs(v - ref) for v, ref in zip(pixel(x, below), p)) <= 32 for p in outside):
+        return None
+    if max(pixel(x, below)) < min(levels) + 26:
+        return None
+    # Sample the full lens width for a second lit aspect, including an
+    # off-centre amber/green. Never infer a permissive indication.
+    for row in range(base, bottom):
+        for col in range(x - width // 2, x + width // 2 + 1):
+            r, g, b = pixel(col, row)
+            if g >= 80 and g >= 1.7 * b and g >= 0.4 * r:
+                return None
+    return bottom
+
+
+def _detail_gap(rgb, left, right, row, width):
+    """Check for a continuous, visible backdrop across the designated span."""
+    if right <= left:
+        return False
+    margin = max(2, width // 3)
+    samples = []
+    for col in range(left - margin, right + margin + 1, margin):
+        i = (row * _DETAIL_WIDTH + col) * 3
+        samples.append(rgb[i:i + 3])
+    reference = samples[len(samples) // 2]
+    return (max(reference) >= 50 and
+            sum(max(abs(v - ref) for v, ref in zip(p, reference)) <= 32
+                for p in samples) >= len(samples) * 0.8)
+
+
+def detect_detail_red(rgb: bytes) -> Literal[True] | None:
+    """Return a possible red signal from the 768 x 320 RGB24 detail crop."""
+    if type(rgb) is not bytes or len(rgb) != _DETAIL_WIDTH * _DETAIL_HEIGHT * 3:
+        return None
+    heads = []
+    for x, top, width, height in _detail_lenses(rgb):
+        bottom = _detail_housing(rgb, x, top, width, height)
+        if bottom is None:
+            continue
+        for ox, ot, ow, ob in heads:
+            short = min(bottom - top, ob - ot)
+            if (abs(top - ot) <= max(2, min(width, ow) // 2) and abs(bottom - ob) <= short // 3
+                    and max(width, ow) <= 1.6 * min(width, ow)
+                    and max(bottom - top, ob - ot) < abs(x - ox) <= 5 * short):
+                below = max(bottom, ob) + max(2, min(width, ow) // 2)
+                left, right = sorted((x, ox))
+                if (below < _DETAIL_HEIGHT and _detail_gap(rgb, left, right, below, min(width, ow))
+                        and _detail_gap(rgb, left + max(width, ow), right - max(width, ow),
+                                        (top + ot) // 2, min(width, ow))):
+                    return True
+        heads.append((x, top, width, bottom))
+    return None

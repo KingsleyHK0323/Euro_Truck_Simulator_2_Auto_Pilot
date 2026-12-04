@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_driver_authorization
 // Edited by: OpenAI-Codex
@@ -27,6 +28,10 @@ internal sealed class PerceptionCaptureService : IDisposable
     private const uint HidReportType = 2;
     private const bool PhysicalDeviceCoverageValidated = false;
     private const int Rgb24Bytes = PerceptionFramePublisher.PixelBytes;
+    private const int DetailCanvasWidth = 1280, DetailCanvasHeight = 720;
+    private const int DetailLeft = 256, DetailTop = 32;
+    private readonly byte[] _detailRgb = new byte[SignalDetailFrame.PixelBytes];
+    private byte[] _gdiBgra = Array.Empty<byte>();
     private readonly Window _window;
     private readonly DispatcherTimer _timer;
     private readonly PerceptionFramePublisher _publisher;
@@ -103,8 +108,10 @@ internal sealed class PerceptionCaptureService : IDisposable
         }
         var (gameWindow, gamePid, focused) = FindGameWindow();
         byte[] rgb = new byte[Rgb24Bytes];
+        bool detailValid = false;
         bool frameValid = focused && gameWindow != 0 &&
-            (_gameFrameReader.TryRead(rgb, now, gamePid) || TryCapture(gameWindow, rgb));
+            (_gameFrameReader.TryRead(rgb, now, gamePid, _detailRgb, out detailValid) ||
+                TryCapture(gameWindow, rgb, _detailRgb, out detailValid));
         // A failed read clears this value; an unfocused tick must not reuse an earlier one.
         ulong? nativeSourceTimestamp = focused && gameWindow != 0 && frameValid
             ? _gameFrameReader.LastSourceTimestampNs : null;
@@ -139,7 +146,7 @@ internal sealed class PerceptionCaptureService : IDisposable
         _inputPipe.Publish(_rawInputHealthy, manual, now, focused && verifiedWindow,
             frameValid && verifiedWindow, monitorHealthy && verifiedWindow, pollSkippedForFocus && verifiedWindow);
         if (nativeSourceTimestamp is ulong sourceTimestamp) now = sourceTimestamp;
-        try { _publisher.Publish(rgb, now, flags); }
+        try { _publisher.Publish(rgb, now, flags, focused && frameValid && detailValid ? _detailRgb : null); }
         catch (Exception error) when (error is IOException or ObjectDisposedException or
             UnauthorizedAccessException or ArgumentException or OverflowException)
         {
@@ -321,8 +328,9 @@ internal sealed class PerceptionCaptureService : IDisposable
         }
     }
 
-    private static bool TryCapture(nint gameWindow, byte[] rgb)
+    private bool TryCapture(nint gameWindow, byte[] rgb, byte[] detail, out bool detailValid)
     {
+        detailValid = false;
         if (!GetClientRect(gameWindow, out Rect client)) return false;
         Point topLeft = new() { X = client.Left, Y = client.Top };
         Point bottomRight = new() { X = client.Right, Y = client.Bottom };
@@ -332,35 +340,41 @@ internal sealed class PerceptionCaptureService : IDisposable
         int height = bottomRight.Y - topLeft.Y;
         if (width < 160 || height < 90) return false;
 
+        bool captureDetail = width >= DetailCanvasWidth && width <= 3840 &&
+            height >= DetailCanvasHeight && height <= 2160;
+        int bitmapWidth = captureDetail ? width : PerceptionFramePublisher.Width;
+        int bitmapHeight = captureDetail ? height : PerceptionFramePublisher.Height;
         nint screen = GetDC(nint.Zero);
         if (screen == 0) return false;
         nint memory = CreateCompatibleDC(screen);
-        nint bitmap = CreateCompatibleBitmap(screen, PerceptionFramePublisher.Width,
-            PerceptionFramePublisher.Height);
+        nint bitmap = CreateCompatibleBitmap(screen, bitmapWidth, bitmapHeight);
         nint oldBitmap = 0;
         try
         {
+            if (bitmap == 0 && captureDetail)
+            {
+                captureDetail = false;
+                bitmapWidth = PerceptionFramePublisher.Width;
+                bitmapHeight = PerceptionFramePublisher.Height;
+                bitmap = CreateCompatibleBitmap(screen, bitmapWidth, bitmapHeight);
+            }
             if (memory == 0 || bitmap == 0) return false;
             oldBitmap = SelectObject(memory, bitmap);
             if (oldBitmap == 0 || oldBitmap == new IntPtr(-1)) return false;
             _ = SetStretchBltMode(memory, 4);
-            if (!StretchBlt(memory, 0, 0, PerceptionFramePublisher.Width,
-                    PerceptionFramePublisher.Height, screen, topLeft.X, topLeft.Y, width, height,
+            if (!StretchBlt(memory, 0, 0, bitmapWidth,
+                    bitmapHeight, screen, topLeft.X, topLeft.Y, width, height,
                     0x00CC0020)) return false;
             _ = SelectObject(memory, oldBitmap);
             oldBitmap = 0;
 
-            byte[] bgra = new byte[PerceptionFramePublisher.Width * PerceptionFramePublisher.Height * 4];
-            BitmapInfo info = BitmapInfo.CreateTopDown(PerceptionFramePublisher.Width,
-                PerceptionFramePublisher.Height);
-            if (GetDIBits(screen, bitmap, 0, PerceptionFramePublisher.Height, bgra, ref info, 0) == 0)
+            int bufferSize = bitmapWidth * bitmapHeight * 4;
+            if (_gdiBgra.Length < bufferSize) _gdiBgra = new byte[bufferSize];
+            BitmapInfo info = BitmapInfo.CreateTopDown(bitmapWidth, bitmapHeight);
+            if (GetDIBits(screen, bitmap, 0, (uint)bitmapHeight, _gdiBgra, ref info, 0) != bitmapHeight)
                 return false;
-            for (int source = 0, target = 0; target < rgb.Length; source += 4, target += 3)
-            {
-                rgb[target] = bgra[source + 2];
-                rgb[target + 1] = bgra[source + 1];
-                rgb[target + 2] = bgra[source];
-            }
+            CopyGdiPixels(_gdiBgra, bitmapWidth, bitmapHeight, rgb, captureDetail ? detail : null);
+            detailValid = captureDetail;
             return true;
         }
         finally
@@ -369,6 +383,35 @@ internal sealed class PerceptionCaptureService : IDisposable
             if (bitmap != 0) _ = DeleteObject(bitmap);
             if (memory != 0) _ = DeleteDC(memory);
             _ = ReleaseDC(nint.Zero, screen);
+        }
+    }
+
+    internal static void CopyGdiPixels(byte[] bgra, int width, int height, byte[] rgb, byte[]? detail)
+    {
+        SampleRgb(bgra, width, height, PerceptionFramePublisher.Width, PerceptionFramePublisher.Height,
+            0, 0, PerceptionFramePublisher.Width, PerceptionFramePublisher.Height, rgb);
+        if (detail is not null)
+            SampleRgb(bgra, width, height, DetailCanvasWidth, DetailCanvasHeight,
+                DetailLeft, DetailTop, SignalDetailFrame.Width, SignalDetailFrame.Height, detail);
+    }
+
+    private static void SampleRgb(byte[] bgra, int sourceWidth, int sourceHeight, int canvasWidth, int canvasHeight,
+        int left, int top, int width, int height, byte[] rgb)
+    {
+        // Sample the center of each virtual pixel. Precompute X once for these bounded rows.
+        Span<int> columns = stackalloc int[width];
+        for (int x = 0; x < width; x++)
+            columns[x] = (int)((2L * (left + x) + 1) * sourceWidth / (2L * canvasWidth)) * 4;
+        for (int y = 0, target = 0; y < height; y++)
+        {
+            int row = (int)((2L * (top + y) + 1) * sourceHeight / (2L * canvasHeight)) * sourceWidth * 4;
+            foreach (int column in columns)
+            {
+                int source = row + column;
+                rgb[target++] = bgra[source + 2];
+                rgb[target++] = bgra[source + 1];
+                rgb[target++] = bgra[source];
+            }
         }
     }
 

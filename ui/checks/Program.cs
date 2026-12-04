@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
 // Edited by: OpenAI-Codex
@@ -282,6 +283,28 @@ internal static class Program
         Require(packet.AsSpan(44, 20).IndexOfAnyExcept((byte)0) < 0,
             "Perception reserved bytes must be zero.");
         Require(packet.AsSpan(64).SequenceEqual(rgb), "Perception RGB payload changed.");
+
+        // A 1920x1080 window has a 3:2 scale to the virtual detail canvas.
+        byte[] source = new byte[1920 * 1080 * 4];
+        void Mark(int x, int y, byte blue)
+        {
+            int at = (y * 1920 + x) * 4;
+            source[at] = blue; source[at + 1] = (byte)(blue + 1); source[at + 2] = (byte)(blue + 2);
+        }
+        Mark(6, 6, 10);          // Base pixel (0, 0).
+        Mark(384, 48, 40);       // Detailed pixel (0, 0), virtual (256, 32).
+        Mark(1535, 527, 80);     // Last detailed pixel, virtual (1023, 351).
+        byte[] detail = new byte[768 * 320 * 3];
+        PerceptionCaptureService.CopyGdiPixels(source, 1920, 1080, rgb, detail);
+        Require(rgb.AsSpan(0, 3).SequenceEqual(new byte[] { 12, 11, 10 }) &&
+            detail.AsSpan(0, 3).SequenceEqual(new byte[] { 42, 41, 40 }) &&
+            detail.AsSpan(detail.Length - 3).SequenceEqual(new byte[] { 82, 81, 80 }),
+            "The base and detailed crop must use RGB centers from the same top-down GDI bitmap.");
+        byte[] baseBgra = new byte[160 * 90 * 4];
+        baseBgra[^4] = 9; baseBgra[^3] = 8; baseBgra[^2] = 7;
+        PerceptionCaptureService.CopyGdiPixels(baseBgra, 160, 90, rgb, null);
+        Require(rgb.AsSpan(rgb.Length - 3).SequenceEqual(new byte[] { 7, 8, 9 }),
+            "The original 160x90 GDI capture must work without detail.");
     }
 
     private static void CheckStatusProtocol()

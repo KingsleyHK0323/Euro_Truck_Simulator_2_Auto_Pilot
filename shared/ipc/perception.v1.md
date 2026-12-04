@@ -4,7 +4,7 @@ Status: v1.0 draft. The WPF app publishes a best-effort image of the ETS2 client
 
 ## Mapping and snapshot
 
-The mapping name is `Local\ETS2AP_Perception_v1`. The fixed mapping size is 43,264 bytes: a 64-byte header followed by one 160 × 90 RGB24 image (43,200 bytes). The binary layout is little-endian. Sequence is an aligned uint64 seqlock at offset 16. The writer changes it to an odd value before updating the frame and publishes the next even value after the full image is written. The reader copies the entire mapping only when the first and second sequence reads are equal and even; otherwise it retries for at most 10 ms, then treats the frame as unavailable. A frame must be no older than 150 ms.
+The mapping name is `Local\ETS2AP_Perception_v1`. Its 43,264-byte prefix contains a 64-byte header and a 160 × 90 RGB24 image. New writers can expose 780,576 bytes to include the optional signal detail below. All integers are little-endian. The aligned sequence at offset 16 is odd during writing. The writer publishes the next even value after writing both images. The reader accepts a copy only when both sequence reads are equal, even and nonzero. It retries for up to 10 ms. A frame must be no older than 150 ms.
 
 | Offset | Size | Field | Type | Unit | Range / meaning |
 |---:|---:|---|---|---|---|
@@ -42,6 +42,26 @@ For a valid native image, `timestamp_ns` is the validated `gameframe.v1` source 
 The image is either a 160 × 90 downsampled native D3D11 back-buffer frame from [gameframe v1](gameframe.v1.md), or a GDI desktop capture of the ETS2 client rectangle when a fresh native frame is unavailable. Neither source is an SDK camera feed. Exclusive-fullscreen, overlays, capture permissions, DPI scaling, DXGI hook compatibility, and other display modes may affect or prevent capture and require runtime verification. Pixel contents are untrusted observations. The current lane-marking estimator is a development prototype; its lane confidence is not a validated road/lane classification. The front-clear heuristic is unvalidated and is disabled by default. It must not authorize control until a detector is validated against representative gameplay and failure cases.
 
 The mapping is created by the WPF app and opened read-only by Python; a missing mapping is never created by the reader. Access is limited to the current Windows user session. The named mutex `Local\ETS2AP_Perception_v1.lock` serializes the producer's writes; readers use the sequence counter and do not wait on the mutex. The current WPF implementation deliberately leaves INPUT_MONITOR_HEALTHY clear because it does not establish calibrated coverage for physical wheel and pedal devices. An unclassified HID report also keeps the monitor unavailable for the process lifetime.
+
+## Optional signal detail
+
+Both game-frame and perception mappings use this independently versioned trailer after their original headers and images. Offsets in the table are absolute byte offsets from the start of either mapping.
+
+| Offset | Bytes | Field | Required value |
+|---:|---:|---|---|
+| 43,264 | 4 | Magic | ASCII `E2SD` |
+| 43,268 | 2 + 2 | Major, minor | uint16 values 1 and 0 |
+| 43,272 | 8 | Parent sequence | Same nonzero even sequence as this mapping's prefix |
+| 43,280 | 8 | Capture time | Same nonzero QPC nanoseconds as the prefix |
+| 43,288 | 2 + 2 | Width, height | uint16 values 768 and 320 |
+| 43,292 | 4 | Payload size | 737,280 bytes |
+| 43,296 | 737,280 | Pixels | Packed RGB24, top row first |
+
+The upper-center crop covers columns 256–1023 and rows 32–351 on a 1280 × 720 reference image. For reference coordinate `x` and source width `w`, the source column is `floor((2*x+1)*w/2560)`. Use the same formula for rows with the source height and divisor 1440. Both images come from one capture. Each writer uses its own parent sequence. WPF retains the original capture time when forwarding native pixels.
+
+A writer with no detail clears the trailer header before publishing the even sequence. A short mapping, unknown trailer version, inconsistent dimensions, sequence or capture time leaves detail unavailable. Readers can still use a valid base image. Perception readers require both `FRAME_VALID` and `GAME_FOCUSED` before copying detail. Readers of the original format can map just the prefix. Windows exposes committed memory by page, so readable bytes alone do not establish valid image contents. Game input and a green or clear signal cannot be inferred from an absent crop.
+
+<!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
 
 ## Safety use
 

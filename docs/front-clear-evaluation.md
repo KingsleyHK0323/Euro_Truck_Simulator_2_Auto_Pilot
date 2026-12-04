@@ -35,6 +35,8 @@ For a camera-only benchmark, create a CSV with the same `frame,expected` header 
 
 The compatible signal mapping has 40 records. Positions combine local coordinates with 512 m map sectors. Each observed light must change to red or show a decreasing red countdown before the service will warn. Changes in other lights cannot refresh its 150 ms allowance. The search covers up to 40 m straight ahead, 6 m to each side and a lamp elevation between 1 m below and 8 m above the truck position. Signals facing cross traffic and separate signal heads for turning traffic can fall inside this area. The available fields give no lane assignment, phase permission, publisher timestamp or game-process identity. [Signal layout](https://github.com/ETS2LA/plugin/blob/31f1cf1406d03f0d647a10c72887eaab5c2a748e/src/core.hpp#L150-L172) · [Position and signal states](https://github.com/ETS2LA/ETS2LA/blob/3dfa5bd642b33181ed81a0fb7b8de7267bb3ea20/ETS2LA.Game/SDK/Semaphores.cs).
 
+Use `--scene --with-signal-detail` to save the optional upper-center crop alongside the base frame. Combine it with `--with-signals` for the independent game feed. In the comparison report, `signals.base_image_possible_red` and `signals.detail_image_possible_red` report the views separately. `signals.detail_image_available` records whether detail was present. Older scenes remain readable.
+
 ## Reproduce the held-out signal check
 
 The manifest below uses public ETS2 screenshots from [ETS2LA's dataset at revision fcdc36b](https://huggingface.co/datasets/ETS2LA/ets2-object-detection-2k/tree/fcdc36b62a0078e62ba7c7cf7ca6d4fe5a938041/images/train). Each RGB file corresponds to the PNG with the same stem under `images/train/`. Convert the original 1920 by 1080 PNG to RGB and resize to 160 by 90 using Pillow's `Image.Resampling.NEAREST`. Save the raw RGB bytes at the manifest path and use `--red-signals` as above. The SHA-256 of the concatenated binary SHA-256 digests of those RGB files, in the listed order, is `4cd2b84a9bb84d23b96ab6244c99423c75a780899114bca48d81c4548406ed70`.
@@ -61,6 +63,105 @@ train/data_1780234850_37.rgb,red_visible
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
 
 In this manifest the 160 by 90 detector returned unknown for all three visible reds and all ten non-red controls. In the largest annotated signal box of each red scene, centre-sampling left respectively one, zero and one strong red pixel. The corresponding original PNG boxes contained 141, 22 and 99. Here a strong red pixel has a red channel of at least 160 and at least twice both other channels. These counts help explain missed distant lights. They do not measure the game feed, which was absent from the screenshots.
+
+## Reproduce the same-frame signal comparison
+
+The two manifests below identify 41 screenshots that were withheld from detail-detector development. The first 28 had been labelled for earlier work. The next 13 had never been used in those checks. Three different development images, including `train/data_1780232432_38` from the earlier base-only experiment, are excluded. The source is a single public dataset, so these results describe the listed images and can include related views from the same drive. There is no synchronized game-side signal feed. [Original ETS2LA PNGs at the pinned revision](https://huggingface.co/datasets/ETS2LA/ets2-object-detection-2k/tree/fcdc36b62a0078e62ba7c7cf7ca6d4fe5a938041/images).
+
+| Evaluation images | Visible red | Warnings from base alone | Warnings using both image sizes | Misses using both | False warnings / images without visible red |
+|---|---:|---:|---:|---:|---:|
+| Previously labelled, withheld | 6 | 0 | 3 | 3 | 0 / 22 |
+| Newly labelled, withheld | 4 | 0 | 1 | 3 | 0 / 9 |
+| Total | 10 | 0 | 4 | 6 | 0 / 31 |
+
+Candidate selection used public stoplight annotations. Colors were labelled from the original PNGs before measuring the detector. Unreadable colors were left out. The label describes a visible red vehicle signal anywhere in the view, which may govern a crossing lane. The camera warning can miss lights outside the fixed crop and lights with insufficient visible housing. These images establish neither permission to drive nor the detector's error rate in traffic.
+
+Save either manifest as a new CSV. Use a separate working directory containing the original PNGs under `images/train/` or `images/val/`. The following offline example uses Pillow to produce the two raw inputs from each original capture. The app and the evaluator both run without Pillow.
+
+```python
+import csv
+from hashlib import sha256
+from pathlib import Path
+
+from PIL import Image
+
+manifest = Path("manifest.csv")
+digest = sha256()
+with manifest.open(encoding="utf-8", newline="") as stream:
+    for row in csv.DictReader(stream):
+        base, detail = (manifest.parent / row[key] for key in ("frame", "detail"))
+        original = manifest.parent / "images" / Path(row["frame"]).with_suffix(".png")
+        with Image.open(original) as png:
+            assert png.size == (1920, 1080)
+            rgb = png.convert("RGB")
+            base_pixels = rgb.resize((160, 90), Image.Resampling.NEAREST)
+            virtual = rgb.resize((1280, 720), Image.Resampling.NEAREST)
+            crop = virtual.crop((256, 32, 1024, 352))
+        base.parent.mkdir(parents=True, exist_ok=True)
+        for path, pixels in ((base, base_pixels), (detail, crop)):
+            data = pixels.tobytes()
+            with path.open("xb") as output:
+                output.write(data)
+            digest.update(sha256(data).digest())
+print(digest.hexdigest())
+```
+
+Run `python -B python/tests/evaluate_front_clear.py --red-signals path/to/manifest.csv` from the source checkout. The two checks below return exit code 3 because each has missed reds. `image_sources` reports warnings, misses, false warnings and missing inputs for each image size. A blank detail column explicitly selects the base alone.
+
+**Previously labelled manifest.** Expected digest `7f5641687c387cc18f7f3139d52434febf6ffc2f26028d3f545d9abe5804e340`.
+
+```csv
+frame,detail,expected
+val/data_1780232356_89.rgb,val/data_1780232356_89.detail.rgb,red_visible
+val/data_1780145965_19.rgb,val/data_1780145965_19.detail.rgb,no_visible_red
+val/data_1780232069_87.rgb,val/data_1780232069_87.detail.rgb,no_visible_red
+val/data_1780232071_9.rgb,val/data_1780232071_9.detail.rgb,no_visible_red
+val/data_1780232110_13.rgb,val/data_1780232110_13.detail.rgb,no_visible_red
+val/data_1780232271_96.rgb,val/data_1780232271_96.detail.rgb,no_visible_red
+val/data_1780232297_15.rgb,val/data_1780232297_15.detail.rgb,no_visible_red
+train/data_1780232275_06.rgb,train/data_1780232275_06.detail.rgb,red_visible
+train/data_1780232357_8.rgb,train/data_1780232357_8.detail.rgb,red_visible
+train/data_1780232653_94.rgb,train/data_1780232653_94.detail.rgb,red_visible
+train/data_1780232198_86.rgb,train/data_1780232198_86.detail.rgb,no_visible_red
+train/data_1780232339_39.rgb,train/data_1780232339_39.detail.rgb,no_visible_red
+train/data_1780232427_33.rgb,train/data_1780232427_33.detail.rgb,no_visible_red
+train/data_1780232484_27.rgb,train/data_1780232484_27.detail.rgb,no_visible_red
+train/data_1780232613_71.rgb,train/data_1780232613_71.detail.rgb,no_visible_red
+train/data_1780232686_54.rgb,train/data_1780232686_54.detail.rgb,no_visible_red
+train/data_1780232756_25.rgb,train/data_1780232756_25.detail.rgb,red_visible
+train/data_1780234850_37.rgb,train/data_1780234850_37.detail.rgb,red_visible
+train/data_1780145962_08.rgb,train/data_1780145962_08.detail.rgb,no_visible_red
+train/data_1780232070_81.rgb,train/data_1780232070_81.detail.rgb,no_visible_red
+train/data_1780232269_0.rgb,train/data_1780232269_0.detail.rgb,no_visible_red
+train/data_1780232302_11.rgb,train/data_1780232302_11.detail.rgb,no_visible_red
+train/data_1780232344_31.rgb,train/data_1780232344_31.detail.rgb,no_visible_red
+train/data_1780232489_19.rgb,train/data_1780232489_19.detail.rgb,no_visible_red
+train/data_1780232608_61.rgb,train/data_1780232608_61.detail.rgb,no_visible_red
+train/data_1780232671_55.rgb,train/data_1780232671_55.detail.rgb,no_visible_red
+train/data_1780232681_57.rgb,train/data_1780232681_57.detail.rgb,no_visible_red
+train/data_1780234837_42.rgb,train/data_1780234837_42.detail.rgb,no_visible_red
+```
+
+**Newly labelled manifest.** Expected digest `33415d90c0877cd35ccb6cb0bc456031389483ae3e9963e14b69731f19b67bd3`.
+
+```csv
+frame,detail,expected
+train/data_1780234849_48.rgb,train/data_1780234849_48.detail.rgb,red_visible
+train/data_1780232067_89.rgb,train/data_1780232067_89.detail.rgb,no_visible_red
+train/data_1780232098_03.rgb,train/data_1780232098_03.detail.rgb,no_visible_red
+train/data_1780232300_1.rgb,train/data_1780232300_1.detail.rgb,no_visible_red
+train/data_1780232342_3.rgb,train/data_1780232342_3.detail.rgb,no_visible_red
+train/data_1780232606_59.rgb,train/data_1780232606_59.detail.rgb,no_visible_red
+train/data_1780232614_64.rgb,train/data_1780232614_64.detail.rgb,no_visible_red
+train/data_1780234838_34.rgb,train/data_1780234838_34.detail.rgb,no_visible_red
+train/data_1780232273_02.rgb,train/data_1780232273_02.detail.rgb,red_visible
+train/data_1780232354_86.rgb,train/data_1780232354_86.detail.rgb,red_visible
+train/data_1780232754_2.rgb,train/data_1780232754_2.detail.rgb,red_visible
+train/data_1780232338_29.rgb,train/data_1780232338_29.detail.rgb,no_visible_red
+train/data_1780232564_1.rgb,train/data_1780232564_1.detail.rgb,no_visible_red
+```
+
+<!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
 
 ## Compare a scene with external road geometry
 

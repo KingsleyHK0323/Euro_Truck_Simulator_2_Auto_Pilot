@@ -2,11 +2,14 @@
 # Edited by: OpenAI-Codex_desktop_review
 # Edited by: OpenAI-Codex
 # Edited by: OpenAI-Codex_driver_authorization
+# Edited by: OpenAI-Codex_traffic_display
 # Runs the production reader and the unmodified Tick body with synthetic inputs.
 $ErrorActionPreference = 'Stop'
 
 $readerSource = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../GameFrameReader.cs')
 $readerSource = "#nullable enable`n" + $readerSource
+$publisher = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../PerceptionFramePublisher.cs')
+$publisher = $publisher.Substring($publisher.IndexOf('[Flags]'))
 $serviceSource = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../PerceptionCaptureService.cs')
 $signature = [regex]::Match($serviceSource, '(?m)^    private void Tick\(object\? sender, EventArgs e\)\s*\{')
 if (-not $signature.Success) { throw 'Cannot locate the production capture Tick method.' }
@@ -33,10 +36,34 @@ if (!$coverage.Success) { throw 'Cannot locate production coverage setting.' }
 
 $syntheticSource = @'
 
-[Flags]
-internal enum PerceptionFrameFlags : uint
+__ACTUAL_PUBLISHER__
+
+public sealed class PythonReaderFrames : IDisposable
 {
-    None = 0, GameFocused = 1, InputMonitorHealthy = 2, ManualInputActive = 4, FrameValid = 8
+    private readonly PerceptionFramePublisher _publisher;
+    public string Name { get; } = "Local\\ETS2AP_CrossLanguage_" + Guid.NewGuid().ToString("N");
+
+    public PythonReaderFrames() => _publisher = new PerceptionFramePublisher(Name, Name + ".lock");
+
+    public void Write(bool withDetail)
+    {
+        byte[] rgb = new byte[PerceptionFramePublisher.PixelBytes];
+        for (int i = 0; i < rgb.Length; ++i)
+            rgb[i] = (byte)((i + (withDetail ? 17 : 89)) % 251);
+        const PerceptionFrameFlags flags = PerceptionFrameFlags.GameFocused | PerceptionFrameFlags.FrameValid;
+        if (withDetail)
+        {
+            byte[] detail = new byte[SignalDetailFrame.PixelBytes];
+            for (int i = 0; i < detail.Length; ++i) detail[i] = (byte)((i + 71) % 251);
+            _publisher.Publish(rgb, 1_000_000_000, flags, detail);
+        }
+        else
+        {
+            _publisher.Publish(rgb, 1_010_000_000, flags);
+        }
+    }
+
+    public void Dispose() => _publisher.Dispose();
 }
 
 __ACTUAL_MONITOR_POLICY__
@@ -68,11 +95,13 @@ internal sealed class SyntheticPublisher
     internal ulong Timestamp;
     internal PerceptionFrameFlags Flags;
     internal byte Pixel;
-    internal void Publish(byte[] rgb, ulong timestamp, PerceptionFrameFlags flags)
+    internal byte? DetailPixel;
+    internal void Publish(byte[] rgb, ulong timestamp, PerceptionFrameFlags flags, byte[]? detail)
     {
         Timestamp = timestamp;
         Flags = flags;
         Pixel = rgb[0];
+        DetailPixel = detail?[0];
     }
 }
 
@@ -80,6 +109,7 @@ internal sealed class SyntheticCapture
 {
     internal const int GameProcessId = 42;
     private const int Rgb24Bytes = 160 * 90 * 3;
+    private readonly byte[] _detailRgb = new byte[SignalDetailFrame.PixelBytes];
     internal bool PhysicalDeviceCoverageValidated = __SHIPPING_COVERAGE__;
     private readonly GameFrameReader _gameFrameReader;
     private readonly SyntheticButtons _pressedKeys = new();
@@ -100,6 +130,7 @@ internal sealed class SyntheticCapture
     private bool _loseFocusDuringPoll;
     internal bool PollSucceeded = true;
     internal bool PollActive;
+    internal bool GdiHasDetail;
     internal SyntheticPipe Pipe => _inputPipe;
 
     internal SyntheticCapture(GameFrameReader reader) { _gameFrameReader = reader; }
@@ -111,10 +142,12 @@ internal sealed class SyntheticCapture
         if (_loseFocusDuringPoll) _focused = false;
         return new XInputPoll(PollActive, PollSucceeded);
     }
-    private bool TryCapture(nint window, byte[] rgb)
+    private bool TryCapture(nint window, byte[] rgb, byte[] detail, out bool detailValid)
     {
+        detailValid = GdiHasDetail && _gdiSucceeds;
         if (!_gdiSucceeds) return false;
         Array.Fill(rgb, (byte)0xA5);
+        if (detailValid) Array.Fill(detail, (byte)0xA6);
         return true;
     }
 
@@ -131,6 +164,7 @@ __ACTUAL_TICK__
     internal ulong Timestamp => _publisher.Timestamp;
     internal bool FrameValid => (_publisher.Flags & PerceptionFrameFlags.FrameValid) != 0;
     internal byte Pixel => _publisher.Pixel;
+    internal byte? DetailPixel => _publisher.DetailPixel;
     internal bool Manual => (_publisher.Flags & PerceptionFrameFlags.ManualInputActive) != 0;
 }
 
@@ -151,12 +185,13 @@ public static class FrameFreshnessSynthetic
         private MemoryMappedFile _mapping = null!;
         private MemoryMappedViewAccessor _writer = null!;
 
-        internal Fixture() { Attach(); }
+        private readonly int _size;
+        internal Fixture(int size = PacketSize) { _size = size; Attach(); }
         private void Attach()
         {
-            _mapping = MemoryMappedFile.CreateNew(null, PacketSize, MemoryMappedFileAccess.ReadWrite);
-            _writer = _mapping.CreateViewAccessor(0, PacketSize, MemoryMappedFileAccess.ReadWrite);
-            MemoryMappedViewAccessor view = _mapping.CreateViewAccessor(0, PacketSize, MemoryMappedFileAccess.Read);
+            _mapping = MemoryMappedFile.CreateNew(null, _size, MemoryMappedFileAccess.ReadWrite);
+            _writer = _mapping.CreateViewAccessor(0, _size, MemoryMappedFileAccess.ReadWrite);
+            MemoryMappedViewAccessor view = SignalDetailFrame.OpenView(_mapping, MemoryMappedFileAccess.Read);
             var field = typeof(GameFrameReader).GetField("_view",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
                 ?? throw new InvalidOperationException("Reader view field not found.");
@@ -187,6 +222,24 @@ public static class FrameFreshnessSynthetic
             _mapping.Dispose();
             Attach();
         }
+        internal void Detail(ulong sequence, ulong timestamp)
+        {
+            byte[] header = new byte[32];
+            "E2SD"u8.CopyTo(header);
+            BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(4), 1);
+            BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(8), sequence);
+            BinaryPrimitives.WriteUInt64LittleEndian(header.AsSpan(16), timestamp);
+            BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(24), 768);
+            BinaryPrimitives.WriteUInt16LittleEndian(header.AsSpan(26), 320);
+            BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(28), 737280);
+            _writer.WriteArray(PacketSize, header, 0, header.Length);
+            _writer.Write(PacketSize + 32, (byte)0x7B);
+            _writer.Write(PacketSize + 32 + 737280 - 1, (byte)0xE9);
+        }
+        internal void FlipDetailByte(int offset)
+        {
+            _writer.Write(PacketSize + offset, (byte)(_writer.ReadByte(PacketSize + offset) ^ 1));
+        }
         public void Dispose() { Reader.Dispose(); _writer.Dispose(); _mapping.Dispose(); }
     }
 
@@ -210,6 +263,95 @@ public static class FrameFreshnessSynthetic
 
     public static int Run()
     {
+        Check("perception publisher preserves the base mapping and binds optional detail to its own sequence", () =>
+        {
+            byte[] rgb = new byte[PixelBytes], detail = new byte[737280], basic = new byte[PacketSize];
+            rgb[0] = 0x11; detail[0] = 0x61; detail[^1] = 0x73;
+            const PerceptionFrameFlags valid = PerceptionFrameFlags.FrameValid | PerceptionFrameFlags.GameFocused;
+            foreach (bool legacy in new[]{false,true})
+            {
+                string name = "Local\\ETS2AP_UI_Check_" + Guid.NewGuid().ToString("N");
+                using var prior = legacy ? MemoryMappedFile.CreateNew(name, PacketSize, MemoryMappedFileAccess.ReadWrite) : null;
+                using var publisher = new PerceptionFramePublisher(name, name + ".lock");
+                using var map = MemoryMappedFile.OpenExisting(name, MemoryMappedFileRights.Read);
+                using var view = map.CreateViewAccessor(0, legacy ? PacketSize : SignalDetailFrame.MappingSize,
+                    MemoryMappedFileAccess.Read);
+                publisher.Publish(rgb, SourceTime, valid, detail);
+                view.ReadArray(0, basic, 0, basic.Length);
+                Require(basic.AsSpan().SequenceEqual(PerceptionFramePublisher.CreatePacket(rgb, SourceTime, valid, 2)),
+                    "Legacy perception bytes changed.");
+                if (legacy) continue;
+                byte[] header = new byte[32];
+                view.ReadArray(PacketSize, header, 0, header.Length);
+                Require(header.AsSpan(0,4).SequenceEqual("E2SD"u8) &&
+                    BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(4)) == 1 &&
+                    BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(6)) == 0 &&
+                    BinaryPrimitives.ReadUInt64LittleEndian(header.AsSpan(8)) == 2 &&
+                    BinaryPrimitives.ReadUInt64LittleEndian(header.AsSpan(16)) == SourceTime &&
+                    BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(24)) == 768 &&
+                    BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(26)) == 320 &&
+                    BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(28)) == 737280 &&
+                    view.ReadByte(43264+32) == 0x61 && view.ReadByte(43264+32+737280-1) == 0x73,
+                    "Unexpected perception detail bytes or source binding.");
+                foreach (var missing in new[]{PerceptionFrameFlags.FrameValid, PerceptionFrameFlags.GameFocused, valid})
+                {
+                    publisher.Publish(rgb, SourceTime+Ms, valid, detail);
+                    publisher.Publish(rgb, SourceTime+2*Ms, missing, missing == valid ? null : detail);
+                    view.ReadArray(PacketSize, header, 0, header.Length);
+                    Require(header.AsSpan().IndexOfAnyExcept((byte)0) < 0, "An unavailable crop retained an old header.");
+                }
+            }
+        });
+        Check("detail requires an intact matching trailer and the same even parent frame", () =>
+        {
+            using var f = new Fixture(SignalDetailFrame.MappingSize);
+            f.Write(2, SourceTime);
+            f.Detail(2, SourceTime);
+            byte[] rgb = new byte[PixelBytes], detail = new byte[737280];
+            bool Read(out bool present) => f.Reader.TryRead(rgb, SourceTime + Ms, GameProcessId, detail, out present);
+            Require(Read(out bool valid) && valid && detail[0] == 0x7B && detail[^1] == 0xE9,
+                "The valid attached RGB frame was not read in full.");
+            foreach (int at in new[] { 0, 4, 6, 8, 16, 24, 26, 28 })
+            {
+                f.FlipDetailByte(at);
+                Require(Read(out valid) && !valid && rgb[0] == 0x3C, "A bad trailer affected the base frame.");
+                f.FlipDetailByte(at);
+            }
+            f.Write(4, SourceTime + Ms);
+            Require(Read(out valid) && !valid, "A new parent reused the old crop.");
+            f.Detail(4, SourceTime + Ms);
+            Require(Read(out valid) && valid, "A new matching trailer was rejected.");
+            f.Write(5, SourceTime + Ms);
+            Require(!Read(out valid) && !valid, "An odd parent exposed detail.");
+            f.Write(6, SourceTime + Ms, GameProcessId + 1);
+            f.Detail(6, SourceTime + Ms);
+            Require(!Read(out valid) && !valid, "Another process exposed detail.");
+        });
+        Check("legacy and native/GDI/focus transitions never reuse an old crop", () =>
+        {
+            using var old = new Fixture();
+            old.Write(2, SourceTime);
+            var capture = new SyntheticCapture(old.Reader);
+            capture.Fire(SourceTime, true, true);
+            Require(capture.FrameValid && capture.DetailPixel is null, "Legacy base pixels require no trailer.");
+            using var f = new Fixture(SignalDetailFrame.MappingSize);
+            capture = new SyntheticCapture(f.Reader);
+            f.Write(2, SourceTime); f.Detail(2, SourceTime);
+            capture.Fire(SourceTime, true, true);
+            Require(capture.Pixel == 0x3C && capture.DetailPixel == 0x7B && capture.Timestamp == SourceTime,
+                "The native frame did not retain its paired crop and source time.");
+            f.Write(4, SourceTime + Ms, GameProcessId + 1);
+            capture.Fire(SourceTime + Ms, true, true);
+            Require(capture.Pixel == 0xA5 && capture.DetailPixel is null, "GDI base reused a native crop.");
+            capture.GdiHasDetail = true;
+            capture.Fire(SourceTime + 2 * Ms, true, true);
+            Require(capture.Pixel == 0xA5 && capture.DetailPixel == 0xA6 && capture.Timestamp == SourceTime + 2 * Ms,
+                "GDI fallback did not publish its own pair.");
+            capture.Fire(SourceTime + 3 * Ms, true, true, loseFocusDuringPoll: true);
+            Require(!capture.FrameValid && capture.DetailPixel is null, "Focus loss published private crop pixels.");
+            capture.Fire(SourceTime + 4 * Ms, false, true);
+            Require(!capture.FrameValid && capture.DetailPixel is null, "An unfocused tick reused a previous crop.");
+        });
         Check("capture supplies background and focused input evidence", () =>
         {
             using var f = new Fixture();
@@ -383,8 +525,77 @@ public static class FrameFreshnessSynthetic
 '@
 
 $syntheticSource = $syntheticSource.Replace('__ACTUAL_MONITOR_POLICY__', $safetySource.Substring($safetyClass)).Replace('__SHIPPING_COVERAGE__', $coverage.Groups[1].Value)
-$syntheticSource = $syntheticSource.Replace('__ACTUAL_ASSIST_SESSION__', $sessionSource.Substring($sessionTypes))
+$syntheticSource = $syntheticSource.Replace('__ACTUAL_ASSIST_SESSION__', $sessionSource.Substring($sessionTypes)).Replace('__ACTUAL_PUBLISHER__', $publisher)
 $source = "using System;`nusing System.Collections.Generic;`n" + $readerSource + "`n" + $syntheticSource.Replace('__ACTUAL_TICK__', $tickSource)
 Add-Type -TypeDefinition $source -Language CSharp -IgnoreWarnings
 $result = [ETS2AP.Ui.FrameFreshnessSynthetic]::Run()
 if ($result -ne 0) { throw "Synthetic frame checks failed: $result" }
+
+# The producer stays open and the same Python reader consumes both frames over a real Windows mapping.
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $env:RUNNER_OS -eq 'Windows') {
+    $pythonRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../python')).Path
+    $pythonProbe = @'
+import sys
+from types import SimpleNamespace
+
+sys.path.insert(0, sys.argv[1])
+from ets2ap import perception
+
+perception.MAPPING_NAME = sys.argv[2]
+reader = perception.PerceptionReader()
+for phase, sequence, timestamp, shift in (("detail", 2, 1_000_000_000, 17), ("plain", 4, 1_010_000_000, 89)):
+    # Only the process-local name and sampled time are test inputs. Windows mapping and decoding are real.
+    perception.time = SimpleNamespace(perf_counter_ns=lambda: timestamp + 1_000_000)
+    if input() != phase:
+        raise RuntimeError("Unexpected publisher phase")
+    frame = reader.read()
+    if frame is None or (frame.sequence, frame.timestamp_ns, int(frame.flags)) != (sequence, timestamp, 9):
+        raise RuntimeError(f"Wrong {phase} sequence, timestamp or flags")
+    if frame.rgb != bytes((i + shift) % 251 for i in range(160 * 90 * 3)):
+        raise RuntimeError(f"Wrong {phase} base RGB24 bytes")
+    if phase == "detail":
+        if frame.signal_detail != bytes((i + 71) % 251 for i in range(768 * 320 * 3)):
+            raise RuntimeError("Wrong or missing attached detail pixels")
+    elif frame.signal_detail is not None:
+        raise RuntimeError("A plain frame retained the previous detail")
+    print(phase, flush=True)
+'@
+    $frames = [ETS2AP.Ui.PythonReaderFrames]::new()
+    $process = $null
+    try {
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        foreach ($argument in @('-I', '-S', '-B', '-u', '-c', $pythonProbe, $pythonRoot, $frames.Name)) {
+            $start.ArgumentList.Add($argument)
+        }
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.CreateNoWindow = $true
+        $process = [Diagnostics.Process]::Start($start)
+        foreach ($phase in @('detail', 'plain')) {
+            $frames.Write($phase -eq 'detail')
+            $process.StandardInput.WriteLine($phase)
+            $process.StandardInput.Flush()
+            $reply = $process.StandardOutput.ReadLineAsync()
+            if (-not $reply.Wait(15000) -or $reply.Result -ne $phase) {
+                throw "Python PerceptionReader failed to confirm the $phase frame."
+            }
+        }
+        $process.StandardInput.Close()
+        if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0) {
+            throw 'Python PerceptionReader did not exit successfully.'
+        }
+        Write-Output 'PASS C# publisher to Python PerceptionReader: detail and following plain frame'
+    } finally {
+        try {
+            if ($null -ne $process -and -not $process.HasExited) {
+                $process.Kill($true)
+                if (-not $process.WaitForExit(5000)) { throw 'Python perception reader did not exit.' }
+            }
+        } finally {
+            if ($null -ne $process) { $process.Dispose() }
+            $frames.Dispose()
+        }
+    }
+}

@@ -1,6 +1,7 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex
 #include "ets2ap/plugin/gameframe_capture.h"
+#include "gameframe_signal_detail.h"
 
 #include <Aclapi.h>
 #include <Windows.h>
@@ -34,6 +35,7 @@ constexpr std::uint16_t kHeight = 90;
 constexpr std::uint32_t kPixelFormatRgb24 = 1U;
 constexpr std::uint32_t kPixelBytes = static_cast<std::uint32_t>(kWidth) * kHeight * 3U;
 constexpr std::size_t kPacketSize = kHeaderSize + kPixelBytes;
+constexpr std::size_t kExtendedSize = kPacketSize + signal_detail::kExtent;
 constexpr std::size_t kPresentSlot = 8;
 constexpr std::size_t kReadbackCount = 2;
 constexpr std::uint64_t kCaptureIntervalNs = 50'000'000ULL;
@@ -185,30 +187,36 @@ public:
 
         SetLastError(ERROR_SUCCESS);
         mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, &attributes, PAGE_READWRITE,
-            0, static_cast<DWORD>(kPacketSize), kMappingName);
+            0, static_cast<DWORD>(kExtendedSize), kMappingName);
         if (!mapping_) { Close(); return false; }
         const bool existing_mapping = GetLastError() == ERROR_ALREADY_EXISTS;
         if (existing_mapping && !SecurityMatchesCurrentUser(mapping_, sid, error)) {
             Close();
             return false;
         }
-        view_ = MapViewOfFile(mapping_, FILE_MAP_WRITE, 0, 0, kPacketSize);
+        view_ = MapViewOfFile(mapping_, FILE_MAP_WRITE, 0, 0, kExtendedSize);
+        const bool requested_detail = view_ != nullptr;
+        // A reader can still hold the previous connector's shorter section open.
+        if (!view_) view_ = MapViewOfFile(mapping_, FILE_MAP_WRITE, 0, 0, kPacketSize);
         if (!view_) { Close(); return false; }
         MEMORY_BASIC_INFORMATION information{};
-        if (!VirtualQuery(view_, &information, sizeof(information)) ||
-            information.RegionSize < kPacketSize) {
+        if (VirtualQuery(view_, &information, sizeof(information)) != sizeof(information) ||
+            information.BaseAddress != view_ || information.State != MEM_COMMIT ||
+            information.Type != MEM_MAPPED || information.RegionSize < kPacketSize) {
             Close();
             return false;
         }
-        std::array<std::uint8_t, kPixelBytes> blank{};
-        return Publish(blank.data(), MonotonicNanoseconds(), false);
+        has_detail_ = requested_detail && information.RegionSize >= kExtendedSize;
+        return Publish(nullptr, MonotonicNanoseconds(), false);
     } catch (...) {
         Close();
         return false;
     }
 
-    bool Publish(const std::uint8_t* pixels, std::uint64_t timestamp_ns,
-                 bool valid) noexcept {
+    bool HasDetail() const noexcept { return has_detail_; }
+
+    bool Publish(const std::uint8_t* pixels, std::uint64_t timestamp_ns, bool valid,
+                 std::span<const std::uint8_t> detail = {}) noexcept {
         if (!view_ || timestamp_ns == 0 || (valid && !pixels)) return false;
         GameFramePacket packet{};
         std::memcpy(packet.header.magic, "E2GF", 4);
@@ -238,6 +246,9 @@ public:
             reinterpret_cast<const std::byte*>(&packet) +
                 offsetof(GameFrameHeader, timestamp_ns),
             kPacketSize - offsetof(GameFrameHeader, timestamp_ns));
+        if (has_detail_)
+            signal_detail::WriteTail({bytes + kPacketSize, signal_detail::kExtent},
+                valid ? detail : std::span<const std::uint8_t>{}, even, timestamp_ns);
         std::atomic_thread_fence(std::memory_order_release);
         sequence.store(even, std::memory_order_release);
         return true;
@@ -245,6 +256,7 @@ public:
 
     void Close() noexcept {
         if (view_) { UnmapViewOfFile(view_); view_ = nullptr; }
+        has_detail_ = false;
         if (mapping_) { CloseHandle(mapping_); mapping_ = nullptr; }
         if (writer_semaphore_) {
             if (owns_semaphore_) (void)ReleaseSemaphore(writer_semaphore_, 1, nullptr);
@@ -264,6 +276,7 @@ private:
     HANDLE writer_semaphore_{nullptr};
     HANDLE mapping_{nullptr};
     void* view_{nullptr};
+    bool has_detail_{false};
     bool owns_semaphore_{false};
     bool owns_registry_claim_{false};
 };
@@ -552,7 +565,7 @@ private:
         return true;
     }
 
-    void ConvertToRgb(const D3D11_MAPPED_SUBRESOURCE& mapped) noexcept {
+    std::span<const std::uint8_t> ConvertToRgb(const D3D11_MAPPED_SUBRESOURCE& mapped) noexcept {
         const bool bgra = format_ == DXGI_FORMAT_B8G8R8A8_UNORM ||
             format_ == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
         const auto* source = static_cast<const std::uint8_t*>(mapped.pData);
@@ -568,6 +581,11 @@ private:
                 rgb_[target + 2] = pixel[bgra ? 0 : 2];
             }
         }
+        if (publisher_.HasDetail() && signal_detail::CopyCrop(
+                {source, static_cast<std::size_t>(mapped.RowPitch) * height_},
+                width_, height_, mapped.RowPitch, bgra, signal_detail_rgb_))
+            return signal_detail_rgb_;
+        return {};
     }
 
     void ReadCompletedSlots() noexcept {
@@ -587,9 +605,13 @@ private:
             if (result == DXGI_ERROR_WAS_STILL_DRAWING) continue;
             slot.pending = false;
             if (FAILED(result)) continue;
-            ConvertToRgb(mapped);
+            if (!mapped.pData || static_cast<std::uint64_t>(width_) * 4U > mapped.RowPitch) {
+                context_->Unmap(slot.staging, 0);
+                continue;
+            }
+            const auto detail = ConvertToRgb(mapped);
             context_->Unmap(slot.staging, 0);
-            if (publisher_.Publish(rgb_.data(), slot.timestamp_ns, true))
+            if (publisher_.Publish(rgb_.data(), slot.timestamp_ns, true, detail))
                 last_published_timestamp_ns_ = slot.timestamp_ns;
         }
     }
@@ -650,6 +672,7 @@ private:
     ID3D11DeviceContext* context_{nullptr};
     std::array<ReadbackSlot, kReadbackCount> slots_{};
     std::array<std::uint8_t, kPixelBytes> rgb_{};
+    std::array<std::uint8_t, signal_detail::kBytes> signal_detail_rgb_{};
     UINT width_{0};
     UINT height_{0};
     UINT sample_count_{0};

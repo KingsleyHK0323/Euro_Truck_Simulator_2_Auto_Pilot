@@ -3,6 +3,7 @@
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex
 Edited by: OpenAI-Codex_traffic_reader
+Edited by: OpenAI-Codex_road_reference
 """
 
 import argparse
@@ -12,22 +13,36 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from zipfile import BadZipFile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_TOOLS = Path(__file__).resolve().parent
+sys.path[:0] = [str(_TOOLS.parent), str(_TOOLS)]
+from compare_scene_road import read_scene
 from ets2ap.lane_perception import detect_front_clear, detect_lane
-from ets2ap.perception_protocol import HEIGHT, PIXEL_BYTES, WIDTH
-from ets2ap.signal_perception import detect_red_signal
+from ets2ap.perception_protocol import HEIGHT, PIXEL_BYTES, SIGNAL_DETAIL_BYTES, WIDTH
+from ets2ap.signal_perception import detect_detail_red, detect_red_signal
 
 
-def _frames(manifest: Path, labels: tuple[str, str]) -> Iterator[tuple[str, str, bytes]]:
+def _raw_rgb(path: Path, size: int, line: int) -> bytes:
+    with path.open("rb") as stream:
+        pixels = stream.read(size + 1)
+    if len(pixels) != size:
+        raise ValueError(f"expected {size} RGB24 bytes at line {line}: {path.name}")
+    return pixels
+
+
+def _frames(manifest: Path, labels: tuple[str, str], *, allow_scenes=False) -> Iterator[tuple[str, str, bytes, bytes | None]]:
     seen_paths: dict[Path, int] = {}
     first_observations: dict[bytes, tuple[int, str]] = {}
+    scene_ids = {}
     observed_labels: set[str] = set()
     root = manifest.resolve().parent
     with manifest.open(encoding="utf-8-sig", newline="") as stream:
         rows = csv.DictReader(stream)
-        if rows.fieldnames != ["frame", "expected"]:
-            raise ValueError("expected CSV columns frame,expected")
+        with_detail = allow_scenes and rows.fieldnames == ["frame", "detail", "expected"]
+        if rows.fieldnames != ["frame", "expected"] and not with_detail:
+            options = " or frame,detail,expected" if allow_scenes else ""
+            raise ValueError("expected CSV columns frame,expected" + options)
         for row in rows:
             label = row["expected"]
             if None in row or not row["frame"] or label not in labels:
@@ -38,21 +53,49 @@ def _frames(manifest: Path, labels: tuple[str, str]) -> Iterator[tuple[str, str,
             if path in seen_paths:
                 raise ValueError(f"duplicate frame path at lines {seen_paths[path]} and {rows.line_num}")
             seen_paths[path] = rows.line_num
+            detail = None
             try:
-                with path.open("rb") as frame:
-                    rgb = frame.read(PIXEL_BYTES + 1)
+                detail_name = row.get("detail")
+                if detail_name:
+                    detail_path = (root / detail_name).resolve()
+                    if not detail_path.is_relative_to(root):
+                        raise ValueError(f"external detail at line {rows.line_num}")
+                    expected_detail = path.with_name(path.stem + ".detail.rgb")
+                    if path.suffix.lower() != ".rgb" or detail_path != expected_detail:
+                        raise ValueError(f"expected {expected_detail.name} beside its raw .rgb frame")
+                    if detail_path in seen_paths:
+                        raise ValueError(f"duplicate frame path at lines {seen_paths[detail_path]} and {rows.line_num}")
+                    seen_paths[detail_path] = rows.line_num
+                    detail = _raw_rgb(detail_path, SIGNAL_DETAIL_BYTES, rows.line_num)
+                if allow_scenes and path.suffix.lower() == ".zip":
+                    scene = read_scene(path)
+                    key = (scene.sequence, scene.frame_ns)
+                    if key in scene_ids:
+                        first_line, first_label = scene_ids[key]
+                        issue = "conflicting labels for the same scene" if first_label != label else "duplicate scene"
+                        raise ValueError(f"{issue} at lines {first_line} and {rows.line_num}")
+                    scene_ids[key] = (rows.line_num, label)
+                    rgb, detail = scene.rgb, scene.signal_detail
+                else:
+                    if with_detail and path.suffix.lower() != ".rgb":
+                        raise ValueError("expected a raw .rgb frame or a scene .zip")
+                    rgb = _raw_rgb(path, PIXEL_BYTES, rows.line_num)
             except OSError as error:
-                raise OSError(error.errno, f"unreadable frame at line {rows.line_num}", row["frame"]) from error
-            if len(rgb) != PIXEL_BYTES:
-                raise ValueError(f"expected {PIXEL_BYTES} RGB24 bytes at line {rows.line_num}: {row['frame']}")
-            fingerprint = hashlib.sha256(rgb).digest()
-            if fingerprint in first_observations:
-                first_line, first_label = first_observations[fingerprint]
-                issue = "conflicting labels for identical pixels" if first_label != label else "duplicate frame content"
-                raise ValueError(f"{issue} at lines {first_line} and {rows.line_num}")
-            first_observations[fingerprint] = (rows.line_num, label)
+                filename = Path(error.filename).name if error.filename else row["frame"]
+                raise OSError(error.errno, f"unreadable frame at line {rows.line_num}", filename) from error
+            except (BadZipFile, ValueError, KeyError, TypeError, RecursionError, OverflowError) as error:
+                raise ValueError(f"invalid frame at line {rows.line_num}: {row['frame']}: {error}") from error
+            for pixels in (rgb, detail):
+                if pixels is None:
+                    continue
+                fingerprint = hashlib.sha256(pixels).digest()
+                if fingerprint in first_observations:
+                    first_line, first_label = first_observations[fingerprint]
+                    issue = "conflicting labels for identical pixels" if first_label != label else "duplicate frame content"
+                    raise ValueError(f"{issue} at lines {first_line} and {rows.line_num}")
+                first_observations[fingerprint] = (rows.line_num, label)
             observed_labels.add(label)
-            yield row["frame"], label, rgb
+            yield row["frame"], label, rgb, detail
     if observed_labels != set(labels):
         raise ValueError(f"include both {labels[0]} and {labels[1]} scenes")
 
@@ -62,7 +105,7 @@ def evaluate(manifest: Path) -> dict:
     counts = {label: dict(clear=0, blocked=0, unknown=0) for label in labels}
     false_clear = []
     frame_count = 0
-    for name, label, rgb in _frames(manifest, labels):
+    for name, label, rgb, _ in _frames(manifest, labels):
         lane = detect_lane(rgb, width=WIDTH, height=HEIGHT)
         result = detect_front_clear(rgb, width=WIDTH, height=HEIGHT, lane_confidence=lane.confidence,
                                     lane_center_x=lane.center_x, lane=lane)
@@ -76,30 +119,43 @@ def evaluate(manifest: Path) -> dict:
             "labels_without_correct_prediction": missing}
 
 
+def _signal_counts(labels):
+    return {"frames": 0, "counts": {label: {"warn": 0, "unknown": 0} for label in labels},
+            "missed_red_frames": [], "false_warning_frames": []}
+
+
+def _score(result, name, label, warned):
+    result["frames"] += 1
+    result["counts"][label]["warn" if warned else "unknown"] += 1
+    if label == "red_visible" and not warned:
+        result["missed_red_frames"].append(name)
+    elif label == "no_visible_red" and warned:
+        result["false_warning_frames"].append(name)
+
+
 def evaluate_red_signals(manifest: Path) -> dict:
-    """Compare possible image warnings with visible-red labels from an independent observer."""
+    """Score the same independently labelled observation for each available view."""
     labels = ("red_visible", "no_visible_red")
-    counts = {label: dict(warn=0, unknown=0) for label in labels}
-    missed = []
-    false_warnings = []
-    frame_count = 0
-    for name, label, rgb in _frames(manifest, labels):
-        warned = detect_red_signal(rgb, width=WIDTH, height=HEIGHT) is True
-        counts[label]["warn" if warned else "unknown"] += 1
-        frame_count += 1
-        if label == "red_visible" and not warned:
-            missed.append(name)
-        elif label == "no_visible_red" and warned:
-            false_warnings.append(name)
-    return {"frames": frame_count, "counts": counts, "missed_red_frames": missed,
-            "false_warning_frames": false_warnings}
+    combined = _signal_counts(labels)
+    sources = {key: {**_signal_counts(labels), "missing_frames": []} for key in ("base", "detail")}
+    for name, label, rgb, detail in _frames(manifest, labels, allow_scenes=True):
+        base_warn = detect_red_signal(rgb, width=WIDTH, height=HEIGHT) is True
+        detail_warn = False
+        _score(sources["base"], name, label, base_warn)
+        if detail is None:
+            sources["detail"]["missing_frames"].append(name)
+        else:
+            detail_warn = detect_detail_red(detail) is True
+            _score(sources["detail"], name, label, detail_warn)
+        _score(combined, name, label, base_warn or detail_warn)
+    return {**combined, "image_sources": sources}
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__.partition("Edited by:")[0].strip())
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--red-signals", action="store_true",
-                        help="evaluate image warnings against red_visible and no_visible_red labels")
+                        help="score frame,expected or frame,detail,expected rows from raw RGB pairs or scene ZIPs")
     args = parser.parse_args(argv)
     try:
         report = evaluate_red_signals(args.manifest) if args.red_signals else evaluate(args.manifest)

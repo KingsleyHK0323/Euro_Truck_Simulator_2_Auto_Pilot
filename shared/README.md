@@ -5,8 +5,8 @@ Status: v1.0 draft. This directory is the contract between the native, Python, a
 | Channel | Producer | Consumer | Transport | Specification |
 |---|---|---|---|---|
 | Telemetry | native/plugin | python | 4096-byte Windows shared mapping; 240-byte v1.0 struct | [telemetry v1](ipc/telemetry.v1.md) |
-| Game frame | native/plugin | ui | 43,264-byte Windows shared mapping with a 64-byte v1.1 header, producer process ID and 160 × 90 RGB24 frame | [gameframe v1](ipc/gameframe.v1.md) |
-| Perception | ui | python | 43,264-byte Windows shared mapping; 64-byte v1.0 header and 160 × 90 RGB24 frame | [perception v1](ipc/perception.v1.md) |
+| Game frame | native/plugin | ui | 43,264-byte prefix with a v1.1 header, producer process ID and 160 × 90 RGB24 image. Optional same-frame signal crop extends the mapping to 780,576 bytes. | [gameframe v1](ipc/gameframe.v1.md) |
+| Perception | ui | python | 43,264-byte prefix with a v1.0 header and 160 × 90 RGB24 image. The same optional crop uses this writer's sequence and capture timestamp. | [perception v1](ipc/perception.v1.md#optional-signal-detail) |
 | Physical input | ui | native/input | Windows named pipe; 24-byte v1.0 state frames, 50 ms updates, 250 ms native receive expiry | [physical input v1](ipc/physical-input.v1.md) |
 | Control | python commands; native/input status | native/input commands; python status | Windows named pipe, overlapped I/O; v1.1 command claims and server capabilities | [control v1](ipc/control.v1.md) |
 | UI | python and ui | ui and python | Windows named pipe; v1.3 adds an optional navigation-duration snapshot; v1.1 perception and v1.2 native-control status remain compatible; engage uses state_revision | [ui v1](ipc/ui.v1.md), [JSON Schema](ipc/ui.v1.schema.json) |
@@ -34,6 +34,8 @@ To add a field:
 2. Define its default when an older producer omits it; keep existing fields and semantics unchanged.
 3. Increment minor and update the relevant specification and JSON Schema where applicable. State how an older reader skips it.
 4. Validate a new producer with an old reader and an old producer with a new reader before release. A change that cannot satisfy both directions needs a new major.
+
+The two image mappings keep their original prefix version because deployed readers validate that exact prefix. The optional signal trailer has its own magic, version and length. Adding it does not change any existing offset or required field.
 
 ## Safety ownership
 

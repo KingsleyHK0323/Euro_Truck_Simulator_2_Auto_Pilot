@@ -2,10 +2,12 @@
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex
+Edited by: OpenAI-Codex_traffic_reader
 """
 
 from dataclasses import replace
 import ctypes
+import struct
 import unittest
 from unittest.mock import Mock, patch
 
@@ -14,9 +16,10 @@ from ets2ap import driver_runtime
 from ets2ap.control_protocol import SafetyFlags
 from ets2ap.driver_runtime import DriverAssistRuntime
 from ets2ap.perception import PerceptionReader
-from ets2ap.perception_protocol import FrameFlags, PerceptionFrame, encode_frame
+from ets2ap.perception_protocol import FrameFlags, PerceptionFrame, SIGNAL_DETAIL_BYTES, decode_frame, encode_frame
 from ets2ap.telemetry import TelemetrySummary, WorldPlacement
 from test_driver_assist import _frame
+from test_signal_perception import detail_red_fixture
 
 
 BASE = 1_000_000_000
@@ -191,6 +194,51 @@ class RoadEvidenceTests(unittest.TestCase):
                     self.assertFalse(tick.safety_flags & SafetyFlags.FRONT_CLEAR)
                     self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
 
+    def test_detail_crop_warns_with_or_without_game_signal_and_preserves_manual_override(self):
+        base = encode_frame(2, BASE, self.frame.rgb, flags=FLAGS)
+        header = struct.pack("<4sHHQQHHI", b"E2SD", 1, 0, 2, BASE, 768, 320, SIGNAL_DETAIL_BYTES)
+        frame = decode_frame(base + header + detail_red_fixture(), now_ns=BASE)
+        for game, source in ((None, "image"), (True, "both")):
+            with self.subTest(game=game):
+                self.signals.possible_red_ahead.return_value = game
+                tick = self.runtime(True).evaluate(self.telemetry, frame, BASE)
+                self.assertEqual(tick.signal_caution, source)
+                self.assertIsNone(tick.front_clear)
+                self.assertFalse(tick.safety_flags & SafetyFlags.FRONT_CLEAR)
+                self.assertFalse(tick.command.engage)
+        manual = replace(frame, flags=FLAGS | FrameFlags.MANUAL_INPUT_ACTIVE)
+        tick = self.runtime(True).evaluate(self.telemetry, manual, BASE)
+        self.assertEqual(tick.command.reason, "MANUAL_OVERRIDE")
+        self.assertTrue(tick.safety_flags & SafetyFlags.MANUAL_INPUT_ACTIVE)
+        self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
+        self.assertEqual(self.runtime(True).evaluate(None, frame, BASE).signal_caution, "image")
+
+    def test_detail_inference_is_bounded_by_frame_validity_focus_and_post_inference_age(self):
+        detail = bytes(SIGNAL_DETAIL_BYTES)
+        detailed = replace(self.frame, signal_detail=detail)
+        with patch.object(driver_runtime, "detect_detail_red", return_value=True) as detector:
+            for sample in (self.frame, replace(self.frame, signal_detail=b"short"),
+                           replace(detailed, flags=FLAGS & ~FrameFlags.FRAME_VALID),
+                           replace(detailed, flags=FLAGS & ~FrameFlags.GAME_FOCUSED),
+                           replace(detailed, timestamp_ns=BASE - 150 * MS - 1)):
+                self.assertIsNone(self.runtime(False).evaluate(self.telemetry, sample, BASE).signal_caution)
+            with patch.object(driver_runtime, "detect_red_signal", return_value=True):
+                self.assertEqual(self.runtime(False).evaluate(self.telemetry, detailed, BASE).signal_caution, "image")
+            detector.assert_not_called()
+
+        def delayed(_detail):
+            self.clock = BASE + 150 * MS + 1
+            return True
+
+        for summary in (self.telemetry, None):
+            self.clock = BASE
+            with patch.object(driver_runtime, "detect_detail_red", side_effect=delayed) as detector:
+                tick = self.runtime(True).evaluate(summary, detailed, BASE)
+            detector.assert_called_once_with(detail)
+            self.assertIsNone(tick.signal_caution)
+            self.assertFalse(tick.command.engage)
+            self.assertIsNone(tick.front_clear)
+
     def test_red_light_is_not_misattributed_after_delay_focus_loss_or_replay(self):
         runtime = self.runtime(True)
 
@@ -235,9 +283,10 @@ class RoadEvidenceTests(unittest.TestCase):
 
     def test_engage_can_reread_unchanged_pixels_but_rejects_same_sequence_with_changed_contents(self):
         reader = PerceptionReader.__new__(PerceptionReader)
-        reader._previous_sequence = 0
+        reader._previous_frame = None
         reader._kernel32 = Mock()
         reader._kernel32.OpenFileMappingW.return_value = 1
+        reader._readable_view_size = lambda view: ctypes.sizeof(reader._kernel32.view_buffer)
 
         def expose(frame):
             packet = encode_frame(frame.sequence, frame.timestamp_ns, frame.rgb, flags=frame.flags)

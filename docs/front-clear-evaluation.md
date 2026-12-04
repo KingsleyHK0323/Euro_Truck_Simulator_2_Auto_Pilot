@@ -66,17 +66,18 @@ In this manifest the 160 by 90 detector returned unknown for all three visible r
 
 ## Reproduce the same-frame signal comparison
 
-The two manifests below identify 41 screenshots that were withheld from detail-detector development. The first 28 had been labelled for earlier work. The next 13 had never been used in those checks. Three different development images, including `train/data_1780232432_38` from the earlier base-only experiment, are excluded. The source is a single public dataset, so these results describe the listed images and can include related views from the same drive. There is no synchronized game-side signal feed. [Original ETS2LA PNGs at the pinned revision](https://huggingface.co/datasets/ETS2LA/ets2-object-detection-2k/tree/fcdc36b62a0078e62ba7c7cf7ca6d4fe5a938041/images).
+The three manifests below identify 56 screenshots that were withheld from detail-detector development. The first 28 had been labelled for earlier work. The next 13 were newly labelled. A further 15 were selected and labelled after the detector was frozen. Three different development images, including `train/data_1780232432_38` from the earlier base-only experiment, are excluded. The source is a single public dataset, so these results describe the listed images and can include related views from the same drive. There is no synchronized game-side signal feed. [Original ETS2LA PNGs at the pinned revision](https://huggingface.co/datasets/ETS2LA/ets2-object-detection-2k/tree/fcdc36b62a0078e62ba7c7cf7ca6d4fe5a938041/images).
 
 | Evaluation images | Visible red | Warnings from base alone | Warnings using both image sizes | Misses using both | False warnings / images without visible red |
 |---|---:|---:|---:|---:|---:|
 | Previously labelled, withheld | 6 | 0 | 3 | 3 | 0 / 22 |
 | Newly labelled, withheld | 4 | 0 | 1 | 3 | 0 / 9 |
-| Total | 10 | 0 | 4 | 6 | 0 / 31 |
+| Additional camera check | 5 | 0 | 1 | 4 | 0 / 10 |
+| Total | 15 | 0 | 5 | 10 | 0 / 41 |
 
 Candidate selection used public stoplight annotations. Colors were labelled from the original PNGs before measuring the detector. Unreadable colors were left out. The label describes a visible red vehicle signal anywhere in the view, which may govern a crossing lane. The camera warning can miss lights outside the fixed crop and lights with insufficient visible housing. These images establish neither permission to drive nor the detector's error rate in traffic.
 
-Save either manifest as a new CSV. Use a separate working directory containing the original PNGs under `images/train/` or `images/val/`. The following offline example uses Pillow to produce the two raw inputs from each original capture. The app and the evaluator both run without Pillow.
+Save each manifest as a separate CSV. Use a working directory containing the original PNGs under `images/train/` or `images/val/`. The following offline example uses Pillow to produce the two raw inputs from each original capture. The app and the evaluator both run without Pillow.
 
 ```python
 import csv
@@ -106,7 +107,7 @@ with manifest.open(encoding="utf-8", newline="") as stream:
 print(digest.hexdigest())
 ```
 
-Run `python -B python/tests/evaluate_front_clear.py --red-signals path/to/manifest.csv` from the source checkout. The two checks below return exit code 3 because each has missed reds. `image_sources` reports warnings, misses, false warnings and missing inputs for each image size. A blank detail column explicitly selects the base alone.
+Run `python -B python/tests/evaluate_front_clear.py --red-signals path/to/manifest.csv` from the source checkout. Each manifest returns exit code 3 because some reds were missed. `image_sources` reports warnings, misses, false warnings and missing inputs for each image size. A blank detail column explicitly selects the base alone.
 
 **Previously labelled manifest.** Expected digest `7f5641687c387cc18f7f3139d52434febf6ffc2f26028d3f545d9abe5804e340`.
 
@@ -160,6 +161,29 @@ train/data_1780232754_2.rgb,train/data_1780232754_2.detail.rgb,red_visible
 train/data_1780232338_29.rgb,train/data_1780232338_29.detail.rgb,no_visible_red
 train/data_1780232564_1.rgb,train/data_1780232564_1.detail.rgb,no_visible_red
 ```
+
+**Additional camera check.** Expected digest `644eb4841016b189eaf719aae9d2b7e621448d895f626a9e466a6371ea2ebe6d`. Two of its red frames show times outside the earlier sample periods. Three red frames are different images from approaches near earlier observations. The controls include highway scenes with tail lights, roadside signs and vehicle graphics.
+
+```csv
+frame,detail,expected
+train/data_1780145755_65.rgb,train/data_1780145755_65.detail.rgb,red_visible
+train/data_1780234174_41.rgb,train/data_1780234174_41.detail.rgb,red_visible
+train/data_1780232273_97.rgb,train/data_1780232273_97.detail.rgb,red_visible
+train/data_1780232353_77.rgb,train/data_1780232353_77.detail.rgb,red_visible
+train/data_1780232758_23.rgb,train/data_1780232758_23.detail.rgb,red_visible
+val/data_1780234847_44.rgb,val/data_1780234847_44.detail.rgb,no_visible_red
+train/data_1780232592_53.rgb,train/data_1780232592_53.detail.rgb,no_visible_red
+train/data_1780233183_67.rgb,train/data_1780233183_67.detail.rgb,no_visible_red
+train/data_1780233327_33.rgb,train/data_1780233327_33.detail.rgb,no_visible_red
+train/data_1780233478_05.rgb,train/data_1780233478_05.detail.rgb,no_visible_red
+train/data_1780233659_72.rgb,train/data_1780233659_72.detail.rgb,no_visible_red
+train/data_1780233803_34.rgb,train/data_1780233803_34.detail.rgb,no_visible_red
+train/data_1780234083_53.rgb,train/data_1780234083_53.detail.rgb,no_visible_red
+train/data_1780234931_68.rgb,train/data_1780234931_68.detail.rgb,no_visible_red
+train/data_1780235077_16.rgb,train/data_1780235077_16.detail.rgb,no_visible_red
+```
+
+All six misses in the first two manifests contained strong red pixels inside at least one annotated signal box within the crop. The largest such count per missed frame ranged from 5 to 123, using the color threshold defined above. A separate experiment tried two diagonal offsets of the sampling grid and required both to detect a complete lamp pair before adding a warning. This recovered two of the first ten reds. On the additional manifest, both settings detected the same one of five reds and gave no false warnings across the ten controls. The installer candidate uses the original sampling grid.
 
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
 

@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 // Edited by: OpenAI-Codex
 #pragma once
 
@@ -12,6 +13,8 @@ namespace ets2ap::plugin::signal_detail {
 
 inline constexpr std::uint32_t kCanvasWidth = 1280;
 inline constexpr std::uint32_t kCanvasHeight = 720;
+inline constexpr std::uint32_t kMinSourceWidth = kCanvasWidth * 3 / 4;
+inline constexpr std::uint32_t kMinSourceHeight = kCanvasHeight * 3 / 4;
 inline constexpr std::uint32_t kLeft = 256;
 inline constexpr std::uint32_t kTop = 32;
 inline constexpr std::uint16_t kWidth = 768;
@@ -41,7 +44,7 @@ inline std::size_t SourcePixel(std::uint32_t sample, std::uint32_t canvas,
 inline bool CopyCrop(std::span<const std::uint8_t> source, std::uint32_t width,
                      std::uint32_t height, std::uint32_t row_pitch, bool bgra,
                      std::span<std::uint8_t> rgb) noexcept {
-    if (width < kCanvasWidth || height < kCanvasHeight || 4ULL * width > row_pitch ||
+    if (width < kMinSourceWidth || height < kMinSourceHeight || 4ULL * width > row_pitch ||
         source.size() < static_cast<std::uint64_t>(row_pitch) * height || rgb.size() != kBytes)
         return false;
 

@@ -146,7 +146,7 @@ public static class Strings
     public static string ConnectorRepairRequired => Get(nameof(ConnectorRepairRequired));
     public static string ConnectorInstallCancelled => Get(nameof(ConnectorInstallCancelled));
     public static string ConnectorGameMustBeClosed => Get(nameof(ConnectorGameMustBeClosed));
-    public static string ServiceUnavailable => Get(nameof(ServiceUnavailable));
+    public static string DesktopService => Get(nameof(DesktopService));
     public static string SettingsTitle => Get(nameof(SettingsTitle));
     public static string Appearance => Get(nameof(Appearance));
     public static string ThemeDescription => Get(nameof(ThemeDescription));

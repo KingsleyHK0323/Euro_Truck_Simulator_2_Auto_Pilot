@@ -2,6 +2,7 @@
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_traffic_reader
+Edited by: OpenAI-Codex_game_signal
 """
 
 import math
@@ -97,6 +98,42 @@ class GameSignalChecks(unittest.TestCase):
                 position = (x, y, z)
                 self.assertIsNone(self.observe(_payload(_record(position=position)), 10, pose))
                 self.assertIs(self.observe(_payload(_record(position=position, remaining=7)), 20, pose), expected)
+
+    def test_equivalent_quaternion_sign_preserves_identity_without_refreshing_red(self):
+        for rotation in ((0.5, 0.5, -0.5, 0.5), (0, 0, 1, 0)):
+            with self.subTest(rotation=rotation):
+                opposite = tuple(-value for value in rotation)
+                self.reader.reset()
+                self.assertIsNone(self.observe(_payload(_record(state=8, rotation=rotation)), 10))
+                self.assertIs(self.observe(_payload(_record(rotation=opposite)), 20), True)
+                self.assertIs(self.observe(_payload(_record(rotation=rotation, remaining=9)), 30), True)
+                self.assertIs(self.observe(_payload(_record(rotation=opposite, remaining=9)), 150_000_030), True)
+                self.assertIsNone(self.observe(_payload(_record(rotation=rotation, remaining=9)), 150_000_031))
+                self.reader.reset()
+                self.assertIsNone(self.observe(_payload(_record(rotation=rotation)), 10))
+                self.assertIsNone(self.observe(_payload(_record(rotation=opposite)), 20))
+
+    def test_malformed_lamp_at_known_position_only_invalidates_its_own_history(self):
+        remote = (30, 9, -30)
+        for bad in (dict(remaining=math.nan), dict(remaining=-1), dict(rotation=(math.inf, 0, 0, 0)),
+                    dict(rotation=(0, 0, 0, 0))):
+            with self.subTest(bad=bad):
+                self.reader.reset()
+                self.assertIsNone(self.observe(_payload(_record(state=8), _record(position=remote)), 10))
+                self.assertIs(self.observe(_payload(_record(position=remote, **bad), _record()), 20), True)
+                self.assertIsNone(self.observe(_payload(_record(remaining=8), _record(**bad)), 30))
+                self.assertIsNone(self.observe(_payload(_record(remaining=7)), 40))
+                self.assertIs(self.observe(_payload(_record(remaining=6)), 50), True)
+                self.assertIsNone(self.observe(_payload(_record(**bad), _record(remaining=5)), 60))
+                self.assertIsNone(self.observe(_payload(_record(remaining=4)), 70))
+
+    def test_unlocatable_signal_record_invalidates_the_whole_snapshot(self):
+        self.assertIsNone(self.observe(_payload(_record(state=8)), 10))
+        self.assertIs(self.observe(_payload(_record()), 20), True)
+        unknown_position = _record(position=(math.nan, 9, -30))
+        self.assertIsNone(self.observe(_payload(_record(remaining=9), unknown_position), 30))
+        self.assertIsNone(self.observe(_payload(_record(remaining=8)), 40))
+        self.assertIs(self.observe(_payload(_record(remaining=7)), 50), True)
 
     def test_invalid_missing_or_empty_source_and_gate_never_assert_red(self):
         for lost in (None, bytes(1919), bytes(1921), bytes(1920),

@@ -163,7 +163,15 @@
               <TextBlock x:Name="InstallStatus" Style="{StaticResource MutedText}" Margin="0,9,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
           </Border>
-          <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="{x:Static res:Strings.ControlService}" Style="{StaticResource SectionTitle}"/><TextBlock Text="{x:Static res:Strings.ServiceUnavailable}" Style="{StaticResource MutedText}"/></StackPanel></Border>
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <TextBlock Text="{x:Static res:Strings.DesktopService}" Style="{StaticResource SectionTitle}"/>
+              <TextBlock x:Name="SetupConnectionTitle" Text="{Binding Text, ElementName=ConnectionTitle, Mode=OneWay}"/>
+              <TextBlock x:Name="SetupConnectionDetail" Text="{Binding Text, ElementName=ConnectionDetail, Mode=OneWay}" Style="{StaticResource MutedText}"/>
+              <TextBlock Text="{x:Static res:Strings.ControlService}" FontWeight="SemiBold" Margin="0,12,0,0"/>
+              <TextBlock x:Name="SetupControlCheck" Text="{Binding Text, ElementName=ControlCheck, Mode=OneWay}" Style="{StaticResource MutedText}"/>
+            </StackPanel>
+          </Border>
         </StackPanel>
         <StackPanel x:Name="SettingsPage" Visibility="Collapsed">
           <TextBlock x:Name="SettingsHeading" Text="{x:Static res:Strings.SettingsTitle}" Style="{StaticResource PageTitle}" Margin="0,0,0,25" Focusable="True"/>

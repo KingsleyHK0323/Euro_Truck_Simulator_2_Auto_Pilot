@@ -4,6 +4,12 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Show the desktop service connection and the game control channel in Setup. Both indicators follow Overview, including when the desktop service is connected but ETS2 is closed. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
+- Keep the upper-center traffic-light crop in game windows down to 960 × 540. In a replay at that size, the camera warned on seven of 28 visible reds and none of 71 controls. [Screenshots and resolution comparison](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/blob/Source_Code/docs/front-clear-evaluation.md#smaller-game-window-signal-check). (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
+- Preserve a nearby game light's red warning if another light at a different known position has a damaged reading, or if the provider expresses the same orientation with the opposite quaternion sign. A conflicting duplicate position, an unlocatable light or an expired feed still suppresses the affected evidence. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
 - Replay camera signal warnings on 90 labelled game screenshots from two collections. The camera detected five of 26 visible reds and gave no false warning on 64 controls. Two experimental rules improved only their development examples. Driving assist remains unavailable. [Frames, labels and results](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/blob/Source_Code/docs/front-clear-evaluation.md#independent-checks-across-two-screenshot-collections). (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
 
 - Warn when a truck or trailer extends across the strip ahead, even if its center is outside and the camera cannot distinguish it. The optional game traffic feed supplies each body's position, rotation and dimensions. An adjacent vehicle wholly outside the strip adds no warning. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)

@@ -59,6 +59,8 @@ Both game-frame and perception mappings use this independently versioned trailer
 
 The upper-center crop covers columns 256–1023 and rows 32–351 on a 1280 × 720 reference image. For reference coordinate `x` and source width `w`, the source column is `floor((2*x+1)*w/2560)`. Use the same formula for rows with the source height and divisor 1440. Both images come from one capture. Each writer uses its own parent sequence. WPF retains the original capture time when forwarding native pixels.
 
+The current writers can populate the crop from source images as small as 960 × 540. At that size some adjacent reference pixels sample the same source pixel. Readers use the same trailer layout, parent sequence and timestamp checks at every resolution. (Edited by: OpenAI-Codex)
+
 A writer with no detail clears the trailer header before publishing the even sequence. A short mapping, unknown trailer version, inconsistent dimensions, sequence or capture time leaves detail unavailable. Readers can still use a valid base image. Perception readers require both `FRAME_VALID` and `GAME_FOCUSED` before copying detail. Readers of the original format can map just the prefix. Windows exposes committed memory by page, so readable bytes alone do not establish valid image contents. Game input and a green or clear signal cannot be inferred from an absent crop.
 
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->

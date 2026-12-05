@@ -5,7 +5,7 @@ The v1.1 prototype publishes a best-effort D3D11 back-buffer image from the nati
 
 ## Mapping and snapshot
 
-The mapping is `Local\ETS2AP_GameFrame_v1`, with a single-writer semaphore named `Local\ETS2AP_GameFrame_v1.writer`. Its 43,264-byte prefix contains a 64-byte header and a 160 × 90 RGB24 frame. New writers can expose 780,576 bytes and include a 768 × 320 crop from the same D3D11 readback when the source is at least 1280 × 720. The format is little-endian and pixels are row-major, top row first. The writer makes the sequence odd before updating either image and publishes the next even value after both are complete. WPF checks the nonzero even sequence before and after copying. The prefix remains usable in an older, shorter mapping. [Signal detail layout](perception.v1.md#optional-signal-detail).
+The mapping is `Local\ETS2AP_GameFrame_v1`, with a single-writer semaphore named `Local\ETS2AP_GameFrame_v1.writer`. Its 43,264-byte prefix contains a 64-byte header and a 160 × 90 RGB24 frame. New writers can expose 780,576 bytes and include a 768 × 320 crop from the same D3D11 readback when the source is at least 960 pixels wide and 540 pixels tall. The format is little-endian and pixels are row-major, top row first. The writer makes the sequence odd before updating either image and publishes the next even value after both are complete. WPF checks the nonzero even sequence before and after copying. The prefix remains usable in an older, shorter mapping. [Signal detail layout](perception.v1.md#optional-signal-detail).
 
 | Offset | Size | Field | Type | Unit | Range / meaning |
 |---:|---:|---|---|---|---|

@@ -1,4 +1,5 @@
 # Edited by: OpenAI-Codex_Source_Code (OpenAI-Codex_Responsible: Source_Code)
+# Edited by: OpenAI-Codex_capture_resolution
 # Edited by: OpenAI-Codex_desktop_review
 # Edited by: OpenAI-Codex
 # Edited by: OpenAI-Codex_driver_authorization
@@ -347,9 +348,14 @@ public static class FrameFreshnessSynthetic
             capture.Fire(SourceTime + 2 * Ms, true, true);
             Require(capture.Pixel == 0xA5 && capture.DetailPixel == 0xA6 && capture.Timestamp == SourceTime + 2 * Ms,
                 "GDI fallback did not publish its own pair.");
-            capture.Fire(SourceTime + 3 * Ms, true, true, loseFocusDuringPoll: true);
+            capture.GdiHasDetail = false;
+            capture.Fire(SourceTime + 3 * Ms, true, true);
+            Require(capture.FrameValid && capture.Pixel == 0xA5 && capture.DetailPixel is null,
+                "A smaller GDI frame published the previous crop.");
+            capture.GdiHasDetail = true;
+            capture.Fire(SourceTime + 4 * Ms, true, true, loseFocusDuringPoll: true);
             Require(!capture.FrameValid && capture.DetailPixel is null, "Focus loss published private crop pixels.");
-            capture.Fire(SourceTime + 4 * Ms, false, true);
+            capture.Fire(SourceTime + 5 * Ms, false, true);
             Require(!capture.FrameValid && capture.DetailPixel is null, "An unfocused tick reused a previous crop.");
         });
         Check("capture supplies background and focused input evidence", () =>

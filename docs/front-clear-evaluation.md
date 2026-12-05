@@ -264,6 +264,46 @@ In a separate integration check, the three red frames from the first 2021 select
 
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
 
+## Smaller game-window signal check
+
+The D3D11 and foreground GDI publishers can supply the existing signal crop from 960 × 540 upwards. At that lower limit the crop covers 576 × 240 distinct source pixels. Sampling those pixels onto the fixed 768 × 320 grid cannot restore detail the game did not render.
+
+For the comparison below, four 2021 frames were set aside for camera development: `test/20210722-000008` row 0, `train/20210721-000004` row 320, `train/20210725-000014` row 1148 and `train/20210721-000005` row 1070. The remaining 86 frames from the preceding comparison and 13 newly labelled PNGs make 99. The new images include red-bordered speed signs, amber lights, green lights and tail lights. They were labelled before either sensor configuration was scored on them. Several show approaches from previously sampled drives. [Original PNGs](https://huggingface.co/datasets/ETS2LA/ets2-object-detection-2k/tree/fcdc36b62a0078e62ba7c7cf7ca6d4fe5a938041/images/train).
+
+| Resampled source size | Previous native warnings / visible reds | With detail / visible reds | False warnings / controls with detail |
+| --- | ---: | ---: | ---: |
+| 960 × 540 | 0 / 28 | 7 / 28 | 0 / 71 |
+| 1024 × 576 | 0 / 28 | 6 / 28 | 0 / 71 |
+| 1152 × 648 | 0 / 28 | 6 / 28 | 0 / 71 |
+| 1280 × 720 | 5 / 28 | 5 / 28 | 0 / 71 |
+
+Each row uses the same 99 screenshots. Decode the original image as RGB, use Pillow's `Image.Resampling.BOX` to resize it to the listed source size, then use the integer pixel-center formula above for both outputs. For the previous native result, omit the detail crop if the width is below 1280 or the height is below 720. Pass both variants through the production frame decoder and driver evaluation with a fresh synthetic timestamp. These are replayed, resized screenshots. They do not measure native game rendering, Windows GDI stretch filtering or graphics performance at those resolutions.
+
+At the original screenshot sizes, the existing detector and an experimental single-head rule both warned on six of 28 visible reds and none of the other 71 images. The rule recognized an additional development image but gave the same decisions on all 99 held-out originals. The candidate installer uses the existing detector.
+
+In a separate two-source replay, the camera missed the labelled red in three original frames: test recording `20210725-000011` row 1024, test `20210722-000008` row 2332 and train `20210725-000016` row 560. Each image was paired with a synthetic game signal changing from green to red, alongside a damaged reading at a different position. The desktop status protocol reported a game-only warning in all three cases and cleared the warning when the simulated feed disappeared. Steering and pedals stayed neutral. The game feed was generated for this check and was not recorded alongside those screenshots.
+
+Append these 13 rows to the preceding manifests after excluding the four development examples. The additional set's paired digest at the original source size is `e4b1e7d4e31b4f058cacc1505d82b5be927bc34cc068b23897e24ebaa15c96f3`.
+
+```csv
+frame,detail,expected
+train/data_1780145961_17.rgb,train/data_1780145961_17.detail.rgb,no_visible_red
+train/data_1780232066_79.rgb,train/data_1780232066_79.detail.rgb,no_visible_red
+train/data_1780232649_91.rgb,train/data_1780232649_91.detail.rgb,red_visible
+train/data_1780232673_51.rgb,train/data_1780232673_51.detail.rgb,no_visible_red
+train/data_1780232679_59.rgb,train/data_1780232679_59.detail.rgb,no_visible_red
+train/data_1780145894_78.rgb,train/data_1780145894_78.detail.rgb,no_visible_red
+train/data_1780233301_19.rgb,train/data_1780233301_19.detail.rgb,no_visible_red
+train/data_1780233789_27.rgb,train/data_1780233789_27.detail.rgb,no_visible_red
+train/data_1780232271_04.rgb,train/data_1780232271_04.detail.rgb,no_visible_red
+train/data_1780232298_09.rgb,train/data_1780232298_09.detail.rgb,no_visible_red
+train/data_1780232355_78.rgb,train/data_1780232355_78.detail.rgb,red_visible
+train/data_1780232700_9.rgb,train/data_1780232700_9.detail.rgb,red_visible
+train/data_1780232757_16.rgb,train/data_1780232757_16.detail.rgb,red_visible
+```
+
+<!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
+
 ## Compare a scene with external road geometry
 
 The optional ETS2LA **Visualization Sockets** plugin publishes nearby road endpoints, road lengths, lane offsets and junction templates. The simulator telemetry delivered by the ETS2AP connector includes the truck's pose. It does not include those road shapes. To compare the two, use an existing compatible ETS2LA session with Visualization Sockets enabled and capture both near the same location. Record the game build, map and loaded mods separately. [Upstream plugin and endpoint](https://github.com/ETS2LA/official-plugins/blob/a05484a65451b7e8b872e5f337b630e344b105a7/Plugins/VisualizationSockets/VisualizationSockets.cs#L24-L78) · [Road format](https://github.com/ETS2LA/official-plugins/blob/a05484a65451b7e8b872e5f337b630e344b105a7/Plugins/VisualizationSockets/Classes.cs#L16-L74).

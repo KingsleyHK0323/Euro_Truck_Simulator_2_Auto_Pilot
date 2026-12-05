@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 // Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
@@ -87,6 +88,7 @@ internal static class Program
             ("Driver-assist session authorization", DriverAssistSessionChecks.Run),
             ("Windows canonical peer paths", CheckWindowsCanonicalPeerPaths),
             ("Perception frame protocol", CheckPerceptionFrameProtocol),
+            ("GDI detail capture resolution", CheckGdiDetailResolution),
             ("Capture follows the connected game window", CheckCaptureGameWindow),
             ("Bundled Python service launch and restart policy", CheckPythonServiceLaunchConfiguration),
             ("Connector release metadata", CheckConnectorReleaseMetadata),
@@ -305,6 +307,31 @@ internal static class Program
         PerceptionCaptureService.CopyGdiPixels(baseBgra, 160, 90, rgb, null);
         Require(rgb.AsSpan(rgb.Length - 3).SequenceEqual(new byte[] { 7, 8, 9 }),
             "The original 160x90 GDI capture must work without detail.");
+    }
+
+    private static void CheckGdiDetailResolution()
+    {
+        foreach (var (width, height) in new[] { (960, 540), (960, 720), (1280, 540), (1280, 720), (3840, 2160) })
+            Require(PerceptionCaptureService.SupportsGdiDetail(width, height), "An eligible GDI size lost its crop.");
+        foreach (var (width, height) in new[] { (959, 720), (1280, 539), (3841, 540), (960, 2161) })
+            Require(!PerceptionCaptureService.SupportsGdiDetail(width, height), "An unsupported GDI size enabled a crop.");
+
+        // The same 960x540 bitmap supplies the base center and each repeated detail pixel.
+        byte[] source = new byte[960 * 540 * 4];
+        source[(3 * 960 + 3) * 4 + 2] = 19;
+        source[(25 * 960 + 193) * 4 + 2] = 83;
+        source[(263 * 960 + 767) * 4] = 97;
+        byte[] rgb = new byte[PerceptionFramePublisher.PixelBytes];
+        byte[] detail = new byte[SignalDetailFrame.PixelBytes];
+        PerceptionCaptureService.CopyGdiPixels(source, 960, 540, rgb, detail);
+        Require(rgb[0] == 19 && detail[^1] == 97, "Wrong base center, detail edge or BGRA channel order.");
+        for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 4; x++)
+            {
+                bool repeatedPixel = (x == 1 || x == 2) && (y == 1 || y == 2);
+                Require(detail[(y * SignalDetailFrame.Width + x) * 3] == (repeatedPixel ? 83 : 0),
+                    "The 4:3 enlargement must repeat the correct source pixel on each axis.");
+            }
     }
 
     private static void CheckStatusProtocol()

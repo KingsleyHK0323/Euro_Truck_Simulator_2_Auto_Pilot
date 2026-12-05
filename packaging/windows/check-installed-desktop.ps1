@@ -240,8 +240,11 @@ public static class ETS2APDesktopAutomation
         throw 'Window process identity changed.'
     }
     $name = [Windows.Automation.AutomationElement]::NameProperty
-    $title = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'ConnectionTitle')
+    function Find-ById($Parent, [string]$Id) {
+        $condition = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
+        return $Parent.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+    }
     # RecordStatus adds these activity messages only for the negotiated service error code.
     $reported = [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]@(
         [Windows.Automation.PropertyCondition]::new($name, 'Service reported: Telemetry is unavailable.')
@@ -259,12 +262,20 @@ public static class ETS2APDesktopAutomation
             try {
                 $window = [Windows.Automation.AutomationElement]::FromHandle($ui.MainWindowHandle)
                 if ($window.Current.ProcessId -ne $ui.Id) { throw 'Window belongs to a different process.' }
-                $connection = $window.FindFirst($scope, $title)
+                $connection = Find-ById $window 'ConnectionTitle'
                 $stage = 'the window did not expose the connected status title'
                 if ($connection -and $connection.Current.Name -ceq 'Service connected') {
                     $stage = 'the service connected but no explicit no-game or telemetry error was observed'
                     $issue = $window.FindFirst($scope, $reported)
-                    if ($issue) {
+                    $detail = Find-ById $window 'ConnectionDetail'
+                    $control = Find-ById $window 'ControlCheck'
+                    $overviewTitle = $connection.Current.Name
+                    $overviewDetail = if ($detail) { $detail.Current.Name }
+                    $overviewControl = if ($control) { $control.Current.Name }
+                    if ($issue) { $stage = 'waiting for current Overview service and game control values without a game' }
+                    if ($issue -and $overviewTitle -ceq 'Service connected' -and
+                        $overviewDetail -cin @('Game is not running.', 'Telemetry is unavailable.') -and
+                        $overviewControl -cin @('Native control channel is disconnected.', 'Game executable is not configured.')) {
                         Write-Output "Installed window PID $WindowPid displayed: $($issue.Current.Name)"
                         $observed = $true
                         break
@@ -280,11 +291,6 @@ public static class ETS2APDesktopAutomation
         throw "Installed desktop status unverified: $stage (session $($ui.SessionId), interactive=$([Environment]::UserInteractive))."
     }
 
-    function Find-ById($Parent, [string]$Id) {
-        $condition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
-        return $Parent.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-    }
     function Wait-ById($Parent, [string]$Id) {
         $wait = [Diagnostics.Stopwatch]::StartNew()
         do {
@@ -430,6 +436,22 @@ public static class ETS2APDesktopAutomation
     $folder = Wait-ById $window 'GameFolderText'
     $value = $folder.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     if ($value.Current.Value -ine $game) { throw 'Setup did not load the isolated synthetic game folder.' }
+    $setupTitle = Wait-ById $window 'SetupConnectionTitle'
+    $setupDetail = Wait-ById $window 'SetupConnectionDetail'
+    $setupControl = Wait-ById $window 'SetupControlCheck'
+    $matchWait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $actualTitle = $setupTitle.Current.Name
+        $actualDetail = $setupDetail.Current.Name
+        $actualControl = $setupControl.Current.Name
+        if ($actualTitle -ceq $overviewTitle -and $actualDetail -ceq $overviewDetail -and
+            $actualControl -ceq $overviewControl) { break }
+        if ($matchWait.Elapsed.TotalSeconds -ge 5) {
+            throw "Setup connection values [$actualTitle | $actualDetail | $actualControl] differ from Overview [$overviewTitle | $overviewDetail | $overviewControl]."
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($true)
+    Write-Output "Installed Setup and Overview agree: $actualTitle | $actualDetail | $actualControl"
     $install = Wait-EnabledById $window 'InstallConnectorButton'
     $installAction = Invoke-Button $install
     Wait-Status 'Connector installed. Your control bindings were not changed.'

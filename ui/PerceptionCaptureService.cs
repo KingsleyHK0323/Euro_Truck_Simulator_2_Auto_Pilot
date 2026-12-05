@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 // Edited by: OpenAI-Codex_Source_Code
 // Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_desktop_review
@@ -29,6 +30,8 @@ internal sealed class PerceptionCaptureService : IDisposable
     private const bool PhysicalDeviceCoverageValidated = false;
     private const int Rgb24Bytes = PerceptionFramePublisher.PixelBytes;
     private const int DetailCanvasWidth = 1280, DetailCanvasHeight = 720;
+    private const int MinDetailSourceWidth = DetailCanvasWidth * 3 / 4;
+    private const int MinDetailSourceHeight = DetailCanvasHeight * 3 / 4;
     private const int DetailLeft = 256, DetailTop = 32;
     private readonly byte[] _detailRgb = new byte[SignalDetailFrame.PixelBytes];
     private byte[] _gdiBgra = Array.Empty<byte>();
@@ -340,8 +343,7 @@ internal sealed class PerceptionCaptureService : IDisposable
         int height = bottomRight.Y - topLeft.Y;
         if (width < 160 || height < 90) return false;
 
-        bool captureDetail = width >= DetailCanvasWidth && width <= 3840 &&
-            height >= DetailCanvasHeight && height <= 2160;
+        bool captureDetail = SupportsGdiDetail(width, height);
         int bitmapWidth = captureDetail ? width : PerceptionFramePublisher.Width;
         int bitmapHeight = captureDetail ? height : PerceptionFramePublisher.Height;
         nint screen = GetDC(nint.Zero);
@@ -385,6 +387,9 @@ internal sealed class PerceptionCaptureService : IDisposable
             _ = ReleaseDC(nint.Zero, screen);
         }
     }
+
+    internal static bool SupportsGdiDetail(int width, int height) =>
+        width is >= MinDetailSourceWidth and <= 3840 && height is >= MinDetailSourceHeight and <= 2160;
 
     internal static void CopyGdiPixels(byte[] bgra, int width, int height, byte[] rgb, byte[]? detail)
     {

@@ -11,7 +11,7 @@ import struct
 import unittest
 from unittest.mock import Mock, patch
 
-from ets2ap import game_traffic, ui_server
+from ets2ap import game_signals, game_traffic, ui_server
 from ets2ap import driver_runtime
 from ets2ap.control_protocol import SafetyFlags
 from ets2ap.driver_runtime import DriverAssistRuntime
@@ -19,6 +19,7 @@ from ets2ap.perception import PerceptionReader
 from ets2ap.perception_protocol import FrameFlags, PerceptionFrame, SIGNAL_DETAIL_BYTES, decode_frame, encode_frame
 from ets2ap.telemetry import TelemetrySummary, WorldPlacement
 from test_driver_assist import _frame
+from test_game_signals import _payload as signal_payload, _record as signal_record
 from test_signal_perception import detail_red_fixture
 
 
@@ -220,6 +221,30 @@ class RoadEvidenceTests(unittest.TestCase):
                     self.assertIsNone(tick.front_clear)
                     self.assertFalse(tick.safety_flags & SafetyFlags.FRONT_CLEAR)
                     self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
+
+    def test_game_signal_reaches_status_when_the_camera_misses_and_another_lamp_is_invalid(self):
+        self.signals = game_signals.GameSignalReader()
+        runtime = self.runtime(False)
+        frame = replace(self.frame, rgb=bytes(len(self.frame.rgb)))
+        target = dict(position=(100, 15, -70), sectors=(0, 0))
+        unrelated = signal_record(position=(107, 15, -70), sectors=(0, 0), remaining=float("nan"))
+        phases = (signal_payload(signal_record(**target, state=8)),
+                  signal_payload(unrelated, signal_record(**target, state=2, rotation=(-1, 0, 0, 0))),
+                  None)
+        with (patch.object(self.signals, "_copy_mapping", side_effect=phases),
+              patch.object(game_signals, "perf_counter_ns", side_effect=lambda: self.clock)):
+            for index, expected in enumerate((None, "game", None)):
+                self.clock = BASE + index * MS
+                image = replace(frame, sequence=2 + 2 * index, timestamp_ns=self.clock)
+                summary = replace(self.telemetry, snapshot_timestamp_ns=self.clock)
+                tick = runtime.evaluate(summary, image, self.clock)
+                source = ui_server._StatusPerception({}, image, tick.lane_confidence, tick.front_clear,
+                                                     tick.game_traffic_caution, tick.signal_caution)
+                status = ui_server.status_payload(summary, index, source, version="1.3", now_ns=self.clock)
+                self.assertEqual(status["perception"].get("signal_caution"), expected)
+                self.assertIsNone(status["perception"]["front_clear"])
+                self.assertFalse(tick.command.engage)
+                self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
 
     def test_detail_crop_warns_with_or_without_game_signal_and_preserves_manual_override(self):
         base = encode_frame(2, BASE, self.frame.rgb, flags=FLAGS)

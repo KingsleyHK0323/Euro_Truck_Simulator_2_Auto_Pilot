@@ -1,7 +1,7 @@
 <!-- Edited by: OpenAI-Codex (OpenAI-Codex_Responsible: Source_Code) -->
 # Native modules
 
-On a back buffer at least 1280 × 720, the frame publisher samples a 768 × 320 upper-center RGB crop from the same mapped pixels as the 160 × 90 image. Both images share one capture timestamp and one publication. The desktop can read the base image from an older connector. [Signal detail layout](../shared/ipc/perception.v1.md#optional-signal-detail).
+On a back buffer at least 960 pixels wide and 540 pixels tall, the frame publisher samples a 768 × 320 upper-center RGB crop from the same mapped pixels as the 160 × 90 image. It uses the same 1280 × 720 reference coordinates at every supported resolution. Both images share one capture timestamp and one publication. The desktop can read the base image from an older connector. [Signal detail layout](../shared/ipc/perception.v1.md#optional-signal-detail).
 
 The D3D11 frame publisher includes its game process ID in the v1.1 frame header. The desktop uses this ID to match pixels to the selected game window. (Edited by: OpenAI-Codex)
 

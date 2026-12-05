@@ -4,7 +4,9 @@
 <!-- Edited by: OpenAI-Codex_Source_Code -->
 # Desktop UI preview
 
-The desktop can forward a 768 × 320 upper-center signal crop with the game's 160 × 90 image. It first tries the connector for the selected game process. For foreground GDI capture between 1280 × 720 and 3840 × 2160 inclusive on both axes, it can sample both images from one screen copy using nearest pixel centers. The older small GDI path uses Windows stretch filtering, so the two paths can yield different base pixels. Capture timing, overlays and fullscreen behavior still require a game check. [Image mapping](../shared/ipc/perception.v1.md#optional-signal-detail). (Edited by: OpenAI-Codex)
+Setup shows the desktop service connection, its latest status and the separate game control channel. These three values follow Overview when the service connects, reconnects, reports an error or its status expires. A connected desktop service can report that the game is closed. (Edited by: OpenAI-Codex)
+
+The desktop can forward a 768 × 320 upper-center signal crop with the game's 160 × 90 image. It first tries the connector for the selected game process. Foreground GDI capture can sample both images from one screen copy at widths of 960–3840 and heights of 540–2160 pixels. In newly supported windows, the base image also uses nearest pixel centers. The base-only GDI fallback uses Windows stretch filtering and can produce different pixels. Capture timing, overlays and fullscreen behavior still require a game check. [Image mapping](../shared/ipc/perception.v1.md#optional-signal-detail). (Edited by: OpenAI-Codex)
 
 The desktop checks the original frame and telemetry timestamps before requesting or confirming driving assist. The frame must be within 150 ms and telemetry within 250 ms. Both checks include the time in transit since the service reported each age. Older services can still display status when they omit the frame timestamp. (Edited by: OpenAI-Codex)
 

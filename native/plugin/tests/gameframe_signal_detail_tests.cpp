@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 // Edited by: OpenAI-Codex
 #include "../src/gameframe_signal_detail.h"
 #include "ets2ap/test/test_framework.h"
@@ -10,8 +11,8 @@
 namespace {
 namespace detail = ets2ap::plugin::signal_detail;
 
-ETS2AP_TEST(SignalCropReadsTheOriginalFrameAtPixelCentersAndRespectsStride) {
-    constexpr std::uint32_t width = 1920, height = 1080, pitch = 4 * width + 20;
+void CheckCrop(std::uint32_t width, std::uint32_t height, std::size_t (*source_coordinate)(std::size_t)) {
+    const auto pitch = 4 * width + 20;
     std::vector<std::uint8_t> source(static_cast<std::size_t>(pitch) * height, 0xFF);
     std::vector<std::uint8_t> crop(detail::kBytes);
     for (std::uint32_t y = 0; y < height; ++y) {
@@ -27,10 +28,8 @@ ETS2AP_TEST(SignalCropReadsTheOriginalFrameAtPixelCentersAndRespectsStride) {
         bool exact = true;
         for (std::size_t y = 0; y < 320 && exact; ++y) {
             for (std::size_t x = 0; x < 768; ++x) {
-                // Source and virtual canvas are in a 3:2 ratio. Test the independent
-                // integer and half-pixel phases, including both edges of the crop.
-                const auto sx = (6 * (x + 256) + 3) / 4;
-                const auto sy = (6 * (y + 32) + 3) / 4;
+                const auto sx = source_coordinate(x + 256);
+                const auto sy = source_coordinate(y + 32);
                 const auto start = (y * 768 + x) * 3;
                 if (crop[start] != (bgra ? (sx + sy) % 233 : sx % 251) ||
                     crop[start + 1] != sy % 241 ||
@@ -43,8 +42,21 @@ ETS2AP_TEST(SignalCropReadsTheOriginalFrameAtPixelCentersAndRespectsStride) {
         CHECK(exact);
     }
     CHECK(!detail::CopyCrop(source, 640, 360, pitch, true, crop));
+    CHECK(!detail::CopyCrop(source, 959, height, pitch, true, crop));
+    CHECK(!detail::CopyCrop(source, width, 539, pitch, true, crop));
     CHECK(!detail::CopyCrop(source, width, height, 4 * width - 1, true, crop));
     CHECK(!detail::CopyCrop(std::span(source).first(source.size() - 1), width, height, pitch, true, crop));
+}
+
+ETS2AP_TEST(SignalCropReadsTheOriginalFrameAtPixelCentersAndRespectsStride) {
+    CheckCrop(1920, 1080, [](std::size_t v) { return (6 * v + 3) / 4; });
+}
+
+ETS2AP_TEST(SignalCropAtMinimumResolutionRepeatsTheMiddleOfEachThreeSourcePixels) {
+    CheckCrop(960, 540, [](std::size_t v) {
+        constexpr std::array<std::size_t, 4> phase{0, 1, 1, 2};
+        return 3 * (v / 4) + phase[v % 4];
+    });
 }
 
 ETS2AP_TEST(SignalDetailHeaderIdentifiesItsParentAndClearsPreviouslyValidData) {

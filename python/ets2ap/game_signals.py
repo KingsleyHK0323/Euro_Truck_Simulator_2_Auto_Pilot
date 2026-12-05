@@ -8,6 +8,7 @@ from another update.
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_traffic_reader
+Edited by: OpenAI-Codex_game_signal
 """
 
 from __future__ import annotations
@@ -43,23 +44,24 @@ class _Light(NamedTuple):
 def _lights(data: bytes) -> dict[_Position, _Light] | None:
     if len(data) != _MAPPING_BYTES:
         return None
-    lights = {}
-    ambiguous = set()
+    lights: dict[_Position, _Light | None] = {}
     for record in _RECORD.iter_unpack(data):
         x, y, z, sector_x, sector_z, qw, qx, qy, qz, kind, remaining, state, light_id = record
         if kind != _TRAFFIC_LIGHT:
             continue
-        rotation = (qw, qx, qy, qz)
-        if (not all(map(math.isfinite, (x, y, z, remaining, *rotation))) or
-                remaining < 0 or not math.isclose(sum(q * q for q in rotation), 1.0, rel_tol=0.01)):
+        if not all(map(math.isfinite, (x, y, z))):
+            # A record with no usable position could conflict with any other lamp.
             return None
         position = (x + sector_x * 512, y, z + sector_z * 512)
-        if position in lights:
-            ambiguous.add(position)
+        rotation = (qw, qx, qy, qz)
+        if (position in lights or not math.isfinite(remaining) or remaining < 0 or
+                not math.isclose(sum(q * q for q in rotation), 1.0, rel_tol=0.01)):
+            lights[position] = None
+            continue
+        # The producer's w,x,y,z rotation and its exact negation describe the same pose.
+        rotation = max(rotation, (-qw, -qx, -qy, -qz))
         lights[position] = _Light((light_id, *rotation), state, remaining)
-    for position in ambiguous:
-        del lights[position]
-    return lights
+    return {position: light for position, light in lights.items() if light is not None}
 
 
 class GameSignalReader(_ReadOnlyMapping):

@@ -4,6 +4,12 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Record a separate 13-frame camera replay across nine ETS2 recordings. The existing camera missed all six visible reds and raised no warnings on seven controls. [Frames and labels](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/blob/Source_Code/docs/front-clear-evaluation.md#red-amber-and-green-phase-replay). (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
+- Pair optional game signal and traffic warnings with the time the SDK actually reported the truck position. A new telemetry publication cannot refresh an older position. Scene recordings preserve the position time. Older connectors continue to supply camera and vehicle data. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
+- Recognize a red-light transition from matching repeated records in a compatible game signal feed. Conflicting records or a change in their count still require a new observation. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_game_signal)
+
 - Preserve timely game red-light and traffic warnings when camera analysis finishes after the 50 ms pairing window. Each optional feed uses its own read time. Reused inputs must still be within 50 ms of the last qualifying traffic read to display its warning. The service also reads all 40 vehicle records written by the compatible provider, including trailers in the final record. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
 
 - Compare the two red-light warning sources across labelled scene recordings. A new 13-frame camera replay contains four visible reds inside the detail crop, all missed, and nine controls without warnings. [Reproducible camera results](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/blob/Source_Code/docs/front-clear-evaluation.md#signal-replay-on-eight-2021-drives). (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)

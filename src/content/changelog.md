@@ -4,6 +4,8 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Replay camera signal warnings on 90 labelled game screenshots from two collections. The camera detected five of 26 visible reds and gave no false warning on 64 controls. Two experimental rules improved only their development examples. Driving assist remains unavailable. [Frames, labels and results](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/blob/Source_Code/docs/front-clear-evaluation.md#independent-checks-across-two-screenshot-collections). (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
 - Warn when a truck or trailer extends across the strip ahead, even if its center is outside and the camera cannot distinguish it. The optional game traffic feed supplies each body's position, rotation and dimensions. An adjacent vehicle wholly outside the strip adds no warning. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
 
 - Preserve an upper-center detail image from the same game capture to improve distant red-light warnings. On 56 withheld ETS2 screenshots, the two image sizes together detected five of 15 visible reds and produced no warnings on the other 41 images. The base image alone missed all 15. Driving assist remains unavailable. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)

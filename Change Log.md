@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- Preserve timely game red-light and traffic warnings when camera analysis finishes after the 50 ms pairing window. Each optional feed uses its own read time. Reused inputs must still be within 50 ms of the last qualifying traffic read to display its warning. The service also reads all 40 vehicle records written by the compatible provider, including trailers in the final record. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
+- Compare the two red-light warning sources across labelled scene recordings. A new 13-frame camera replay contains four visible reds inside the detail crop, all missed, and nine controls without warnings. [Reproducible camera results](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/blob/Source_Code/docs/front-clear-evaluation.md#signal-replay-on-eight-2021-drives). (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
 - Show the desktop service connection and the game control channel in Setup. Both indicators follow Overview, including when the desktop service is connected but ETS2 is closed. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
 
 - Keep the upper-center traffic-light crop in game windows down to 960 × 540. In a replay at that size, the camera warned on seven of 28 visible reds and none of 71 controls. [Screenshots and resolution comparison](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/blob/Source_Code/docs/front-clear-evaluation.md#smaller-game-window-signal-check). (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)

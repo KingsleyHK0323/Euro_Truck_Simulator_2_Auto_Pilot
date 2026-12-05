@@ -9,6 +9,7 @@ from another update.
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_traffic_reader
 Edited by: OpenAI-Codex_game_signal
+Edited by: OpenAI-Codex
 """
 
 from __future__ import annotations
@@ -89,7 +90,7 @@ class GameSignalReader(_ReadOnlyMapping):
             sample = None
             if _valid_pose(placement):
                 try:
-                    data = self._copy_mapping(_MAPPING_NAME, _MAPPING_BYTES, _MAPPING_BYTES)
+                    data = self._copy_mapping(_MAPPING_NAME, _MAPPING_BYTES)
                     if data is not None:
                         sample = _lights(data)
                 except OSError:

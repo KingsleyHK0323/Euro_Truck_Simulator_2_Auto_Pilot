@@ -3,6 +3,7 @@
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_Source_Code
 Edited by: OpenAI-Codex_road_reference
+Edited by: OpenAI-Codex
 """
 
 from contextlib import redirect_stderr
@@ -123,7 +124,7 @@ class SceneCaptureTests(unittest.TestCase):
     def test_scene_records_a_warmed_warning_or_unknown_with_same_rgb(self):
         image = frame()
         telemetry = snapshot(components=(0.0,) * 6)
-        empty = bytes(39 * 174)
+        empty = bytes(40 * 174)
         occupied = bytearray(empty)
         struct.pack_into("<10fffhhBB", occupied, 0, 0, 0, -10, 1, 0, 0, 0, 2, 2, 5, 4, 0, 0, 1, 0, 0)
         for name, direction, packets, expected, reads in (
@@ -226,6 +227,25 @@ class SceneCaptureTests(unittest.TestCase):
         for key, flag in (("traffic", "possible_vehicle_ahead"), ("signals", "possible_red_ahead")):
             self.assertEqual(metadata[key], {flag: True, "local_read_finished_ns": str(NOW),
                                               "provider_timestamp_ns": None, "same_game_process_verified": False})
+
+    def test_read_finishing_after_the_final_clock_check_is_unpaired(self):
+        def observations(sources, *_args):
+            return {
+                key: {field: True, "local_read_finished_ns": str(NOW + offset),
+                      "provider_timestamp_ns": None, "same_game_process_verified": False}
+                for (key, field, _read), offset in zip(sources, (1, 3))
+            }
+
+        with (patch.object(sample, "_game_observations", side_effect=observations),
+              patch.object(sample.time, "perf_counter_ns", side_effect=(NOW, NOW + 2)),
+              patch.object(sample, "_save_scene") as saved):
+            sample.capture(Mock(read=frame), Path("scene.zip"), telemetry_reader=Mock(read=snapshot),
+                           traffic_reader=Mock(), signal_reader=Mock())
+        metadata = saved.call_args.args[2]
+        self.assertIs(metadata["traffic"]["possible_vehicle_ahead"], True)
+        self.assertEqual(metadata["traffic"]["local_read_finished_ns"], str(NOW + 1))
+        self.assertIsNone(metadata["signals"]["possible_red_ahead"])
+        self.assertIsNone(metadata["signals"]["local_read_finished_ns"])
 
     def test_stalled_reader_cannot_block_the_scene_or_other_readers_retry(self):
         for stalled in ("signals", "traffic", "signals-only"):

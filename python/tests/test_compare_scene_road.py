@@ -2,6 +2,7 @@
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_road_reference
+Edited by: OpenAI-Codex_capture_resolution
 """
 
 from contextlib import redirect_stderr, redirect_stdout
@@ -183,6 +184,39 @@ class SceneRoadTests(unittest.TestCase):
             data["traffic"]["local_read_finished_ns"] = str(first_ns + 50_000_000)
 
         self.assertEqual(target_report(sample, at_boundary, traffic=True)["obstacles"]["evidence"], "both_sources")
+
+    def test_signal_read_time_requires_a_complete_forward_record_in_both_source_windows(self):
+        stamp = self.target.frame_ns
+        skew = 10_000_000
+        for sample in (replace(self.target, snapshot_ns=stamp + skew), replace(self.target, frame_ns=stamp + skew)):
+            first, latest = stamp + skew, stamp + 50_000_000
+            for backward, fields, expected_ns in (
+                (False, dict(local_read_finished_ns=str(first)), first),
+                (False, dict(possible_red_ahead=True, local_read_finished_ns=str(latest)), latest),
+                (False, dict(local_read_finished_ns=str(first - 1)), None),
+                (False, dict(local_read_finished_ns=str(latest + 1)), None),
+                (False, dict(local_read_finished_ns=None), None),
+                (False, dict(local_read_finished_ns=first), None),
+                (False, dict(local_read_finished_ns=str(1 << 64)), None),
+                (False, dict(possible_red_ahead=False), None),
+                (False, dict(possible_red_ahead=1), None),
+                (False, dict(same_game_process_verified=True), None),
+                (False, dict(provider_timestamp_ns=str(first)), None),
+                (False, dict(extra=True), None),
+                (None, {}, None), (True, {}, None), (0, {}, None),
+            ):
+                def change(data):
+                    data["telemetry"]["moving_backward"] = backward
+                    data["signals"] = {"possible_red_ahead": None, "local_read_finished_ns": str(first),
+                                       "provider_timestamp_ns": None, "same_game_process_verified": False, **fields}
+
+                payload = archive_bytes(sample, update=change)
+                with (self.subTest(frame=sample.frame_ns, direction=backward, fields=fields),
+                      patch.object(Path, "open", lambda *args: io.BytesIO(payload))):
+                    observed = read_scene(Path("scene.zip"))
+                    self.assertEqual(observed.signal_read_finished_ns, expected_ns)
+                    expected_warning = True if expected_ns is not None and fields.get("possible_red_ahead") is True else None
+                    self.assertIs(observed.signal_warning, expected_warning)
 
     def test_image_and_game_red_evidence_do_not_identify_a_shared_signal_or_lane(self):
         for image, game, expected in ((True, True, "both_sources"), (True, False, "image_only"),

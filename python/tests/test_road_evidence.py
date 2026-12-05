@@ -3,6 +3,8 @@
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex
 Edited by: OpenAI-Codex_traffic_reader
+Edited by: OpenAI-Codex_game_signal
+Edited by: OpenAI-Codex_Source_Code
 """
 
 from dataclasses import replace
@@ -66,15 +68,16 @@ class RoadEvidenceTests(unittest.TestCase):
                             self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
 
     def test_crossing_trailer_warns_with_an_uninformative_camera(self):
-        empty = bytes(39 * 174)
+        empty = bytes(40 * 174)
         pixels = bytes(len(self.frame.rgb))
         q = 0.5 ** 0.5
         for rotation, crossing in (((q, 0, q, 0), True), ((1, 0, 0, 0), False)):
             with self.subTest(rotation=rotation):
                 traffic = bytearray(empty)
-                struct.pack_into("<10f", traffic, 0, 116, 12, -70, 1, 0, 0, 0, 2, 3, 6)
-                struct.pack_into("<ffhhBB", traffic, 40, 0, 0, 1, 1, 0, 0)
-                struct.pack_into("<10f", traffic, 54, 106, 12, -65, *rotation, 2, 3, 12)
+                last_vehicle = len(traffic) - 174
+                struct.pack_into("<10f", traffic, last_vehicle, 116, 12, -70, 1, 0, 0, 0, 2, 3, 6)
+                struct.pack_into("<ffhhBB", traffic, last_vehicle + 40, 0, 0, 1, 1, 0, 0)
+                struct.pack_into("<10f", traffic, last_vehicle + 54, 106, 12, -65, *rotation, 2, 3, 12)
                 self.traffic = game_traffic.GameTrafficReader()
                 runtime = self.runtime(False)
                 self.clock = BASE
@@ -108,6 +111,53 @@ class RoadEvidenceTests(unittest.TestCase):
         tick = runtime.evaluate(newer_telemetry, newer_frame, self.clock)
         self.assertFalse(tick.game_traffic_caution)
         self.assertIs(tick.front_clear, True)
+
+    def test_retained_traffic_warning_must_still_pair_with_both_sources(self):
+        runtime = self.runtime(True)
+        self.traffic.possible_vehicle_ahead.return_value = True
+        self.assertTrue(runtime.evaluate(self.telemetry, self.frame, BASE).game_traffic_caution)
+        self.traffic.possible_vehicle_ahead.return_value = None
+        self.clock = BASE + MS
+        # In each case the two sources are within 50 ms of one another.
+        for age in (50 * MS, 50 * MS + 1):
+            for frame_older in (True, False):
+                older, newer = BASE - age, BASE - MS
+                frame_ns, telemetry_ns = (older, newer) if frame_older else (newer, older)
+                frame = replace(self.frame, sequence=4, timestamp_ns=frame_ns)
+                summary = replace(self.telemetry, snapshot_timestamp_ns=telemetry_ns)
+                with self.subTest(age=age, frame_older=frame_older):
+                    self.assert_traffic_replay(runtime, summary, frame, expected=age == 50 * MS)
+
+    def test_retained_traffic_warning_requires_a_usable_scene(self):
+        runtime = self.runtime(True)
+        self.traffic.possible_vehicle_ahead.return_value = True
+        self.assertTrue(runtime.evaluate(self.telemetry, self.frame, BASE).game_traffic_caution)
+        self.traffic.possible_vehicle_ahead.reset_mock()
+        for label, summary, frame in (
+                ("paused", replace(self.telemetry, paused=True), self.frame),
+                ("reversing", replace(self.telemetry, moving_backward=True), self.frame),
+                ("unknown direction", replace(self.telemetry, moving_backward=None), self.frame),
+                ("missing placement", replace(self.telemetry, world_placement=None), self.frame),
+                ("unfocused", self.telemetry, replace(self.frame, flags=FLAGS & ~FrameFlags.GAME_FOCUSED)),
+                ("invalid frame", self.telemetry, replace(self.frame, flags=FLAGS & ~FrameFlags.FRAME_VALID))):
+            with self.subTest(scene=label):
+                self.assert_traffic_replay(runtime, summary, frame, expected=False)
+        self.traffic.possible_vehicle_ahead.assert_not_called()
+
+    def assert_traffic_replay(self, runtime, summary, frame, *, expected):
+        tick = runtime.evaluate(summary, frame, self.clock)
+        self.assertIs(tick.game_traffic_caution, expected)
+        road = ui_server._StatusPerception({}, frame, tick.lane_confidence, tick.front_clear,
+                                           tick.game_traffic_caution, tick.signal_caution)
+        perception = ui_server.status_payload(summary, 1, road, version="1.3", now_ns=self.clock)["perception"]
+        if expected:
+            self.assertIs(perception["game_traffic_caution"], True)
+        else:
+            self.assertNotIn("game_traffic_caution", perception)
+        self.assertIsNone(tick.front_clear)
+        self.assertFalse(tick.safety_flags & SafetyFlags.FRONT_CLEAR)
+        self.assertFalse(tick.command.engage)
+        self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
 
     def test_unpaired_pose_is_not_used_to_locate_traffic(self):
         self.traffic.possible_vehicle_ahead.return_value = True
@@ -166,6 +216,112 @@ class RoadEvidenceTests(unittest.TestCase):
         tick = self.runtime(True).evaluate(self.telemetry, self.frame, BASE)
         self.assertFalse(ui_server._candidate_ready(replace(tick, game_traffic_caution=True),
                                                     self.telemetry, self.frame, BASE))
+
+    def test_game_warnings_are_timed_at_each_read_before_camera_inference(self):
+        def delay(duration_ms, result):
+            def read(*_args, **_kwargs):
+                self.clock += duration_ms * MS
+                return result
+            return read
+
+        cases = ((0, 0, 5, "game", True), (3, 0, 5, "game", True),
+                 (3, 1, 5, "game", False), (4, 0, 0, None, False),
+                 (1, 1, 103, None, False))
+        for signal_ms, traffic_ms, image_ms, signal, vehicle in cases:
+            with self.subTest(signal_ms=signal_ms, traffic_ms=traffic_ms, image_ms=image_ms):
+                self.clock = BASE + 47 * MS
+                telemetry = replace(self.telemetry, snapshot_timestamp_ns=self.clock)
+                self.signals.possible_red_ahead.side_effect = delay(signal_ms, True)
+                self.traffic.possible_vehicle_ahead.side_effect = delay(traffic_ms, True)
+                with patch.object(driver_runtime, "detect_red_signal", side_effect=delay(image_ms, None)):
+                    tick = self.runtime(True).evaluate(telemetry, self.frame, self.clock)
+                self.assertEqual(tick.signal_caution, signal)
+                self.assertIs(tick.game_traffic_caution, vehicle)
+                self.assertIsNone(tick.front_clear)
+                self.assertFalse(tick.command.engage)
+                self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
+
+    def test_camera_processing_does_not_extend_the_reported_traffic_read_time(self):
+        runtime = self.runtime(True)
+        self.traffic.possible_vehicle_ahead.return_value = True
+
+        def slow_image(*_args, **_kwargs):
+            self.clock += 5 * MS
+            return None
+
+        with patch.object(driver_runtime, "detect_red_signal", side_effect=slow_image):
+            first = runtime.evaluate(self.telemetry, self.frame, BASE)
+        self.assertTrue(first.game_traffic_caution)
+        self.traffic.possible_vehicle_ahead.return_value = None
+        stamp = BASE + MS
+        next_tick = runtime.evaluate(replace(self.telemetry, snapshot_timestamp_ns=stamp),
+                                     replace(self.frame, timestamp_ns=stamp, sequence=4), self.clock)
+        self.assertFalse(next_tick.game_traffic_caution)
+        self.assertIsNone(next_tick.front_clear)
+        self.assertFalse(next_tick.command.engage)
+
+    def test_clock_fault_at_either_game_read_keeps_subsequent_ticks_neutral(self):
+        self.signals.possible_red_ahead.return_value = True
+        self.traffic.possible_vehicle_ahead.return_value = True
+        for readings in ((BASE, None), (BASE, BASE, BASE - 1)):
+            with self.subTest(readings=readings):
+                runtime = self.runtime(True)
+                runtime._clock_ns = iter(readings).__next__
+                fault = runtime.evaluate(self.telemetry, self.frame, BASE)
+                runtime._clock_ns = lambda: BASE
+                retry = runtime.evaluate(self.telemetry, self.frame, BASE)
+                for tick in (fault, retry):
+                    self.assertIsNone(tick.signal_caution)
+                    self.assertFalse(tick.game_traffic_caution)
+                    self.assertFalse(tick.command.engage)
+                    self.assertIsNone(tick.front_clear)
+
+    def test_idle_v13_session_reports_game_transition_when_camera_processing_crosses_pairing_deadline(self):
+        class EndSession(Exception):
+            pass
+
+        waits = []
+
+        def read_request(timeout):
+            waits.append(timeout)
+            if len(waits) == 1:
+                return ui_server.message("hello", "u-1", {"supported_versions": ["1.3"]}, version="1.3")
+            if len(waits) == 3:
+                raise EndSession()
+            self.clock += timeout * MS
+            return None
+
+        pipe = Mock()
+        pipe.verify_client.return_value = True
+        pipe.read_frame.side_effect = read_request
+        telemetry = Mock()
+        telemetry.read.side_effect = lambda: replace(self.telemetry, snapshot_timestamp_ns=self.clock)
+        camera = Mock()
+        camera.read.side_effect = lambda: replace(self.frame, timestamp_ns=self.clock - 47 * MS,
+                                                  sequence=2 * len(waits))
+        signals = game_signals.GameSignalReader()
+        samples = [signal_payload(signal_record(position=(100, 16, -70), sectors=(0, 0), state=state))
+                   for state in (8, 2)]
+
+        def camera_check(*_args, **_kwargs):
+            self.clock += 5 * MS
+            return None
+
+        with (patch.object(ui_server, "WinPipe", return_value=pipe),
+              patch.object(ui_server, "TelemetryReader", return_value=telemetry),
+              patch.object(ui_server, "PerceptionReader", return_value=camera),
+              patch.object(ui_server, "GameTrafficReader", return_value=self.traffic),
+              patch.object(ui_server, "GameSignalReader", return_value=signals),
+              patch.object(signals, "_copy_mapping", side_effect=samples),
+              patch.object(game_signals, "perf_counter_ns", side_effect=lambda: self.clock),
+              patch.object(ui_server.time, "perf_counter_ns", side_effect=lambda: self.clock),
+              patch.object(driver_runtime, "detect_red_signal", side_effect=camera_check),
+              self.assertRaises(EndSession)):
+            ui_server.serve("synthetic-ui")
+        self.assertEqual(waits, [1000, 50, 50])
+        statuses = [call.args[0]["payload"] for call in pipe.send.call_args_list if call.args[0]["type"] == "status"]
+        self.assertEqual([s["perception"].get("signal_caution") for s in statuses], [None, "game"])
+        self.assertTrue(all(s["state"] == "fault" and s["perception"]["front_clear"] is None for s in statuses))
 
     def test_service_combines_the_sources_for_events_and_requested_status(self):
         class EndSession(Exception):

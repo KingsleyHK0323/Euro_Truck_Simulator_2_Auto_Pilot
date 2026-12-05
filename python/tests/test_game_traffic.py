@@ -3,6 +3,7 @@
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_traffic_reader
 Edited by: OpenAI-Codex_traffic_footprint
+Edited by: OpenAI-Codex
 """
 
 import ctypes
@@ -21,7 +22,7 @@ from ets2ap.telemetry import WorldPlacement
 _POSE = WorldPlacement(10.0, 5.0, -20.0, 0.0, 0.0, 0.0)
 _AHEAD = (10.0, 6.0, -30.0)
 _RECORD_SIZE = 174
-_EMPTY = bytes(39 * _RECORD_SIZE)
+_EMPTY = bytes(40 * _RECORD_SIZE)
 
 
 def _body(center):
@@ -177,13 +178,36 @@ class GameTrafficChecks(unittest.TestCase):
     def test_counted_trailer_and_last_supported_record(self):
         other = (20, 6, -40)
         trailers = (other, other, _AHEAD)
-        packet = bytearray(_sample(other, trailers=trailers, index=38))
+        packet = bytearray(_sample(other, trailers=trailers, index=39))
         self.assertIsNone(self.observe(_EMPTY, 10))
         self.assertIs(self.observe(bytes(packet), 20), True)
-        struct.pack_into("<h", packet, 38 * _RECORD_SIZE + 48, 2)
+        struct.pack_into("<h", packet, 39 * _RECORD_SIZE + 48, 2)
         self.assertIsNone(self.observe(bytes(packet), 30))
-        struct.pack_into("<h", packet, 38 * _RECORD_SIZE + 48, 4)
+        struct.pack_into("<h", packet, 39 * _RECORD_SIZE + 48, 4)
         self.assertIsNone(self.observe(bytes(packet), 40))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows named memory sections")
+    def test_last_published_vehicle_is_visible_when_the_first_39_do_not_change(self):
+        prefix = bytearray()
+        for slot in range(39):
+            # All 39 vehicles are closer than the target and outside the forward strip.
+            row = bytearray(_sample((21 + slot / 16, 6, -25), speed=0)[:_RECORD_SIZE])
+            struct.pack_into("<h", row, 50, slot + 1)
+            prefix.extend(row)
+        lead = bytearray(_sample((10, 6, -52), speed=0)[:_RECORD_SIZE])
+        struct.pack_into("<h", lead, 50, 40)
+        name = "Local\\ETS2AP_last_traffic_" + uuid.uuid4().hex
+        with (patch.object(game_traffic, "_MAPPING_NAME", name),
+              patch.object(game_traffic, "perf_counter_ns", side_effect=(10, 20, 150_000_020, 150_000_021, 150_000_022)),
+              mmap.mmap(-1, 6960, tagname=name) as publisher):
+            publisher[:] = prefix + bytes(_RECORD_SIZE)
+            self.assertIsNone(self.reader.possible_vehicle_ahead(_POSE))
+            publisher[-_RECORD_SIZE:] = lead
+            self.assertIs(self.reader.possible_vehicle_ahead(_POSE), True)
+            self.assertIs(self.reader.possible_vehicle_ahead(_POSE), True)
+            self.assertIsNone(self.reader.possible_vehicle_ahead(_POSE))
+            publisher[-_RECORD_SIZE:] = bytes(_RECORD_SIZE)
+            self.assertIsNone(self.reader.possible_vehicle_ahead(_POSE))
 
     def test_malformed_body_or_flag_rejects_a_mixed_sample(self):
         for offset, encoding, value in ((0, "<f", math.inf), (12, "<f", 0),

@@ -9,6 +9,7 @@ vehicle) and None (unknown) are returned.
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_traffic_reader
 Edited by: OpenAI-Codex_traffic_footprint
+Edited by: OpenAI-Codex
 """
 
 from __future__ import annotations
@@ -33,8 +34,6 @@ _TRAFFIC = struct.Struct("<ffhhBB")  # speed, acceleration, trailer count, id, t
 _VEHICLE_BYTES = _BODY.size + _TRAFFIC.size
 _RECORD_BYTES = _VEHICLE_BYTES + 3 * _BODY.size
 _MAPPING_BYTES = 40 * _RECORD_BYTES
-# ETS2LA's v2026.11.5309 consumer reads the first 39 complete entries.
-_OBSERVED_BYTES = 39 * _RECORD_BYTES
 _EMPTY = bytes(_RECORD_BYTES)
 
 # Diagnostic straight strip around the current truck heading, in simulator metres.
@@ -55,10 +54,10 @@ class _TrafficBody(NamedTuple):
 
 
 def _traffic_bodies(data: bytes) -> list[_TrafficBody] | None:
-    if len(data) != _OBSERVED_BYTES:
+    if len(data) != _MAPPING_BYTES:
         return None
     bodies = []
-    for start in range(0, _OBSERVED_BYTES, _RECORD_BYTES):
+    for start in range(0, _MAPPING_BYTES, _RECORD_BYTES):
         if data.startswith(_EMPTY, start):
             continue
         speed, acceleration, trailers, actor_id, multiplayer, is_trailer = _TRAFFIC.unpack_from(
@@ -174,7 +173,7 @@ class _ReadOnlyMapping:
     def __init__(self) -> None:
         self._kernel = None
 
-    def _copy_mapping(self, name: str, extent: int, observed_bytes: int) -> bytes | None:
+    def _copy_mapping(self, name: str, extent: int) -> bytes | None:
         if sys.platform != "win32":
             return None
         if self._kernel is None:
@@ -196,8 +195,8 @@ class _ReadOnlyMapping:
             if not view:
                 return None
             try:
-                first = ctypes.string_at(view, observed_bytes)
-                second = ctypes.string_at(view, observed_bytes)
+                first = ctypes.string_at(view, extent)
+                second = ctypes.string_at(view, extent)
                 return first if first == second else None
             finally:
                 api.UnmapViewOfFile(view)
@@ -216,7 +215,7 @@ class GameTrafficReader(_ReadOnlyMapping):
         self._last_change_ns: int | None = None
 
     def _read_stable(self) -> bytes | None:
-        return self._copy_mapping(_MAPPING_NAME, _MAPPING_BYTES, _OBSERVED_BYTES)
+        return self._copy_mapping(_MAPPING_NAME, _MAPPING_BYTES)
 
     def possible_vehicle_ahead(self, placement: WorldPlacement | None) -> Literal[True] | None:
         """Report a possible vehicle or trailer overlapping the straight, level warning strip."""

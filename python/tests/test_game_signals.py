@@ -3,6 +3,7 @@
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_traffic_reader
 Edited by: OpenAI-Codex_game_signal
+Edited by: OpenAI-Codex
 """
 
 import math
@@ -43,7 +44,7 @@ class GameSignalChecks(unittest.TestCase):
               patch.object(game_signals, "perf_counter_ns", return_value=now)):
             result = self.reader.possible_red_ahead(pose)
             if pose is _POSE:
-                read.assert_called_once_with(r"Local\ETS2LASemaphore", 1920, 1920)
+                read.assert_called_once_with(r"Local\ETS2LASemaphore", 1920)
             return result
 
     def test_only_a_known_state_transition_or_same_red_countdown_produces_a_warning(self):

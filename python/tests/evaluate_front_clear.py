@@ -4,6 +4,7 @@ Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex
 Edited by: OpenAI-Codex_traffic_reader
 Edited by: OpenAI-Codex_road_reference
+Edited by: OpenAI-Codex_capture_resolution
 """
 
 import argparse
@@ -17,7 +18,7 @@ from zipfile import BadZipFile
 
 _TOOLS = Path(__file__).resolve().parent
 sys.path[:0] = [str(_TOOLS.parent), str(_TOOLS)]
-from compare_scene_road import read_scene
+from compare_scene_road import Scene, read_scene
 from ets2ap.lane_perception import detect_front_clear, detect_lane
 from ets2ap.perception_protocol import HEIGHT, PIXEL_BYTES, SIGNAL_DETAIL_BYTES, WIDTH
 from ets2ap.signal_perception import detect_detail_red, detect_red_signal
@@ -31,7 +32,9 @@ def _raw_rgb(path: Path, size: int, line: int) -> bytes:
     return pixels
 
 
-def _frames(manifest: Path, labels: tuple[str, str], *, allow_scenes=False) -> Iterator[tuple[str, str, bytes, bytes | None]]:
+def _frames(
+    manifest: Path, labels: tuple[str, str], *, allow_scenes=False
+) -> Iterator[tuple[str, str, bytes, bytes | None, Scene | None]]:
     seen_paths: dict[Path, int] = {}
     first_observations: dict[bytes, tuple[int, str]] = {}
     scene_ids = {}
@@ -54,6 +57,7 @@ def _frames(manifest: Path, labels: tuple[str, str], *, allow_scenes=False) -> I
                 raise ValueError(f"duplicate frame path at lines {seen_paths[path]} and {rows.line_num}")
             seen_paths[path] = rows.line_num
             detail = None
+            scene = None
             try:
                 detail_name = row.get("detail")
                 if detail_name:
@@ -95,7 +99,7 @@ def _frames(manifest: Path, labels: tuple[str, str], *, allow_scenes=False) -> I
                     raise ValueError(f"{issue} at lines {first_line} and {rows.line_num}")
                 first_observations[fingerprint] = (rows.line_num, label)
             observed_labels.add(label)
-            yield row["frame"], label, rgb, detail
+            yield row["frame"], label, rgb, detail, scene
     if observed_labels != set(labels):
         raise ValueError(f"include both {labels[0]} and {labels[1]} scenes")
 
@@ -105,7 +109,7 @@ def evaluate(manifest: Path) -> dict:
     counts = {label: dict(clear=0, blocked=0, unknown=0) for label in labels}
     false_clear = []
     frame_count = 0
-    for name, label, rgb, _ in _frames(manifest, labels):
+    for name, label, rgb, _, _ in _frames(manifest, labels):
         lane = detect_lane(rgb, width=WIDTH, height=HEIGHT)
         result = detect_front_clear(rgb, width=WIDTH, height=HEIGHT, lane_confidence=lane.confidence,
                                     lane_center_x=lane.center_x, lane=lane)
@@ -133,12 +137,15 @@ def _score(result, name, label, warned):
         result["false_warning_frames"].append(name)
 
 
-def evaluate_red_signals(manifest: Path) -> dict:
+def evaluate_red_signals(manifest: Path, *, compare_game_signals: bool = False) -> dict:
     """Score the same independently labelled observation for each available view."""
     labels = ("red_visible", "no_visible_red")
     combined = _signal_counts(labels)
     sources = {key: {**_signal_counts(labels), "missing_frames": []} for key in ("base", "detail")}
-    for name, label, rgb, detail in _frames(manifest, labels, allow_scenes=True):
+    by_label = {label: dict(paired_frames=0, image_only=0, game_only=0, both=0, neither=0) for label in labels}
+    unpaired = []
+    game_only = []
+    for name, label, rgb, detail, scene in _frames(manifest, labels, allow_scenes=True):
         base_warn = detect_red_signal(rgb, width=WIDTH, height=HEIGHT) is True
         detail_warn = False
         _score(sources["base"], name, label, base_warn)
@@ -147,8 +154,31 @@ def evaluate_red_signals(manifest: Path) -> dict:
         else:
             detail_warn = detect_detail_red(detail) is True
             _score(sources["detail"], name, label, detail_warn)
-        _score(combined, name, label, base_warn or detail_warn)
-    return {**combined, "image_sources": sources}
+        image_warn = base_warn or detail_warn
+        _score(combined, name, label, image_warn)
+        if compare_game_signals:
+            if scene is None or scene.signal_read_finished_ns is None:
+                unpaired.append(name)
+                continue
+            if scene.signal_warning is True:
+                bucket = "both" if image_warn else "game_only"
+            else:
+                bucket = "image_only" if image_warn else "neither"
+            by_label[label][bucket] += 1
+            by_label[label]["paired_frames"] += 1
+            if bucket == "game_only":
+                game_only.append(name)
+    report = {**combined, "image_sources": sources}
+    if compare_game_signals:
+        report["game_signal_comparison"] = {
+            "paired_frames": sum(group["paired_frames"] for group in by_label.values()),
+            "by_visual_label": by_label,
+            "unpaired_frames": unpaired,
+            "game_only_frames": game_only,
+            "same_game_process_verified": False,
+            "same_signal_and_lane_verified": False,
+        }
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -156,9 +186,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--red-signals", action="store_true",
                         help="score frame,expected or frame,detail,expected rows from raw RGB pairs or scene ZIPs")
+    parser.add_argument("--compare-game-signals", action="store_true",
+                        help="with --red-signals, compare image warnings with paired local game reads by visual label. "
+                             "A completed read can encounter an absent provider.")
     args = parser.parse_args(argv)
+    if args.compare_game_signals and not args.red_signals:
+        parser.error("--compare-game-signals requires --red-signals")
     try:
-        report = evaluate_red_signals(args.manifest) if args.red_signals else evaluate(args.manifest)
+        if args.red_signals:
+            report = evaluate_red_signals(args.manifest, compare_game_signals=args.compare_game_signals)
+        else:
+            report = evaluate(args.manifest)
     except (OSError, ValueError, csv.Error) as error:
         parser.exit(2, f"{error}\n")
     print(json.dumps(report, indent=2))

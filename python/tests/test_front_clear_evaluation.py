@@ -4,6 +4,7 @@ Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex
 Edited by: OpenAI-Codex_traffic_reader
 Edited by: OpenAI-Codex_road_reference
+Edited by: OpenAI-Codex_capture_resolution
 """
 
 from contextlib import redirect_stderr, redirect_stdout
@@ -266,3 +267,81 @@ class RedSignalEvaluationTests(unittest.TestCase):
                 self.write_manifest("lamp.rgb,red_visible", "unresolved.rgb,no_visible_red", extra)
                 with self.assertRaisesRegex(ValueError, f"{issue} at lines 2 and 4"):
                     evaluate_red_signals(self.manifest)
+
+
+class GameSignalComparisonTests(unittest.TestCase):
+    @staticmethod
+    def _archive(index, rgb, game_warning=None, *, include_record=True, detail=None):
+        stamp = index * 1_000_000_000
+        frame = PerceptionFrame(index * 2, stamp, FrameFlags.FRAME_VALID | FrameFlags.GAME_FOCUSED, rgb)
+        telemetry = TelemetrySummary(4, 20, None, 0.0, False, snapshot_timestamp_ns=stamp,
+                                     world_placement=WorldPlacement(2, 0, -1, 0, 0, 0), moving_backward=False)
+        data = sample_game_frame._scene_metadata(frame, telemetry, stamp)
+        if include_record:
+            data["telemetry"]["moving_backward"] = False
+            data["signals"] = {"possible_red_ahead": game_warning, "local_read_finished_ns": str(stamp),
+                               "provider_timestamp_ns": None, "same_game_process_verified": False}
+        stream = io.BytesIO()
+        with ZipFile(stream, "w") as archive:
+            archive.writestr("frame.rgb", rgb)
+            archive.writestr("metadata.json", json.dumps(data))
+            if detail is not None:
+                archive.writestr("signal-detail.rgb", detail)
+        return stream.getvalue()
+
+    @staticmethod
+    def _inputs(files, rows):
+        manifest = "frame,expected\n" + "\n".join(rows) + "\n"
+
+        def open_input(path, *args, **kwargs):
+            return io.StringIO(manifest) if path.name == "scenes.csv" else io.BytesIO(files[path.name])
+
+        return patch.object(Path, "open", open_input)
+
+    def test_both_visual_labels_have_four_warning_combinations_and_only_paired_reads_count(self):
+        files, rows = {}, []
+        labels = ("red_visible", "no_visible_red")
+        for label in labels:
+            for bucket, image, game in (("image", True, None), ("game", False, True),
+                                        ("both", True, True), ("neither", False, None)):
+                name = f"{label}-{bucket}.zip"
+                index = len(files) + 1
+                detail = detail_red_fixture() if index == 1 else None
+                pixels = signal() if image and detail is None else bytearray(PIXEL_BYTES)
+                pixels[0] = index
+                files[name] = self._archive(index, bytes(pixels), game, detail=detail)
+                rows.append(f"{name},{label}")
+        files["legacy.zip"] = self._archive(9, bytes(PIXEL_BYTES), include_record=False)
+        files["raw.rgb"] = bytes([10]) * PIXEL_BYTES
+        files["invalid.zip"] = self._archive(11, bytes([11]) * PIXEL_BYTES, False)
+        rows.extend(["legacy.zip,red_visible", "raw.rgb,no_visible_red", "invalid.zip,no_visible_red"])
+        with self._inputs(files, rows):
+            baseline = evaluate_red_signals(Path("scenes.csv"))
+            report = evaluate_red_signals(Path("scenes.csv"), compare_game_signals=True)
+        comparison = report.pop("game_signal_comparison")
+        self.assertEqual(report, baseline)
+        self.assertIn("red_visible-image.zip", report["image_sources"]["base"]["missed_red_frames"])
+        self.assertEqual(comparison, {
+            "paired_frames": 8,
+            "by_visual_label": {label: dict(paired_frames=4, image_only=1, game_only=1, both=1, neither=1)
+                                for label in labels},
+            "unpaired_frames": ["legacy.zip", "raw.rgb", "invalid.zip"],
+            "game_only_frames": ["red_visible-game.zip", "no_visible_red-game.zip"],
+            "same_game_process_verified": False, "same_signal_and_lane_verified": False,
+        })
+
+    def test_game_only_warning_preserves_visual_cli_exit_codes_and_requires_red_option(self):
+        files = {"game.zip": self._archive(1, bytes(PIXEL_BYTES), True),
+                 "lamp.rgb": bytes(signal()), "plain.rgb": bytes([1]) * PIXEL_BYTES}
+        for rows, code in ((["lamp.rgb,red_visible", "game.zip,no_visible_red"], 0),
+                           (["game.zip,red_visible", "plain.rgb,no_visible_red"], 3),
+                           (["game.zip,red_visible", "lamp.rgb,no_visible_red"], 1)):
+            with self.subTest(rows=rows), self._inputs(files, rows):
+                for flags in ([], ["--compare-game-signals"]):
+                    out = io.StringIO()
+                    with redirect_stdout(out):
+                        self.assertEqual(main(["scenes.csv", "--red-signals", *flags]), code)
+                    self.assertEqual("game_signal_comparison" in json.loads(out.getvalue()), bool(flags))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            main(["scenes.csv", "--compare-game-signals"])
+        self.assertEqual(error.exception.code, 2)

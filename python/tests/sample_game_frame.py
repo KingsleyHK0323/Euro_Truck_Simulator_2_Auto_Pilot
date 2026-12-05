@@ -3,6 +3,7 @@
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_Source_Code
 Edited by: OpenAI-Codex_road_reference
+Edited by: OpenAI-Codex
 """
 
 import argparse
@@ -161,6 +162,7 @@ def capture(reader, target, timeout_s=10, *, telemetry_reader=None, traffic_read
                         finished = record["local_read_finished_ns"]
                         if finished is not None and int(finished) > checked:
                             record[field] = None
+                            record["local_read_finished_ns"] = None
                         metadata[key] = record
             if metadata is not None:
                 if time.monotonic() >= deadline:

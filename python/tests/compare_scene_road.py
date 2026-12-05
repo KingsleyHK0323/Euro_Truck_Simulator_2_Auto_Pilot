@@ -7,6 +7,7 @@ Use --map-stream to inspect recorded ETS2LA static road geometry beside the imag
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_road_reference
+Edited by: OpenAI-Codex_capture_resolution
 """
 
 import argparse
@@ -44,6 +45,7 @@ class Scene:
     traffic_warning: bool | None = None
     signal_warning: bool | None = None
     signal_detail: bytes | None = None
+    signal_read_finished_ns: int | None = None
 
 
 def _timestamp(value: str) -> int:
@@ -55,20 +57,21 @@ def _timestamp(value: str) -> int:
     return number
 
 
-def _game_warning(record, field: str, moving_backward, frame_ns: int, snapshot_ns: int) -> bool | None:
+def _game_observation(record, field: str, moving_backward, frame_ns: int,
+                      snapshot_ns: int) -> tuple[bool | None, int | None]:
     # Only the local read time is available. A matching clock window cannot identify the producer.
     fields = {field, "local_read_finished_ns", "provider_timestamp_ns", "same_game_process_verified"}
     if (moving_backward is not False or not isinstance(record, dict) or record.keys() != fields or
-            record[field] is not True or record["same_game_process_verified"] is not False or
-            record["provider_timestamp_ns"] is not None):
-        return None
+            (record[field] is not True and record[field] is not None) or
+            record["same_game_process_verified"] is not False or record["provider_timestamp_ns"] is not None):
+        return None, None
     try:
         finished = _timestamp(record["local_read_finished_ns"])
     except ValueError:
-        return None
+        return None, None
     if max(frame_ns, snapshot_ns) <= finished <= min(frame_ns, snapshot_ns) + MAX_FRAME_TELEMETRY_SKEW_NS:
-        return True
-    return None
+        return record[field], finished
+    return None, None
 
 
 def _image_member(archive, name, keep):
@@ -120,9 +123,9 @@ def read_scene(path: Path, *, reference=False) -> Scene:
             not -math.pi <= pose.roll_rad <= math.pi):
         raise ValueError("invalid world placement")
     backward = telemetry.get("moving_backward")
-    traffic = _game_warning(data.get("traffic"), "possible_vehicle_ahead", backward, frame_ns, snapshot_ns)
-    signal = _game_warning(data.get("signals"), "possible_red_ahead", backward, frame_ns, snapshot_ns)
-    return Scene(rgb or b"", frame["sequence"], frame_ns, snapshot_ns, pose, traffic, signal, detail)
+    traffic, _ = _game_observation(data.get("traffic"), "possible_vehicle_ahead", backward, frame_ns, snapshot_ns)
+    signal, finished = _game_observation(data.get("signals"), "possible_red_ahead", backward, frame_ns, snapshot_ns)
+    return Scene(rgb or b"", frame["sequence"], frame_ns, snapshot_ns, pose, traffic, signal, detail, finished)
 
 
 def _unknown(reason: str) -> dict:

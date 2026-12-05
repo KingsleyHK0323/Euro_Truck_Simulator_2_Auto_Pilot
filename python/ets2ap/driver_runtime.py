@@ -5,6 +5,7 @@ Edited by: OpenAI-Codex_perception
 Edited by: OpenAI-Codex_Source_Code
 Edited by: OpenAI-Codex
 Edited by: OpenAI-Codex_traffic_reader
+Edited by: OpenAI-Codex_game_signal
 """
 
 from __future__ import annotations
@@ -136,7 +137,21 @@ class DriverAssistRuntime:
                     telemetry.paused is False and telemetry.moving_backward is False and
                     telemetry.world_placement is not None and
                     abs(frame.timestamp_ns - telemetry.snapshot_timestamp_ns) <= MAX_FRAME_TELEMETRY_SKEW_NS)
-        if self._signal_reader is not None and not can_pair:
+        signal_read_ns = None
+        traffic_read_ns = None
+        if can_pair:
+            # Pair each game warning with the original observations at read completion.
+            # Camera inference can use up the remaining pairing window.
+            placement = telemetry.world_placement
+            if self._signal_reader is not None and self._signal_reader.possible_red_ahead(placement) is True:
+                signal_read_ns = self._clock_at_or_after(entry_now_ns)
+                if signal_read_ns is None:
+                    return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
+            if self._traffic_reader is not None and self._traffic_reader.possible_vehicle_ahead(placement) is True:
+                traffic_read_ns = self._clock_at_or_after(entry_now_ns)
+                if traffic_read_ns is None:
+                    return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
+        elif self._signal_reader is not None:
             self._signal_reader.reset()
         image_red = False
         if timing_failure != "PERCEPTION_UNAVAILABLE" and frame.frame_valid and frame.game_focused:
@@ -174,8 +189,6 @@ class DriverAssistRuntime:
         lane_confidence = 0.0
         capture_age = None
         front_clear: bool | None = None
-        saw_game_traffic = False
-        saw_game_red = False
         if frame is not None:
             capture_age = ((now_ns - frame.timestamp_ns) / 1_000_000_000
                            if frame.timestamp_ns <= now_ns else None)
@@ -190,10 +203,6 @@ class DriverAssistRuntime:
                 )
                 if visual_clear is False or self._front_detector_validated:
                     front_clear = visual_clear
-                if can_pair and self._traffic_reader is not None:
-                    saw_game_traffic = self._traffic_reader.possible_vehicle_ahead(telemetry.world_placement) is True
-                if can_pair and self._signal_reader is not None:
-                    saw_game_red = self._signal_reader.possible_red_ahead(telemetry.world_placement) is True
 
         post_now_ns = self._clock_at_or_after(entry_now_ns)
         if post_now_ns is None:
@@ -201,15 +210,18 @@ class DriverAssistRuntime:
         # A warning vetoes reuse of either input. Only evidence from this evaluation
         # identifies the source of a possible red light in the current scene.
         oldest_input_ns = min(frame.timestamp_ns, telemetry.snapshot_timestamp_ns)
-        readings_paired = post_now_ns - oldest_input_ns <= MAX_FRAME_TELEMETRY_SKEW_NS
+        pairing_deadline_ns = oldest_input_ns + MAX_FRAME_TELEMETRY_SKEW_NS
         with self._clock_lock:
-            if saw_game_traffic or saw_game_red or image_red:
+            if traffic_read_ns is not None or signal_read_ns is not None or image_red:
                 self._last_road_veto_ns = max(self._last_road_veto_ns, post_now_ns)
-            if saw_game_traffic and readings_paired:
-                self._last_traffic_caution_ns = max(self._last_traffic_caution_ns, post_now_ns)
+            if traffic_read_ns is not None and traffic_read_ns <= pairing_deadline_ns:
+                self._last_traffic_caution_ns = max(self._last_traffic_caution_ns, traffic_read_ns)
             veto = oldest_input_ns <= self._last_road_veto_ns
-            game_traffic_caution = oldest_input_ns <= self._last_traffic_caution_ns
-        signal_caution = red_signal_sources(image_red, saw_game_red and readings_paired)
+            # can_pair bounds the distance between sources. A retained reading must
+            # also overlap either input and be within 50 ms of the older one.
+            game_traffic_caution = can_pair and oldest_input_ns <= self._last_traffic_caution_ns <= pairing_deadline_ns
+        game_red = signal_read_ns is not None and signal_read_ns <= pairing_deadline_ns
+        signal_caution = red_signal_sources(image_red, game_red)
         timing_failure = self._timing_failure(telemetry, frame, caller_now_ns, post_now_ns)
         if timing_failure is not None:
             return self._untrusted_tick(frame, timing_failure, image_red=image_red)

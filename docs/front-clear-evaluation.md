@@ -189,6 +189,81 @@ All six misses in the first two manifests contained strong red pixels inside at 
 
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
 
+## Independent checks across two screenshot collections
+
+The camera in `14f34a4` produced the following warnings. Each replay derived both image sizes from one screenshot and supplied the same synthetic timestamp to both. The detector, the offline evaluator and the service agreed. These screenshots provide no synchronized game-side signal observations.
+
+| Group | Images | Warnings / visible reds | False warnings / controls |
+| --- | ---: | ---: | ---: |
+| ETS2LA, retained from the previous comparison | 53 | 5 / 12 | 0 / 41 |
+| ETS2LA, additional labelled screenshots | 15 | 0 / 5 | 0 / 10 |
+| Independent 2021 recordings, first selection | 10 | 0 / 3 | 0 / 7 |
+| Independent 2021 recordings, second selection | 12 | 0 / 6 | 0 / 6 |
+| Total | 90 | 5 / 26 | 0 / 64 |
+
+Two camera experiments gave the same decisions on all 90 images. Checking the outline and two dim lenses of a single signal head increased the warnings on six development images from two to three. Looking for a pair of small heads on an overhead bar increased that count to four. A further single-head rule also warned on a synthetic tail light with two reflective fasteners. The internal installer candidate uses the original camera rules.
+
+For the December 5 comparison, three of the original 56 screenshots became development examples: `train/data_1780145755_65`, `train/data_1780234174_41` and `train/data_1780234850_37`. Exclude those rows from the preceding three manifests. This leaves 53 comparison images, including 12 visible reds. The following 15 additional images were labelled before scoring and stay separate from the six development images. They come from the same ETS2LA collection and can show related approaches on the same drive. Use the same RGB sampling procedure as above. The ordered paired digest for the 15 is `3ab2a2ad0ef932752aff9d139fb98844cc853bf4c7312a351d59b292066da725`. [ETS2LA source images](https://huggingface.co/datasets/ETS2LA/ets2-object-detection-2k/tree/fcdc36b62a0078e62ba7c7cf7ca6d4fe5a938041/images).
+
+```csv
+frame,detail,expected
+train/data_1780232053_78.rgb,train/data_1780232053_78.detail.rgb,no_visible_red
+train/data_1780232068_8.rgb,train/data_1780232068_8.detail.rgb,no_visible_red
+train/data_1780232269_95.rgb,train/data_1780232269_95.detail.rgb,no_visible_red
+train/data_1780232299_19.rgb,train/data_1780232299_19.detail.rgb,no_visible_red
+train/data_1780232336_27.rgb,train/data_1780232336_27.detail.rgb,no_visible_red
+train/data_1780232340_29.rgb,train/data_1780232340_29.detail.rgb,no_visible_red
+train/data_1780232352_87.rgb,train/data_1780232352_87.detail.rgb,red_visible
+train/data_1780232611_73.rgb,train/data_1780232611_73.detail.rgb,no_visible_red
+train/data_1780232672_45.rgb,train/data_1780232672_45.detail.rgb,no_visible_red
+train/data_1780232675_56.rgb,train/data_1780232675_56.detail.rgb,no_visible_red
+train/data_1780232683_62.rgb,train/data_1780232683_62.detail.rgb,red_visible
+train/data_1780232755_15.rgb,train/data_1780232755_15.detail.rgb,red_visible
+train/data_1780232759_16.rgb,train/data_1780232759_16.detail.rgb,red_visible
+train/data_1780234828_29.rgb,train/data_1780234828_29.detail.rgb,no_visible_red
+train/data_1780234831_36.rgb,train/data_1780234831_36.detail.rgb,red_visible
+```
+
+A separate collection contains 1440 × 816 ETS2 recordings from 2021. A reviewer selected the ten frames below from 54 inspected across 18 recordings without access to detector output. The positives show a visible red vehicle signal. The controls include three green signals, a motorcycle tail light, a red road sign and night lighting. The night signal in `20210725-000011` row 1024 lies below the upper-center detail crop. In `20210801-000020` row 2048 the upper red is visible while the lower lens also appears bright. Neither label assigns the signal to the truck's travel lane. [Original Parquet files at the pinned revision](https://huggingface.co/datasets/dmariaa70/ets2-dataset/tree/4741aaf29dd897392d70031cb308e9270e406494).
+
+To reproduce the comparison, read column `image.bytes` at the zero-based row in `{split}/{recording}.parquet`. Check the original JPEG against the listed SHA-256 and decode it as RGB. For each virtual pixel at column `x`, row `y` on a canvas of size `W × H`, take source column `((2*x+1)*1440)//(2*W)` and row `((2*y+1)*816)//(2*H)`. Build the full 160 × 90 base image. On the 1280 × 720 detail canvas, take columns 256–1023 and rows 32–351 inclusive. The ordered paired digest for these ten images is `ad685c65a2f0ea23c9398433d1ab456e265f09634164e8d4b9085a6d0a743a7f`.
+
+```csv
+split,recording,row,expected,original_jpeg_sha256
+test,20210722-000008,0,red_visible,6714a806a681317d6c10a073b3e53aeda142c63fcebe0282be59051626532315
+train,20210801-000020,2048,red_visible,01f30593ae163408a94f2e00a5088b852a89c248c6750052d70f450b1ee458af
+test,20210725-000011,1024,red_visible,b70f851ef5d2686b6d0f185e1b7f0d60d1674164b72c5a60d24d8c06abc40c24
+train,20210722-000003,0,no_visible_red,11c8875e5a141cad0a025e67455453830a4e90b590bc6f3b4c18f743c25d538f
+train,20210722-000003,3072,no_visible_red,d164b96cb4c3a539074049a49bf280d9bc14395d288235cf2d6863bb624938e9
+train,20210722-000006,2048,no_visible_red,cb2627905b3b91c3f87f4b808fe5b7147ecb1f774342d2c631e93671b7aecfe0
+test,20210722-000008,2048,no_visible_red,ccc8d92a84e623f92ae0abcdd2a4834a40a01c08edd49fcdea9094b928f79ac8
+test,20210725-000011,2048,no_visible_red,449007b4d94c7df3e2bc14274d47acdab56c257ec30260d1fe96449194a044d4
+train,20210725-000017,2048,no_visible_red,012cf3b433c7e160919425802c43adf931a67ac197f14cf92517167e7ac5601b
+train,20210725-000013,2048,no_visible_red,a54c11a9ddd9ed10086ee99ee7b2e8e846fe38024d38bf0a3d81df510c3f6201
+```
+
+The same reviewer selected 12 more frames from nine recordings before either experimental rule was scored on them. The labels include a red-and-amber signal in `20210721-000004` row 103 and a red signal outside the right edge of the crop in `20210722-000008` row 2332. The controls include tail lights, turn signals and red-bordered road signs. Across both selections, the shortest gap between a newly selected frame and another from the same recording is 217 frames. Some still show the same route. Use the RGB sampling procedure above. The ordered paired digest is `531f099c212c87ad5715460a4874bf8a26f33fb2b201534a2e8d38b3eff75153`.
+
+```csv
+split,recording,row,expected,original_jpeg_sha256
+train,20210721-000004,320,red_visible,f70b969d117f83706d4034e264dd6fac8771b085f063b3a6d15a60619a0a8275
+test,20210722-000008,240,red_visible,7a69f389d0fa0a4fad355753be36a3a8d3f4fd15e361affd7616913bd3b83a09
+test,20210722-000008,584,red_visible,b4fa85d1dfb539cdee21116173e7a9797165d49f3275933863986d60e2841177
+test,20210722-000008,2332,red_visible,aa873e30ebcbe86d94728c0d86ea1eab79f65579d016e981060b9ebae8f6705d
+train,20210725-000016,560,red_visible,ecf0387a1ba3dae87904505a679add6a02cd3ba0cc252a3fc80564407b3c0c35
+train,20210721-000004,103,red_visible,2b0593d5740b89d77bdae4f8ef72dd3a56b505b2eb7856d649737a12e487e284
+train,20210725-000012,330,no_visible_red,61805522923b04d6d1129fec333cb92ffe382aa34e92c7a641e1eaa972fa7b4e
+train,20210721-000005,1070,no_visible_red,5697dbf1e96d5bd52ac2008c913f0d677cfb6ea932ab21abf145065b633da68a
+train,20210725-000014,1148,no_visible_red,d92b5e60a34e922ab35ea25e49c60af22dc96aed0a2e901cda93a1a535a9a263
+train,20210802-000023,166,no_visible_red,f09ec1accb58953e4a77c418640041f577951c5d0fd70603ff3b740fa918f00d
+train,20210801-000020,1048,no_visible_red,e02bb433af46f1e5827de77f6e248c194b904f178b4b10ad5dc7406371a6d4c3
+train,20210725-000013,132,no_visible_red,1863defef2cdf8fb2155a7877034138ce40f4f8a98d470ef96a9ddab43bcbd24
+```
+
+In a separate integration check, the three red frames from the first 2021 selection were replayed with a synthetic game signal placed in front of the truck. For each image, changing the signal from green to red produced a game-source warning. Repeating the same signal after 151 ms or removing the mapping gave no warning. Steering and pedals stayed neutral throughout. This exercises the service's handling of an independent source. The original recordings carry no corresponding input from this optional ETS2LA signal feed.
+
+<!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
+
 ## Compare a scene with external road geometry
 
 The optional ETS2LA **Visualization Sockets** plugin publishes nearby road endpoints, road lengths, lane offsets and junction templates. The simulator telemetry delivered by the ETS2AP connector includes the truck's pose. It does not include those road shapes. To compare the two, use an existing compatible ETS2LA session with Visualization Sockets enabled and capture both near the same location. Record the game build, map and loaded mods separately. [Upstream plugin and endpoint](https://github.com/ETS2LA/official-plugins/blob/a05484a65451b7e8b872e5f337b630e344b105a7/Plugins/VisualizationSockets/VisualizationSockets.cs#L24-L78) · [Road format](https://github.com/ETS2LA/official-plugins/blob/a05484a65451b7e8b872e5f337b630e344b105a7/Plugins/VisualizationSockets/Classes.cs#L16-L74).

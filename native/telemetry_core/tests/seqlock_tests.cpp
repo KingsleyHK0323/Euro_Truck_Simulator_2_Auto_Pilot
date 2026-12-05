@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 #include <ets2ap/telemetry/seqlock.h>
 #include <ets2ap/test/test_framework.h>
 
@@ -78,7 +79,7 @@ ETS2AP_TEST(SeqlockResetClearsPayloadAndTail) {
 ETS2AP_TEST(SeqlockReaderReportsOddTooSmallAndOk) {
     MappingBuffer storage{};
     TelemetryV1 observed{};
-    CHECK_EQ(TryReadSnapshot(storage.bytes, kStructSize - 1, &observed), ReadStatus::TooSmall);
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kV10StructSize - 1, &observed), ReadStatus::TooSmall);
     auto* words = reinterpret_cast<std::uint64_t*>(storage.bytes);
     words[2] = 1;
     CHECK_EQ(TryReadSnapshot(storage.bytes, sizeof(storage.bytes), &observed), ReadStatus::Odd);
@@ -98,6 +99,76 @@ ETS2AP_TEST(SeqlockReaderRejectsDeclaredSizeBeyondView) {
     TelemetryV1 observed{};
     CHECK_EQ(TryReadSnapshot(storage.bytes, kStructSize, &observed), ReadStatus::TooSmall);
     CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
+}
+
+ETS2AP_TEST(LegacyPrefixesAndCompatibleExtensionsExposeOnlyDeclaredPlacementTime) {
+    MappingBuffer storage{};
+    std::memset(storage.bytes + kV10StructSize, 0xA5, kMappingSize - kV10StructSize);
+    auto sample = ValidSample();
+    sample.validity_flags |= static_cast<std::uint32_t>(ValidityBits::WorldPlacement);
+    sample.placement_observed_ns = 100;
+    sample.version_minor = 0;
+    sample.struct_size = kV10StructSize;
+    SeqlockWriter legacy(storage.bytes, kV10StructSize);
+    CHECK(legacy.Publish(sample));
+    TelemetryV1 observed{};
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kV10StructSize, &observed), ReadStatus::Ok);
+    CHECK_EQ(ValidateSnapshot(observed), ValidationError::None);
+    CHECK_EQ(observed.speed_mps, 12.5);
+    CHECK_EQ(observed.placement_observed_ns, 0ULL);
+    CHECK_EQ(std::to_integer<unsigned>(storage.bytes[kV10StructSize]), 0xA5u);
+    SeqlockWriter writer(storage.bytes, kMappingSize);
+    sample.struct_size = kMappingSize;
+    CHECK(writer.Publish(sample));
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
+    CHECK_EQ(observed.placement_observed_ns, 0ULL);
+    sample.version_minor = kVersionMinor;
+    sample.struct_size = kStructSize;
+    CHECK(!legacy.Publish(sample));
+    CHECK(writer.Publish(sample));
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kStructSize - 1, &observed), ReadStatus::TooSmall);
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kStructSize, &observed), ReadStatus::Ok);
+    CHECK_EQ(observed.placement_observed_ns, 100ULL);
+    sample.version_minor = kVersionMinor + 1;
+    sample.struct_size = kMappingSize;
+    CHECK(writer.Publish(sample));
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
+    CHECK_EQ(ValidateSnapshot(observed), ValidationError::None);
+    CHECK_EQ(observed.placement_observed_ns, 100ULL);
+    CHECK_EQ(std::to_integer<unsigned>(storage.bytes[kStructSize]), 0xA5u);
+    sample.struct_size = kStructSize - 1;
+    CHECK(writer.Publish(sample));
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::TooSmall);
+    CHECK_EQ(ValidateSnapshot(sample), ValidationError::BadSize);
+}
+
+ETS2AP_TEST(InconsistentPlacementTimeCannotDiscardUnrelatedValidTelemetry) {
+    MappingBuffer storage{};
+    SeqlockWriter writer(storage.bytes, kMappingSize);
+    auto sample = ValidSample();
+    sample.placement_observed_ns = sample.timestamp_ns;
+    TelemetryV1 observed{};
+    auto check_unknown = [&] {
+        CHECK(writer.Publish(sample));
+        CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
+        CHECK_EQ(ValidateSnapshot(observed), ValidationError::None);
+        CHECK_EQ(observed.speed_mps, 12.5);
+        CHECK_EQ(observed.placement_observed_ns, 0ULL);
+    };
+    check_unknown();
+    sample.validity_flags |= static_cast<std::uint32_t>(ValidityBits::WorldPlacement);
+    sample.placement_observed_ns += 1;
+    check_unknown();
+    sample.placement_observed_ns = sample.timestamp_ns;
+    sample.validity_flags |= static_cast<std::uint32_t>(ValidityBits::Paused);
+    sample.paused = 1;
+    check_unknown();
+    sample.paused = 0;
+    sample.world_y_m = std::numeric_limits<double>::infinity();
+    CHECK(writer.Publish(sample));
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
+    CHECK_EQ(observed.placement_observed_ns, 0ULL);
+    CHECK_EQ(ValidateSnapshot(observed), ValidationError::InvalidField);
 }
 
 ETS2AP_TEST(SeqlockReaderRejectsChangingEvenSequence) {
@@ -169,7 +240,9 @@ ETS2AP_TEST(SeqlockStressAcceptsOnlyConsistentSnapshots) {
                 snapshot.sequence != 0) {
                 ++accepted;
                 if (snapshot.speed_mps != static_cast<double>(snapshot.sequence / 2) ||
-                    snapshot.navigation_distance_m != 2.0 * snapshot.speed_mps) {
+                    snapshot.navigation_distance_m != 2.0 * snapshot.speed_mps ||
+                    snapshot.placement_observed_ns != snapshot.sequence / 2 ||
+                    snapshot.world_x_m != -snapshot.speed_mps) {
                     ++torn_accepted;
                 }
             }
@@ -179,6 +252,10 @@ ETS2AP_TEST(SeqlockStressAcceptsOnlyConsistentSnapshots) {
         auto snapshot = ValidSample();
         snapshot.speed_mps = static_cast<double>(index);
         snapshot.navigation_distance_m = 2.0 * static_cast<double>(index);
+        snapshot.validity_flags |= static_cast<std::uint32_t>(ValidityBits::WorldPlacement);
+        snapshot.world_x_m = -snapshot.speed_mps;
+        snapshot.placement_observed_ns = index;
+        snapshot.timestamp_ns = index + 10;
         if (!writer.Publish(snapshot)) {
             ++torn_accepted;
             break;

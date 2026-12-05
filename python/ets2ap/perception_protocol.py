@@ -33,6 +33,16 @@ PIXEL_FORMAT_RGB24 = 1
 _KNOWN_FLAGS = 0xF
 
 
+def placement_pairing_deadline(frame_ns: int, snapshot_ns: int | None,
+                              placement_ns: int | None) -> int | None:
+    """Last local read time within 50 ms of the frame, publication and SDK pose callback."""
+    if (type(frame_ns) is not int or type(snapshot_ns) is not int or type(placement_ns) is not int or
+            not 0 < frame_ns < (1 << 64) or not 0 < placement_ns <= snapshot_ns < (1 << 64)):
+        return None
+    deadline = min(frame_ns, placement_ns) + MAX_FRAME_TELEMETRY_SKEW_NS
+    return deadline if max(frame_ns, snapshot_ns) <= deadline else None
+
+
 class FrameFlags(IntFlag):
     GAME_FOCUSED = 1 << 0
     INPUT_MONITOR_HEALTHY = 1 << 1

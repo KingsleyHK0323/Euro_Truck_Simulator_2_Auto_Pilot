@@ -2,6 +2,7 @@
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_Source_Code
+Edited by: OpenAI-Codex
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 MAPPING_NAME = "Local\\ETS2AP_Telemetry_v1"
 MAPPING_SIZE = 4096
 PREFIX_SIZE = 240
+PLACEMENT_TIMESTAMP_SIZE = PREFIX_SIZE + 8
 FILE_MAP_READ = 0x0004
 MAGIC = b"E2AP"
 
@@ -44,6 +46,7 @@ class TelemetrySummary:
     brake_input: float | None = None
     world_placement: WorldPlacement | None = None
     moving_backward: bool | None = None
+    placement_observed_ns: int | None = None
 
 
 def input_ratio(value: float | None, minimum: float) -> float | None:
@@ -54,9 +57,11 @@ def parse_snapshot(data: bytes, now_ns: int) -> TelemetrySummary:
     """Validate the stable known prefix; caller performs the seqlock copy."""
     if len(data) < PREFIX_SIZE or data[:4] != MAGIC:
         raise ValueError("invalid telemetry header")
-    major, _minor, size, flags = struct.unpack_from("<HHII", data, 4)
+    major, minor, size, flags = struct.unpack_from("<HHII", data, 4)
     if major != 1 or not PREFIX_SIZE <= size <= MAPPING_SIZE:
         raise ValueError("unsupported telemetry layout")
+    if minor >= 1 and min(size, len(data)) < PLACEMENT_TIMESTAMP_SIZE:
+        raise ValueError("incomplete telemetry placement extension")
     timestamp = struct.unpack_from("<Q", data, 24)[0]
     if not timestamp or timestamp > now_ns:
         raise ValueError("invalid telemetry timestamp")
@@ -93,6 +98,12 @@ def parse_snapshot(data: bytes, now_ns: int) -> TelemetrySummary:
                 -math.pi / 2 <= pitch <= math.pi / 2 and -math.pi <= roll <= math.pi):
             placement = WorldPlacement(*components)
 
+    placement_observed_ns = None
+    if placement is not None and minor >= 1 and not (flags & 1 and paused_byte):
+        observed = struct.unpack_from("<Q", data, PREFIX_SIZE)[0]
+        if 0 < observed <= timestamp:
+            placement_observed_ns = observed
+
     # Speed magnitude and direction are one validity group in telemetry.v1.
     direction = data[33]
     speed_mps = value(1, 48) if direction in (0, 1) else None
@@ -109,6 +120,7 @@ def parse_snapshot(data: bytes, now_ns: int) -> TelemetrySummary:
         throttle_input=input_axis(5, 80, 0.0),
         brake_input=input_axis(6, 96, 0.0),
         world_placement=placement,
+        placement_observed_ns=placement_observed_ns,
         moving_backward=bool(direction) if speed_mps is not None else None,
     )
 
@@ -140,6 +152,9 @@ class TelemetryReader:
                     if first & 1:
                         continue
                     data = ctypes.string_at(view, PREFIX_SIZE)
+                    major, minor, size = struct.unpack_from("<HHI", data, 4)
+                    if major == 1 and minor >= 1 and PLACEMENT_TIMESTAMP_SIZE <= size <= MAPPING_SIZE:
+                        data += ctypes.string_at(view + PREFIX_SIZE, 8)
                     second = ctypes.c_uint64.from_address(view + 16).value
                     if first != second or second & 1:
                         continue

@@ -39,7 +39,7 @@ class RoadEvidenceTests(unittest.TestCase):
         self.signals = Mock()
         self.signals.possible_red_ahead.return_value = None
         self.telemetry = TelemetrySummary(8.0, 18.0, 300.0, 0.0, False, snapshot_timestamp_ns=BASE,
-                                          world_placement=POSE, moving_backward=False)
+                                          world_placement=POSE, moving_backward=False, placement_observed_ns=BASE)
         self.frame = PerceptionFrame(2, BASE, FLAGS, _frame())
 
     def runtime(self, validated):
@@ -124,7 +124,7 @@ class RoadEvidenceTests(unittest.TestCase):
                 older, newer = BASE - age, BASE - MS
                 frame_ns, telemetry_ns = (older, newer) if frame_older else (newer, older)
                 frame = replace(self.frame, sequence=4, timestamp_ns=frame_ns)
-                summary = replace(self.telemetry, snapshot_timestamp_ns=telemetry_ns)
+                summary = replace(self.telemetry, snapshot_timestamp_ns=telemetry_ns, placement_observed_ns=telemetry_ns)
                 with self.subTest(age=age, frame_older=frame_older):
                     self.assert_traffic_replay(runtime, summary, frame, expected=age == 50 * MS)
 
@@ -170,7 +170,7 @@ class RoadEvidenceTests(unittest.TestCase):
         ):
             self.assertFalse(self.runtime(False).evaluate(summary, frame, BASE).game_traffic_caution)
         self.traffic.possible_vehicle_ahead.assert_not_called()
-        boundary = replace(self.telemetry, snapshot_timestamp_ns=BASE - 50 * MS)
+        boundary = replace(self.telemetry, snapshot_timestamp_ns=BASE - 50 * MS, placement_observed_ns=BASE - 50 * MS)
         self.assertTrue(self.runtime(False).evaluate(boundary, self.frame, BASE).game_traffic_caution)
 
     def test_forward_camera_cannot_authorize_reverse_motion(self):
@@ -183,6 +183,91 @@ class RoadEvidenceTests(unittest.TestCase):
         forward_tick = runtime.evaluate(self.telemetry, self.frame, BASE)
         self.assertTrue(forward_tick.command.engage)
         self.assertFalse(ui_server._candidate_ready(forward_tick, backing, self.frame, BASE))
+
+    def test_game_reads_must_pair_with_the_sdk_placement_callback(self):
+        self.traffic.possible_vehicle_ahead.return_value = self.signals.possible_red_ahead.return_value = True
+        for pose_ns, expected in ((BASE - 50 * MS, True), (BASE - 50 * MS - 1, False), (None, False),
+                                  (BASE + 1, False), (True, False)):
+            with self.subTest(pose_ns=pose_ns):
+                telemetry = replace(self.telemetry, placement_observed_ns=pose_ns)
+                self.signals.reset_mock()
+                self.traffic.reset_mock()
+                with patch.object(driver_runtime, "detect_red_signal", return_value=True):
+                    tick = self.runtime(False).evaluate(telemetry, self.frame, BASE)
+                self.assertEqual(tick.signal_caution, "both" if expected else "image")
+                self.assertIs(tick.game_traffic_caution, expected)
+                self.assertEqual(self.signals.possible_red_ahead.called, expected)
+                self.assertEqual(self.traffic.possible_vehicle_ahead.called, expected)
+                road = ui_server._StatusPerception({}, self.frame, 0.0, None, True, "both")
+                output = ui_server.status_payload(telemetry, 1, road, version="1.3", now_ns=BASE)["perception"]
+                self.assertEqual(output["signal_caution"], "both" if expected else "image")
+                self.assertIs(output.get("game_traffic_caution"), True if expected else None)
+                self.assertFalse(tick.command.engage)
+
+        # All three observations are close when read starts. Only the callback is too old at completion.
+        telemetry = replace(self.telemetry, placement_observed_ns=BASE - 50 * MS)
+
+        def delayed(_pose):
+            self.clock += 1
+            return True
+
+        self.signals.possible_red_ahead.side_effect = delayed
+        tick = self.runtime(False).evaluate(telemetry, self.frame, BASE)
+        self.assertIsNone(tick.signal_caution)
+        self.assertFalse(tick.game_traffic_caution)
+        self.assertIsNone(tick.front_clear)
+
+    def test_unpaired_placement_clears_traffic_change_history(self):
+        traffic = game_traffic.GameTrafficReader()
+        self.traffic = traffic
+        runtime = self.runtime(False)
+        empty = bytes(40 * 174)
+        lead = bytearray(empty)
+        struct.pack_into("<10fffhhBB", lead, 0, 100, 12, -70, 1, 0, 0, 0, 2, 3, 6, 0, 0, 0, 1, 0, 0)
+        reports = []
+        with (patch.object(traffic, "_read_stable", side_effect=(empty, bytes(lead), bytes(lead))),
+              patch.object(game_traffic, "perf_counter_ns", side_effect=lambda: self.clock)):
+            for has_pose in (True, True, False, True):
+                self.clock += MS
+                telemetry = replace(self.telemetry, snapshot_timestamp_ns=self.clock,
+                                    placement_observed_ns=self.clock if has_pose else None)
+                frame = replace(self.frame, timestamp_ns=self.clock)
+                reports.append(runtime.evaluate(telemetry, frame, self.clock).game_traffic_caution)
+        self.assertEqual(reports, [False, True, False, False])
+
+    def test_late_read_cannot_seed_or_refresh_game_warning_history(self):
+        lead = bytearray(40 * 174)
+        struct.pack_into("<10fffhhBB", lead, 0, 100, 12, -70, 1, 0, 0, 0, 2, 3, 6, 0, 0, 0, 1, 0, 0)
+        # First scenario: a late empty/green baseline. Second: a late positive change.
+        for warm_on_time in (False, True):
+            with self.subTest(warm_on_time=warm_on_time):
+                self.signals = game_signals.GameSignalReader()
+                self.traffic = game_traffic.GameTrafficReader()
+                runtime = self.runtime(False)
+                phases = [(0, False), (51, True), (0, True), (0, True)] if warm_on_time else [
+                    (51, False), (0, True), (0, True)]
+                readings = []
+                for index, (delay_ms, red) in enumerate(phases):
+                    stamp = BASE + index * 60 * MS
+                    self.clock = stamp
+                    packet = signal_payload(signal_record(position=(100, 16, -70), sectors=(0, 0),
+                                                          state=2 if red else 8, remaining=5 - index))
+                    vehicles = bytearray(lead) if red else bytearray(len(lead))
+                    if red:
+                        struct.pack_into("<f", vehicles, 40, index)
+                    def read_signal(*args):
+                        self.clock += delay_ms * MS
+                        return packet
+                    with (patch.object(self.signals, "_copy_mapping", side_effect=read_signal),
+                          patch.object(self.traffic, "_read_stable", return_value=bytes(vehicles)),
+                          patch.object(game_signals, "perf_counter_ns", side_effect=lambda: self.clock),
+                          patch.object(game_traffic, "perf_counter_ns", side_effect=lambda: self.clock)):
+                        tick = runtime.evaluate(replace(self.telemetry, snapshot_timestamp_ns=stamp,
+                                                        placement_observed_ns=stamp),
+                                                replace(self.frame, timestamp_ns=stamp, sequence=2 * index + 2), stamp)
+                    readings.append((tick.signal_caution, tick.game_traffic_caution))
+                    self.assertFalse(tick.command.engage)
+                self.assertEqual(readings, [(None, False)] * (len(phases) - 1) + [("game", True)])
 
     def test_late_traffic_read_vetoes_reuse_without_attributing_a_vehicle_to_the_frame(self):
         runtime = self.runtime(True)
@@ -295,7 +380,8 @@ class RoadEvidenceTests(unittest.TestCase):
         pipe.verify_client.return_value = True
         pipe.read_frame.side_effect = read_request
         telemetry = Mock()
-        telemetry.read.side_effect = lambda: replace(self.telemetry, snapshot_timestamp_ns=self.clock)
+        telemetry.read.side_effect = lambda: replace(self.telemetry, snapshot_timestamp_ns=self.clock,
+                                                     placement_observed_ns=self.clock)
         camera = Mock()
         camera.read.side_effect = lambda: replace(self.frame, timestamp_ns=self.clock - 47 * MS,
                                                   sequence=2 * len(waits))
@@ -392,7 +478,7 @@ class RoadEvidenceTests(unittest.TestCase):
             for index, expected in enumerate((None, "game", None)):
                 self.clock = BASE + index * MS
                 image = replace(frame, sequence=2 + 2 * index, timestamp_ns=self.clock)
-                summary = replace(self.telemetry, snapshot_timestamp_ns=self.clock)
+                summary = replace(self.telemetry, snapshot_timestamp_ns=self.clock, placement_observed_ns=self.clock)
                 tick = runtime.evaluate(summary, image, self.clock)
                 source = ui_server._StatusPerception({}, image, tick.lane_confidence, tick.front_clear,
                                                      tick.game_traffic_caution, tick.signal_caution)

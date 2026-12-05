@@ -20,7 +20,7 @@ from .driver_control import (DriverCommand, DriverInputs, MAX_TELEMETRY_AGE_S,
                              MIN_LANE_CONFIDENCE, compute_driver_command)
 from .lane_perception import detect_front_clear, detect_lane
 from .perception_protocol import FrameFlags, PerceptionFrame, SIGNAL_DETAIL_BYTES
-from .perception_protocol import MAX_FRAME_AGE_NS, MAX_FRAME_TELEMETRY_SKEW_NS
+from .perception_protocol import MAX_FRAME_AGE_NS, placement_pairing_deadline
 from .game_traffic import GameTrafficReader
 from .game_signals import GameSignalReader
 from .signal_perception import detect_detail_red, detect_red_signal
@@ -133,26 +133,43 @@ class DriverAssistRuntime:
         if entry_now_ns is None:
             return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
         timing_failure = self._timing_failure(telemetry, frame, caller_now_ns, entry_now_ns)
-        can_pair = (timing_failure is None and frame.frame_valid and frame.game_focused and
-                    telemetry.paused is False and telemetry.moving_backward is False and
-                    telemetry.world_placement is not None and
-                    abs(frame.timestamp_ns - telemetry.snapshot_timestamp_ns) <= MAX_FRAME_TELEMETRY_SKEW_NS)
+        pairing_deadline_ns = None
+        if (timing_failure is None and frame.frame_valid and frame.game_focused and
+                telemetry.paused is False and telemetry.moving_backward is False and
+                telemetry.world_placement is not None):
+            pairing_deadline_ns = placement_pairing_deadline(
+                frame.timestamp_ns, telemetry.snapshot_timestamp_ns, telemetry.placement_observed_ns)
         signal_read_ns = None
         traffic_read_ns = None
-        if can_pair:
+        if pairing_deadline_ns is not None:
             # Pair each game warning with the original observations at read completion.
             # Camera inference can use up the remaining pairing window.
             placement = telemetry.world_placement
-            if self._signal_reader is not None and self._signal_reader.possible_red_ahead(placement) is True:
-                signal_read_ns = self._clock_at_or_after(entry_now_ns)
-                if signal_read_ns is None:
+            if self._signal_reader is not None:
+                red_warning = self._signal_reader.possible_red_ahead(placement)
+                finished = self._clock_at_or_after(entry_now_ns)
+                if finished is None:
                     return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
-            if self._traffic_reader is not None and self._traffic_reader.possible_vehicle_ahead(placement) is True:
-                traffic_read_ns = self._clock_at_or_after(entry_now_ns)
-                if traffic_read_ns is None:
+                if finished > pairing_deadline_ns:
+                    self._signal_reader.reset()
+                if red_warning is True:
+                    signal_read_ns = finished
+            if self._traffic_reader is not None:
+                vehicle_warning = self._traffic_reader.possible_vehicle_ahead(placement)
+                finished = self._clock_at_or_after(entry_now_ns)
+                if finished is None:
                     return self._untrusted_tick(frame, "PERCEPTION_UNAVAILABLE")
-        elif self._signal_reader is not None:
-            self._signal_reader.reset()
+                if finished > pairing_deadline_ns:
+                    self._traffic_reader.reset()
+                if vehicle_warning is True:
+                    traffic_read_ns = finished
+        else:
+            if self._signal_reader is not None:
+                self._signal_reader.reset()
+            if self._traffic_reader is not None:
+                self._traffic_reader.reset()
+            with self._clock_lock:
+                self._last_traffic_caution_ns = 0
         image_red = False
         if timing_failure != "PERCEPTION_UNAVAILABLE" and frame.frame_valid and frame.game_focused:
             image_red = detect_red_signal(frame.rgb, width=160, height=90) is True
@@ -210,17 +227,18 @@ class DriverAssistRuntime:
         # A warning vetoes reuse of either input. Only evidence from this evaluation
         # identifies the source of a possible red light in the current scene.
         oldest_input_ns = min(frame.timestamp_ns, telemetry.snapshot_timestamp_ns)
-        pairing_deadline_ns = oldest_input_ns + MAX_FRAME_TELEMETRY_SKEW_NS
         with self._clock_lock:
             if traffic_read_ns is not None or signal_read_ns is not None or image_red:
                 self._last_road_veto_ns = max(self._last_road_veto_ns, post_now_ns)
-            if traffic_read_ns is not None and traffic_read_ns <= pairing_deadline_ns:
+            if (pairing_deadline_ns is not None and traffic_read_ns is not None and
+                    traffic_read_ns <= pairing_deadline_ns):
                 self._last_traffic_caution_ns = max(self._last_traffic_caution_ns, traffic_read_ns)
             veto = oldest_input_ns <= self._last_road_veto_ns
-            # can_pair bounds the distance between sources. A retained reading must
-            # also overlap either input and be within 50 ms of the older one.
-            game_traffic_caution = can_pair and oldest_input_ns <= self._last_traffic_caution_ns <= pairing_deadline_ns
-        game_red = signal_read_ns is not None and signal_read_ns <= pairing_deadline_ns
+            # Retain only a reading overlapping the original frame or publication.
+            game_traffic_caution = (pairing_deadline_ns is not None and
+                                    oldest_input_ns <= self._last_traffic_caution_ns <= pairing_deadline_ns)
+        game_red = (signal_read_ns is not None and pairing_deadline_ns is not None and
+                    signal_read_ns <= pairing_deadline_ns)
         signal_caution = red_signal_sources(image_red, game_red)
         timing_failure = self._timing_failure(telemetry, frame, caller_now_ns, post_now_ns)
         if timing_failure is not None:

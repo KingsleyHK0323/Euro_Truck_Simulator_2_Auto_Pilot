@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 #include <ets2ap/telemetry/shared_mapping.h>
 #include <ets2ap/telemetry/seqlock.h>
 #include <ets2ap/test/test_framework.h>
@@ -153,6 +154,10 @@ ETS2AP_TEST(MappingRecoversAbandonedOddSequence) {
     const auto names = UniqueNames();
     TelemetryMapping first{names};
     CHECK(first.Create());
+    auto legacy = Sample();
+    legacy.version_minor = 0;
+    legacy.struct_size = kV10StructSize;
+    CHECK(first.Publish(legacy));
     ReadOnlyMapping reader{names};
     CHECK(reader.OpenReadOnly());
     HANDLE handle = OpenFileMappingW(FILE_MAP_WRITE, FALSE, names.mapping_name.c_str());
@@ -167,6 +172,7 @@ ETS2AP_TEST(MappingRecoversAbandonedOddSequence) {
     first.Close();
     auto* words = static_cast<std::uint64_t*>(view);
     words[2] = 9;
+    words[kV10StructSize / sizeof(std::uint64_t)] = 999;
     auto* bytes = static_cast<std::byte*>(view);
     bytes[kMappingSize - 1] = std::byte{0xA5};
     TelemetryMapping recovered{names};
@@ -174,6 +180,9 @@ ETS2AP_TEST(MappingRecoversAbandonedOddSequence) {
     TelemetryV1 value{};
     CHECK_EQ(TryReadSnapshot(reader.data(), reader.size(), &value), ReadStatus::Ok);
     CHECK_EQ(value.sequence % 2, 0ull);
+    CHECK_EQ(value.version_minor, 1U);
+    CHECK_EQ(value.struct_size, 248U);
+    CHECK_EQ(value.placement_observed_ns, 0ull);
     CHECK_EQ(value.validity_flags, 0u);
     CHECK_EQ(value.speed_mps, 0.0);
     CHECK(value.timestamp_ns > 0);

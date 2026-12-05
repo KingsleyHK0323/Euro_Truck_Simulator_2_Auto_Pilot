@@ -20,7 +20,7 @@ The Python service estimates lane position and checks the visible road from the 
 
 ## Modules
 
-A possible red aspect in the game image and a red signal reported near the truck are independent warnings. For a game warning the service requires evidence of a change in that specific light, a current truck placement and a nearby focused camera frame. The image path can still report a candidate when the game feed is absent. The signal exchange contains no association between a lamp and an approach lane. A color observed elsewhere at the junction must never approve a maneuver. (Edited by: OpenAI-Codex)
+A possible red aspect in the game image and a red signal reported near the truck are independent warnings. For a game warning the service requires evidence of a change in that specific light, a truck placement timed at its SDK callback and a nearby focused camera frame. A v1.0 telemetry connection still supplies the original vehicle data and the camera can still warn on its own. The signal exchange contains no association between a lamp and an approach lane. A color observed elsewhere at the junction must never approve a maneuver. (Edited by: OpenAI-Codex)
 
 | Module | Language | Responsibilities | Must not |
 |---|---|---|---|
@@ -33,7 +33,7 @@ A possible red aspect in the game image and a red signal reported near the truck
 ## IPC Contract
 | Channel | Transport | Direction | Notes |
 |---|---|---|---|
-| [telemetry v1](../shared/ipc/telemetry.v1.md) | Shared memory | plugin → python | 4096-byte mapping, 240-byte v1.0 struct, SI units, version header, sequence counter |
+| [telemetry v1](../shared/ipc/telemetry.v1.md) | Shared memory | plugin → python | 4096-byte mapping, 248-byte v1.1 struct with the original 240-byte prefix and the truck placement observation time |
 | [gameframe v1](../shared/ipc/gameframe.v1.md) | Shared memory | plugin → ui | Internal D3D11 Present capture; WPF reads only and retains GDI fallback |
 | [perception v1](../shared/ipc/perception.v1.md) | Shared memory | ui → python | 43,264-byte prefix with a 160 × 90 RGB image. A 768 × 320 signal crop from the same native or GDI capture can extend the mapping to 780,576 bytes. Driving requires independent validation. |
 | [physical input v1](../shared/ipc/physical-input.v1.md) | Named pipe | ui → native/input | 24-byte Raw Input state frames at 20 Hz; native receive-time expiry fails closed after 250 ms |

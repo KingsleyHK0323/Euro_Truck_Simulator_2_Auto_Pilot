@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 #include <ets2ap/telemetry/seqlock.h>
 #include <atomic>
 #include <bit>
@@ -9,6 +10,7 @@
 namespace ets2ap::telemetry {
 namespace {
 constexpr std::size_t kWords = kStructSize / sizeof(std::uint64_t);
+constexpr std::size_t kV10Words = kV10StructSize / sizeof(std::uint64_t);
 constexpr std::size_t kSequenceWord = offsetof(TelemetryV1, sequence) / sizeof(std::uint64_t);
 bool Aligned(const void* value) noexcept {
     return value && (reinterpret_cast<std::uintptr_t>(value) % alignof(std::uint64_t) == 0);
@@ -25,24 +27,34 @@ bool InRange(double value, double min, double max) noexcept {
 }
 bool NonNegative(double value) noexcept { return std::isfinite(value) && value >= 0; }
 bool Finite(double value) noexcept { return std::isfinite(value); }
+bool ValidPlacement(const TelemetryV1& value) noexcept {
+    return Finite(value.world_x_m) && Finite(value.world_y_m) && Finite(value.world_z_m) &&
+        Finite(value.heading_rad) && value.heading_rad >= 0 && value.heading_rad < 2 * std::numbers::pi &&
+        InRange(value.pitch_rad, -std::numbers::pi / 2, std::numbers::pi / 2) &&
+        InRange(value.roll_rad, -std::numbers::pi, std::numbers::pi);
+}
+constexpr std::uint32_t MinimumSize(std::uint16_t minor) noexcept {
+    return minor == 0 ? kV10StructSize : kStructSize;
+}
 } // namespace
 
 SeqlockWriter::SeqlockWriter(void* base, std::size_t length) noexcept
     : base_(static_cast<std::byte*>(base)), length_(length) {}
 
 bool SeqlockWriter::IsValid() const noexcept {
-    return Aligned(base_) && length_ >= kStructSize && length_ <= kMappingSize;
+    return Aligned(base_) && length_ >= kV10StructSize && length_ <= kMappingSize;
 }
 
 bool SeqlockWriter::Publish(const TelemetryV1& value) noexcept {
-    if (!IsValid()) return false;
+    const std::size_t words_to_write = value.version_minor == 0 ? kV10Words : kWords;
+    if (!IsValid() || words_to_write * sizeof(std::uint64_t) > length_ || value.struct_size > length_) return false;
     auto* words = reinterpret_cast<std::uint64_t*>(base_);
     const auto prior = Load(&words[kSequenceWord], std::memory_order_relaxed);
     const auto even = (prior & 1U) ? prior + 1U : prior;
     Store(&words[kSequenceWord], even + 1U, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
     const auto* source = reinterpret_cast<const std::byte*>(&value);
-    for (std::size_t i = 0; i < kWords; ++i) {
+    for (std::size_t i = 0; i < words_to_write; ++i) {
         if (i == kSequenceWord) continue;
         std::uint64_t word = 0;
         std::memcpy(&word, source + i * sizeof(word), sizeof(word));
@@ -53,11 +65,11 @@ bool SeqlockWriter::Publish(const TelemetryV1& value) noexcept {
 }
 
 bool SeqlockWriter::ResetPublish(std::uint64_t timestamp_ns) noexcept {
-    if (!IsValid()) return false;
+    if (!IsValid() || length_ < kStructSize) return false;
     auto* words = reinterpret_cast<std::uint64_t*>(base_);
     const auto prior = Load(&words[kSequenceWord], std::memory_order_relaxed);
-    if (prior & 1U) Store(&words[kSequenceWord], prior + 1U, std::memory_order_release);
     const auto even = (prior & 1U) ? prior + 1U : prior;
+    // Readers of a reclaimed mapping must not see the abandoned payload as stable.
     Store(&words[kSequenceWord], even + 1U, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
     TelemetryV1 empty{};
@@ -67,7 +79,11 @@ bool SeqlockWriter::ResetPublish(std::uint64_t timestamp_ns) noexcept {
     empty.struct_size = kStructSize;
     empty.timestamp_ns = timestamp_ns;
     // The extension region and known payload are cleared within one odd interval.
-    if (length_ > kStructSize) std::memset(base_ + kStructSize, 0, length_ - kStructSize);
+    const std::size_t whole_words = length_ / sizeof(std::uint64_t);
+    for (std::size_t i = kWords; i < whole_words; ++i)
+        Store(&words[i], 0, std::memory_order_relaxed);
+    const std::size_t trailing_bytes = length_ % sizeof(std::uint64_t);
+    if (trailing_bytes) std::memset(base_ + length_ - trailing_bytes, 0, trailing_bytes);
     const auto* source = reinterpret_cast<const std::byte*>(&empty);
     for (std::size_t i = 0; i < kWords; ++i) {
         if (i == kSequenceWord) continue;
@@ -81,23 +97,37 @@ bool SeqlockWriter::ResetPublish(std::uint64_t timestamp_ns) noexcept {
 
 ReadStatus TryReadSnapshot(const void* base, std::size_t mapped_len,
                            TelemetryV1* out) noexcept {
-    if (!Aligned(base) || !out || mapped_len < kStructSize) return ReadStatus::TooSmall;
+    if (!Aligned(base) || !out || mapped_len < kV10StructSize) return ReadStatus::TooSmall;
     const auto* words = reinterpret_cast<const std::uint64_t*>(base);
     bool odd = false;
     for (unsigned attempt = 0; attempt < 8; ++attempt) {
         const auto first = Load(&words[kSequenceWord], std::memory_order_acquire);
         if (first & 1U) { odd = true; continue; }
-        std::uint64_t copy[kWords]{};
-        for (std::size_t i = 0; i < kWords; ++i) {
+        std::uint64_t copy[kV10Words]{};
+        for (std::size_t i = 0; i < kV10Words; ++i) {
             if (i != kSequenceWord) copy[i] = Load(&words[i], std::memory_order_relaxed);
+        }
+        TelemetryV1 candidate{};
+        std::memcpy(&candidate, copy, kV10StructSize);
+        if (candidate.magic == kMagic && candidate.version_major == kVersionMajor && candidate.version_minor >= 1 &&
+                candidate.struct_size >= kStructSize && candidate.struct_size <= mapped_len) {
+            candidate.placement_observed_ns = Load(&words[kV10Words], std::memory_order_relaxed);
         }
         std::atomic_thread_fence(std::memory_order_acquire);
         const auto second = Load(&words[kSequenceWord], std::memory_order_acquire);
         if (first != second || (second & 1U)) { odd = false; continue; }
-        copy[kSequenceWord] = second;
-        TelemetryV1 candidate{};
-        std::memcpy(&candidate, copy, kStructSize);
-        if (candidate.struct_size > mapped_len) return ReadStatus::TooSmall;
+        candidate.sequence = second;
+        if (candidate.struct_size > mapped_len ||
+            (candidate.magic == kMagic && candidate.version_major == kVersionMajor &&
+             candidate.struct_size < MinimumSize(candidate.version_minor))) return ReadStatus::TooSmall;
+        if (candidate.placement_observed_ns != 0) {
+            const auto flags = candidate.validity_flags;
+            const bool has_pose = (flags & static_cast<std::uint32_t>(ValidityBits::WorldPlacement)) != 0;
+            const bool paused = (flags & static_cast<std::uint32_t>(ValidityBits::Paused)) && candidate.paused;
+            if (!has_pose || paused || candidate.placement_observed_ns > candidate.timestamp_ns ||
+                !ValidPlacement(candidate))
+                candidate.placement_observed_ns = 0;
+        }
         *out = candidate;
         return ReadStatus::Ok;
     }
@@ -109,7 +139,7 @@ ValidationError ValidateSnapshot(const TelemetryV1& v,
     std::optional<std::uint64_t> previous_timestamp) noexcept {
     if (v.magic != kMagic) return ValidationError::BadMagic;
     if (v.version_major != kVersionMajor) return ValidationError::UnsupportedMajor;
-    if (v.struct_size < kStructSize || v.struct_size > kMappingSize)
+    if (v.struct_size < MinimumSize(v.version_minor) || v.struct_size > kMappingSize)
         return ValidationError::BadSize;
     if (previous_sequence && v.sequence < *previous_sequence)
         return ValidationError::SequenceRegression;
@@ -121,11 +151,7 @@ ValidationError ValidateSnapshot(const TelemetryV1& v,
         (has(4) && (!InRange(v.steering_input, -1, 1) || !InRange(v.steering_effective, -1, 1))) ||
         (has(5) && (!InRange(v.throttle_input, 0, 1) || !InRange(v.throttle_effective, 0, 1))) ||
         (has(6) && (!InRange(v.brake_input, 0, 1) || !InRange(v.brake_effective, 0, 1))) ||
-        (has(7) && (!Finite(v.world_x_m) || !Finite(v.world_y_m) || !Finite(v.world_z_m) ||
-                    !(std::isfinite(v.heading_rad) && v.heading_rad >= 0 &&
-                      v.heading_rad < 2 * std::numbers::pi) ||
-                    !InRange(v.pitch_rad, -std::numbers::pi / 2, std::numbers::pi / 2) ||
-                    !InRange(v.roll_rad, -std::numbers::pi, std::numbers::pi))) ||
+        (has(7) && !ValidPlacement(v)) ||
         (has(8) && (!Finite(v.linear_velocity_local_x_mps) || !Finite(v.linear_velocity_local_y_mps) ||
                     !Finite(v.linear_velocity_local_z_mps))) ||
         (has(9) && (!Finite(v.angular_velocity_local_x_rad_s) || !Finite(v.angular_velocity_local_y_rad_s) ||

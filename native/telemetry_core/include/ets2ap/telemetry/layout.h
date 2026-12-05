@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 #pragma once
 
 #include <cstddef>
@@ -9,8 +10,9 @@ namespace ets2ap::telemetry {
 
 inline constexpr std::uint32_t kMagic = 0x50413245U;
 inline constexpr std::uint16_t kVersionMajor = 1U;
-inline constexpr std::uint16_t kVersionMinor = 0U;
-inline constexpr std::uint32_t kStructSize = 240U;
+inline constexpr std::uint16_t kVersionMinor = 1U;
+inline constexpr std::uint32_t kV10StructSize = 240U;
+inline constexpr std::uint32_t kStructSize = 248U;
 inline constexpr std::size_t kMappingSize = 4096U;
 inline constexpr wchar_t kMappingName[] = L"Local\\ETS2AP_Telemetry_v1";
 inline constexpr wchar_t kMutexName[] = L"Local\\ETS2AP_Telemetry_v1.lock";
@@ -72,6 +74,7 @@ struct TelemetryV1 {
     double navigation_time_s;
     double speed_limit_mps;
     double cruise_speed_mps;
+    std::uint64_t placement_observed_ns;
 };
 #pragma pack(pop)
 
@@ -118,6 +121,7 @@ ETS2AP_ASSERT_FIELD(navigation_distance_m, 208, 8);
 ETS2AP_ASSERT_FIELD(navigation_time_s, 216, 8);
 ETS2AP_ASSERT_FIELD(speed_limit_mps, 224, 8);
 ETS2AP_ASSERT_FIELD(cruise_speed_mps, 232, 8);
+ETS2AP_ASSERT_FIELD(placement_observed_ns, kV10StructSize, 8);
 #undef ETS2AP_ASSERT_FIELD
 
 } // namespace ets2ap::telemetry

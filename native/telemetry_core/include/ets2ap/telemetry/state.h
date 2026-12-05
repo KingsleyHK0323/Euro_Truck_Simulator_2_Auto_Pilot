@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 #pragma once
 
 #include "ets2ap/telemetry/layout.h"
@@ -37,7 +38,7 @@ public:
     void SetEffectiveThrottle(const float* value) noexcept;
     void SetInputBrake(const float* value) noexcept;
     void SetEffectiveBrake(const float* value) noexcept;
-    void SetWorldPlacement(const WorldPlacement* value) noexcept;
+    bool SetWorldPlacement(const WorldPlacement* value) noexcept;
     void SetLocalLinearVelocity(const Float3* value) noexcept;
     void SetLocalAngularVelocity(const Float3* value) noexcept;
     void SetNavigationDistance(const float* value) noexcept;

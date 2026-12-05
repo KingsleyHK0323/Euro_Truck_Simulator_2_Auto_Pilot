@@ -11,15 +11,18 @@ from dataclasses import asdict, replace
 import io
 import json
 import math
+import mmap
 from pathlib import Path
 import struct
+import sys
+import uuid
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, current_thread
 import unittest
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
-from ets2ap import game_traffic
+from ets2ap import game_traffic, telemetry as wire
 from ets2ap.perception_protocol import FrameFlags, PIXEL_BYTES, decode_frame, encode_frame
 from ets2ap.telemetry import parse_snapshot
 import sample_game_frame as sample
@@ -29,12 +32,19 @@ NOW = 2_000_000_000
 PLACEMENT = (-17.5, 0.0, 27.0, math.pi / 2, -math.pi / 2, math.pi)
 
 
-def snapshot(stamp=NOW, components=PLACEMENT, flags=0x83):
-    data = bytearray(240)
-    struct.pack_into("<4sHHIIQQ", data, 0, b"E2AP", 1, 0, 240, flags, 2, stamp)
+def snapshot_bytes(stamp=NOW, components=PLACEMENT, flags=0x83, *, minor=1, observed=None):
+    size = 248 if minor else 240
+    data = bytearray(size)
+    struct.pack_into("<4sHHIIQQ", data, 0, b"E2AP", 1, minor, size, flags, 2, stamp)
+    if minor:
+        struct.pack_into("<Q", data, 240, stamp if observed is None else observed)
     struct.pack_into("<d", data, 48, 8.0)
     struct.pack_into("<6d", data, 112, *components)
-    return parse_snapshot(data, NOW)
+    return data
+
+
+def snapshot(stamp=NOW, components=PLACEMENT, flags=0x83):
+    return parse_snapshot(snapshot_bytes(stamp, components, flags), NOW)
 
 
 def frame(stamp=NOW):
@@ -60,6 +70,40 @@ class SceneCaptureTests(unittest.TestCase):
             self.assertEqual(summary.speed_mps, 8.0)
             self.assertIs(summary.paused, False)
 
+    def test_placement_clock_respects_layout_and_preserves_other_telemetry(self):
+        older = snapshot_bytes(minor=0)
+        self.assertIsNone(parse_snapshot(older + struct.pack("<Q", NOW), NOW).placement_observed_ns)
+        for minor in (1, 5):
+            data = snapshot_bytes(minor=minor, observed=NOW - 25)
+            self.assertEqual(parse_snapshot(data, NOW).placement_observed_ns, NOW - 25)
+            struct.pack_into("<I", data, 8, 256)
+            self.assertEqual(parse_snapshot(data + bytes(8), NOW).placement_observed_ns, NOW - 25)
+        paused = snapshot_bytes()
+        paused[32] = 1
+        for data in (snapshot_bytes(observed=0), snapshot_bytes(observed=NOW + 1), snapshot_bytes(flags=3), paused):
+            parsed = parse_snapshot(data, NOW)
+            self.assertIsNone(parsed.placement_observed_ns)
+            self.assertEqual(parsed.speed_mps, 8)
+        data = snapshot_bytes()
+        with self.assertRaises(ValueError):
+            parse_snapshot(data[:247], NOW)
+        struct.pack_into("<I", data, 8, 240)
+        with self.assertRaises(ValueError):
+            parse_snapshot(data, NOW)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows named memory sections")
+    def test_placement_extension_is_copied_inside_the_native_mapping_snapshot(self):
+        name = r"Local\ETS2AP_pose_" + uuid.uuid4().hex
+        reader = wire.TelemetryReader()
+        with (mmap.mmap(-1, wire.MAPPING_SIZE, tagname=name) as mapping,
+              patch.object(wire, "MAPPING_NAME", name)):
+            for minor, stamp in ((1, NOW - 10), (0, None), (5, NOW - 20)):
+                data = snapshot_bytes(minor=minor, observed=stamp)
+                mapping[:len(data)] = data
+                sample = reader.read()
+                self.assertEqual(sample.placement_observed_ns, stamp)
+                self.assertEqual(sample.world_placement.world_x_m, PLACEMENT[0])
+
     def test_pairing_uses_both_source_clocks_after_the_reads(self):
         image = frame(NOW - 150_000_000)
         pose = snapshot(NOW - 200_000_000)
@@ -76,6 +120,28 @@ class SceneCaptureTests(unittest.TestCase):
                         replace(image, flags=FrameFlags.GAME_FOCUSED),
                         replace(image, timestamp_ns=NOW + 1), replace(image, rgb=b"short")):
             self.assertIsNone(sample._scene_metadata(invalid, pose, NOW))
+
+    def test_pose_time_bounds_capture_and_legacy_scenes_keep_the_image(self):
+        image = frame()
+        pose = replace(snapshot(), placement_observed_ns=NOW - 50_000_000)
+        self.assertEqual(sample._scene_metadata(image, pose, NOW)["telemetry"]["placement_observed_ns"],
+                         str(NOW - 50_000_000))
+        for stamp in (NOW + 1, NOW - 50_000_001):
+            self.assertIsNone(sample._scene_metadata(image, replace(pose, placement_observed_ns=stamp), NOW))
+
+        legacy = parse_snapshot(snapshot_bytes(minor=0), NOW)
+        traffic, signals = Mock(), Mock()
+        with (patch.object(sample.time, "perf_counter_ns", return_value=NOW),
+              patch.object(sample, "_save_scene") as saved):
+            sample.capture(Mock(read=lambda: image), Path("legacy.zip"), telemetry_reader=Mock(read=lambda: legacy),
+                           traffic_reader=traffic, signal_reader=signals)
+        _, rgb, metadata = saved.call_args.args
+        self.assertEqual(rgb, image.rgb)
+        self.assertIsNone(metadata["telemetry"]["placement_observed_ns"])
+        self.assertIsNone(metadata["traffic"]["local_read_finished_ns"])
+        self.assertIsNone(metadata["signals"]["local_read_finished_ns"])
+        traffic.possible_vehicle_ahead.assert_not_called()
+        signals.possible_red_ahead.assert_not_called()
 
     def test_archive_contents_raw_mode_and_no_overwrite(self):
         image, telemetry = frame(NOW - 40_000_000), snapshot()
@@ -163,7 +229,8 @@ class SceneCaptureTests(unittest.TestCase):
     def test_slow_traffic_read_does_not_lend_a_warning_to_a_later_frame(self):
         clock = [NOW]
         images = [frame(), replace(frame(), timestamp_ns=NOW + 151_000_000, sequence=4)]
-        poses = [snapshot(), replace(snapshot(), snapshot_timestamp_ns=images[1].timestamp_ns)]
+        poses = [snapshot(), replace(snapshot(), snapshot_timestamp_ns=images[1].timestamp_ns,
+                                     placement_observed_ns=images[1].timestamp_ns)]
 
         def traffic_read(_pose):
             if clock[0] == NOW:

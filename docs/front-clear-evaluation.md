@@ -20,7 +20,7 @@ The service reads an existing `Local\ETS2LATraffic` Windows mapping when a compa
 
 The straight, level warning strip extends 40 m along the truck's heading, 1.5 m to each side and 3 m above and below the truck's reported position. A vehicle or trailer can warn when its center is inside the strip or when its oriented bounding box extends into it. Touching a face or corner alone adds no warning. For a body with any dimension over 40 m, only its reported center is used. The provider reports separate world centers and rotations for the tractor and each counted trailer. The strip can miss a vehicle around a bend or on a slope, and it can include traffic on a crossing road. [Provider vehicle and trailer records](https://github.com/ETS2LA/plugin/blob/31f1cf1406d03f0d647a10c72887eaab5c2a748e/src/processing/traffic.cpp#L316-L355).
 
-To display a vehicle warning, the local traffic read must finish within 50 ms of both source timestamps. If the inputs are reused, their timestamps must still be within 50 ms of the last qualifying read to display its warning. A late warning still withholds visual clearance until both inputs advance past the road evaluation. A camera obstruction continues to count even when the traffic feed is absent. Neither source has been calibrated to establish clearance in a real ETS2 session.
+To display a vehicle warning, the frame, the SDK callback for truck placement, the telemetry publication and the local traffic read must all fall in a single 50 ms window. If the inputs are reused, their timestamps must still be within 50 ms of the last qualifying read to display its warning. A late warning still withholds visual clearance until both inputs advance past the road evaluation. A camera obstruction continues to count even when the traffic feed is absent. Neither source has been calibrated to establish clearance in a real ETS2 session.
 
 Capture both observations with `python -B python/tests/sample_game_frame.py --scene --with-traffic target.zip`. Inspect them with `python -B python/tests/compare_scene_road.py target.zip`. The RGB pixels, truck placement, read time and possible-vehicle observation stay together. A missing signal is recorded as unknown. Independently label the scene before consulting the output.
 
@@ -35,9 +35,9 @@ Use `--scene --with-signals` to record the optional signal feed alongside the im
 
 For a camera-only benchmark, create a CSV with the same `frame,expected` header using both `red_visible` and `no_visible_red` labels. Exclude images whose signal color cannot be established independently. Run `python -B python/tests/evaluate_front_clear.py --red-signals manifest.csv` on the corresponding raw frames. The report names misses and false warnings separately. Exit code 1 indicates a false warning, 2 invalid input, and 3 one or more misses without a false warning. Zero describes only the supplied sample.
 
-For a batch of independently labelled scene ZIPs, run `python -B python/tests/evaluate_front_clear.py --red-signals --compare-game-signals manifest.csv`. Under `game_signal_comparison`, each visual label has counts for camera only, game only, both and neither. A scene enters these counts only when a local game read finished inside the shared 50 ms window. A completed read may still have encountered a missing provider. Review `game_only_frames` against the intended lane and inspect `unpaired_frames` for raw images, absent read times or stale data. The normal command's counts and exit code still score the camera. Older scene ZIPs only contain the local completion time recorded at capture and cannot reveal a later clock rollback. (Edited by: OpenAI-Codex)
+For a batch of independently labelled scene ZIPs, run `python -B python/tests/evaluate_front_clear.py --red-signals --compare-game-signals manifest.csv`. Under `game_signal_comparison`, each visual label has counts for camera only, game only, both and neither. A scene enters these counts only when a local game read finished inside the shared 50 ms window. A completed read may still have encountered a missing provider. Review `game_only_frames` against the intended lane and inspect `unpaired_frames` for raw images, absent read times or stale data. The normal command's counts and exit code still score the camera. Scene ZIPs with a null `placement_observed_ns` can still be scored for camera detections. Their game reads are excluded from paired counts. (Edited by: OpenAI-Codex)
 
-The compatible signal mapping has 40 records. Positions combine local coordinates with 512 m map sectors. Each observed light must change to red or show a decreasing red countdown before the service will warn. Changes in other lights cannot refresh its 150 ms allowance. The search covers up to 40 m straight ahead, 6 m to each side and a lamp elevation between 1 m below and 8 m above the truck position. Signals facing cross traffic and separate signal heads for turning traffic can fall inside this area. The available fields give no lane assignment, phase permission, publisher timestamp or game-process identity. [Signal layout](https://github.com/ETS2LA/plugin/blob/31f1cf1406d03f0d647a10c72887eaab5c2a748e/src/core.hpp#L150-L172) · [Position and signal states](https://github.com/ETS2LA/ETS2LA/blob/3dfa5bd642b33181ed81a0fb7b8de7267bb3ea20/ETS2LA.Game/SDK/Semaphores.cs).
+The compatible signal mapping has 40 records. Positions combine local coordinates with 512 m map sectors. Each observed light must change to red or show a decreasing red countdown before the service will warn. The compatible publisher collects from two sources. Repeated entries at the same position count only when every copy agrees and the count is unchanged across the two reads. Changes in other lights cannot refresh its 150 ms allowance. The search covers up to 40 m straight ahead, 6 m to each side and a lamp elevation between 1 m below and 8 m above the truck position. Signals facing cross traffic and separate signal heads for turning traffic can fall inside this area. The available fields give no lane assignment, phase permission, publisher timestamp or game-process identity. [Signal layout](https://github.com/ETS2LA/plugin/blob/31f1cf1406d03f0d647a10c72887eaab5c2a748e/src/core.hpp#L150-L172) · [Position and signal states](https://github.com/ETS2LA/ETS2LA/blob/3dfa5bd642b33181ed81a0fb7b8de7267bb3ea20/ETS2LA.Game/SDK/Semaphores.cs).
 
 Use `--scene --with-signal-detail` to save the optional upper-center crop alongside the base frame. Combine it with `--with-signals` for the independent game feed. In the comparison report, `signals.base_image_possible_red` and `signals.detail_image_possible_red` report the views separately. `signals.detail_image_available` records whether detail was present. Older scenes remain readable.
 
@@ -333,6 +333,33 @@ train,20210802-000022,718,no_visible_red,0e6e2851e867e7ed8892c7e79f8e694b0f9344f
 train,20210721-000005,2471,no_visible_red,5e9a2adf2f5fd9f6ce5254f150fb5590b75d04d945da0c690de5e0f933c7da0b
 test,20210802-000025,733,no_visible_red,24eeb2fa222d2d6f9c188058cf3006bbd3d30a3ebc357aac582da71ba9c40ab4
 train,20210802-000022,1250,no_visible_red,61a387e1389d978398347bdc68de381b285da8bb44a81094434db5b898a89bd7
+```
+
+<!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
+
+## Red, amber and green phase replay
+
+These 13 additional frames from nine recordings were labelled before scoring. The 160 × 90 base view and the 768 × 320 detail view in `574e825` both missed all six visible reds. Neither view warned on the seven controls. Five of the reds came from different recordings. Rows 577, 599 and 625 of `20210722-000006` deliberately show the same junction changing from red to red-and-amber to green. In row 1952 the red lamp is outside the detail crop. Controls include a single amber lamp at night, a STOP sign beside a truck, a red-bordered speed sign and vehicle rear lights. Several recordings revisit earlier intersections or vehicle queues. These are counts of frames and the recordings contain no simultaneous game signal feed. [Original recordings](https://huggingface.co/datasets/dmariaa70/ets2-dataset/tree/4741aaf29dd897392d70031cb308e9270e406494).
+
+Two additional offline rules were tried on development images only. A vertical three-lens rule added one development warning. A small paired-head rule added none in 15 development images. Both also warned on constructed truck rear-light assemblies. The camera rules in the app were retained.
+
+Use the zero-based Parquet rows below and the same integer pixel-center sampling as the preceding replay. The ordered SHA-256 of the original JPEG digests is `f5fd60defab0dd6afbbd68c873a1232f276deb64fb9aa9d2000c6adc75049e2a`. The ordered SHA-256 of the base and detail digests is `ae56bb17916c2738130d5c639e1540dd59412805906000a0d8b21b275de89273`.
+
+```csv
+split,recording,row,expected,original_jpeg_sha256
+train,20210722-000006,577,red_visible,ef3d72ef17b59b11e46e8c7b8f4289f66ce6525cad22b15123dd9ec17a95ccce
+test,20210722-000008,2479,red_visible,c500a529e5cfc1d8d7a638f058beb23b54a65a695ed22f020f4577710d952b96
+train,20210725-000016,677,red_visible,ef69d82c3004edfc40b514cce16a08317c956a2ced182f26ba6451f4c968d1b1
+train,20210801-000020,1952,red_visible,3df5f7d2596fd77147cdc561af3dbe3576c1ddfc423492b6e3afc4770a99774c
+train,20210725-000012,270,red_visible,7841e2c0a06347f039d57fc402b466965fc4ed7ae99e0efe625d906c477c7700
+train,20210722-000006,599,red_visible,735dd89ca02074b0d79a396744f16533d7362dfe256fd3305aa467cccd9dbbda
+test,20210725-000011,333,no_visible_red,c1e5fd6bce23e855d0f4109bee70b6ee4842fce3d8d99297c64b032dadf0a295
+train,20210722-000006,625,no_visible_red,aa02c5bf7eac06d18b7154473c9c37b853ee6511babfa604d0ed4ea11116b941
+test,20210725-000011,1090,no_visible_red,118a3c7f57011142cd4754cd9a71e0c0feaf2e668a484c8fc7c9d5e0ffbebae2
+train,20210801-000021,2737,no_visible_red,1bc7bdfb731969acc06d4f50c971b6530ee4a0bc9c193d3296011cbb6cfd7763
+train,20210802-000022,514,no_visible_red,88466ef152aba58a5f84eb45794dc474ad55e35a3f2ef3f1cd3f9c87e65b0005
+train,20210722-000003,617,no_visible_red,d8b02e2048513bf6b3210280e45e6bac53abdf890a79e297347f49db4a47cd9a
+train,20210801-000020,933,no_visible_red,d558f83e519bba16eea131f9445bdc6c84c58972fe62173b2755bd568656f8fa
 ```
 
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->

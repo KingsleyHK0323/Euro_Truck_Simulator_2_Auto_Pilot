@@ -271,11 +271,12 @@ class RedSignalEvaluationTests(unittest.TestCase):
 
 class GameSignalComparisonTests(unittest.TestCase):
     @staticmethod
-    def _archive(index, rgb, game_warning=None, *, include_record=True, detail=None):
+    def _archive(index, rgb, game_warning=None, *, include_record=True, include_pose_time=True, detail=None):
         stamp = index * 1_000_000_000
         frame = PerceptionFrame(index * 2, stamp, FrameFlags.FRAME_VALID | FrameFlags.GAME_FOCUSED, rgb)
         telemetry = TelemetrySummary(4, 20, None, 0.0, False, snapshot_timestamp_ns=stamp,
-                                     world_placement=WorldPlacement(2, 0, -1, 0, 0, 0), moving_backward=False)
+                                     world_placement=WorldPlacement(2, 0, -1, 0, 0, 0), moving_backward=False,
+                                     placement_observed_ns=stamp if include_pose_time else None)
         data = sample_game_frame._scene_metadata(frame, telemetry, stamp)
         if include_record:
             data["telemetry"]["moving_backward"] = False
@@ -314,7 +315,9 @@ class GameSignalComparisonTests(unittest.TestCase):
         files["legacy.zip"] = self._archive(9, bytes(PIXEL_BYTES), include_record=False)
         files["raw.rgb"] = bytes([10]) * PIXEL_BYTES
         files["invalid.zip"] = self._archive(11, bytes([11]) * PIXEL_BYTES, False)
-        rows.extend(["legacy.zip,red_visible", "raw.rgb,no_visible_red", "invalid.zip,no_visible_red"])
+        files["legacy-with-read.zip"] = self._archive(12, bytes([12]) * PIXEL_BYTES, True, include_pose_time=False)
+        rows.extend(["legacy.zip,red_visible", "raw.rgb,no_visible_red", "invalid.zip,no_visible_red",
+                     "legacy-with-read.zip,red_visible"])
         with self._inputs(files, rows):
             baseline = evaluate_red_signals(Path("scenes.csv"))
             report = evaluate_red_signals(Path("scenes.csv"), compare_game_signals=True)
@@ -325,7 +328,7 @@ class GameSignalComparisonTests(unittest.TestCase):
             "paired_frames": 8,
             "by_visual_label": {label: dict(paired_frames=4, image_only=1, game_only=1, both=1, neither=1)
                                 for label in labels},
-            "unpaired_frames": ["legacy.zip", "raw.rgb", "invalid.zip"],
+            "unpaired_frames": ["legacy.zip", "raw.rgb", "invalid.zip", "legacy-with-read.zip"],
             "game_only_frames": ["red_visible-game.zip", "no_visible_red-game.zip"],
             "same_game_process_verified": False, "same_signal_and_lane_verified": False,
         })

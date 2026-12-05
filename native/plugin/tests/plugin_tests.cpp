@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 #include "ets2ap/plugin/telemetry_plugin.h"
 #include "ets2ap/plugin/input_plugin.h"
 #include "ets2ap/plugin/control_host.h"
@@ -243,8 +244,10 @@ ETS2AP_TEST(RegistersExactlyFourEventsAndSeventeenTypedChannels) {
   for (const auto& [name, type] : expected_channels) CHECK(sdk.HasChannel(name, type));
   for (const auto& item : sdk.channels) {
     CHECK_EQ(item.index, SCS_U32_NIL);
+    const bool each_frame = item.name == SCS_TELEMETRY_TRUCK_CHANNEL_speed ||
+                            item.name == SCS_TELEMETRY_TRUCK_CHANNEL_world_placement;
     const auto expected_flags = SCS_TELEMETRY_CHANNEL_FLAG_no_value |
-        (item.name == SCS_TELEMETRY_TRUCK_CHANNEL_speed ? SCS_TELEMETRY_CHANNEL_FLAG_each_frame : 0U);
+        (each_frame ? SCS_TELEMETRY_CHANNEL_FLAG_each_frame : 0U);
     CHECK_EQ(item.flags, expected_flags);
   }
   plugin.Shutdown();
@@ -421,6 +424,139 @@ ETS2AP_TEST(ConfigurationEventClearsAllValidity) {
   CHECK_EQ(after.validity_flags, 0u);
   CHECK_EQ(after.speed_mps, 0.0);
   CHECK_EQ(after.paused, std::uint8_t{0});
+  plugin.Shutdown();
+}
+
+ETS2AP_TEST(PlacementTimeComesFromTheSdkCallbackAndExpiresAcrossLifecycleChanges) {
+  const auto names = UniqueNames();
+  FakeSdk sdk;
+  TelemetryPlugin plugin;
+  std::uint64_t now = 100;
+  auto options = Options(names);
+  options.now_ns = [&] { return std::optional{now}; };
+  CHECK_EQ(plugin.Init(sdk.params(), std::move(options)), SCS_RESULT_ok);
+  const auto pose = PlacementValue(5, 6, 7, 0.25f, 0, 0);
+  const auto observe = [&] { sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, &pose); };
+  const auto end_frame = [&] {
+    sdk.Emit(SCS_TELEMETRY_EVENT_frame_end);
+    return Snapshot(names);
+  };
+  sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  now = 110;
+  observe();
+  now = 120;
+  auto snapshot = end_frame();
+  CHECK_EQ(snapshot.world_x_m, 5.0);
+  CHECK_EQ(snapshot.placement_observed_ns, 110ULL);
+  CHECK_EQ(snapshot.timestamp_ns, 120ULL);
+  now = 500;
+  CHECK_EQ(end_frame().placement_observed_ns, 110ULL);
+  observe(); // A newly reported, stationary pose is also an observation.
+  CHECK_EQ(end_frame().placement_observed_ns, 500ULL);
+  sdk.Emit(SCS_TELEMETRY_EVENT_paused);
+  CHECK_EQ(Snapshot(names).placement_observed_ns, 0ULL);
+  now = 510;
+  observe();
+  sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  CHECK_EQ(Snapshot(names).placement_observed_ns, 0ULL);
+  CHECK_EQ(end_frame().placement_observed_ns, 0ULL);
+  observe();
+  CHECK_EQ(end_frame().placement_observed_ns, 510ULL);
+  sdk.Emit(SCS_TELEMETRY_EVENT_configuration);
+  CHECK_EQ(end_frame().placement_observed_ns, 0ULL);
+  sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  CHECK_EQ(end_frame().placement_observed_ns, 0ULL);
+  const auto invalid = PlacementValue(5, 6, 7, 0, 0.3f, 0);
+  const auto wrong_type = FloatValue(3);
+  const std::array<const scs_value_t*, 3> missing_values{{nullptr, &wrong_type, &invalid}};
+  for (const auto* value : missing_values) {
+    ++now;
+    observe();
+    CHECK_EQ(end_frame().placement_observed_ns, now);
+    sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, value);
+    snapshot = end_frame();
+    CHECK_EQ(snapshot.placement_observed_ns, 0ULL);
+    CHECK_EQ(snapshot.validity_flags & static_cast<std::uint32_t>(ValidityBits::WorldPlacement), 0U);
+  }
+  plugin.Shutdown();
+}
+
+ETS2AP_TEST(PlacementClockFailureOrRegressionCannotRevalidateCachedCoordinates) {
+  const auto names = UniqueNames();
+  FakeSdk sdk;
+  TelemetryPlugin plugin;
+  auto options = Options(names);
+  std::optional<std::uint64_t> now = 100;
+  bool throw_clock = false;
+  options.now_ns = [&] {
+    if (throw_clock) throw std::runtime_error("injected placement clock failure");
+    return now;
+  };
+  CHECK_EQ(plugin.Init(sdk.params(), std::move(options)), SCS_RESULT_ok);
+  sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  const auto pose = PlacementValue(5, 6, 7, 0, 0, 0);
+  const auto observe = [&] { sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, &pose); };
+  const auto publish_at = [&](std::uint64_t when) {
+    now = when;
+    sdk.Emit(SCS_TELEMETRY_EVENT_frame_end);
+    return Snapshot(names).placement_observed_ns;
+  };
+  now = 110;
+  observe();
+  CHECK_EQ(publish_at(120), 110ULL);
+  now = 115; // Callback clock is behind the last published frame.
+  observe();
+  CHECK_EQ(publish_at(130), 0ULL);
+  now = 150;
+  observe();
+  now = 149; // Two callbacks in one frame must be ordered, too.
+  observe();
+  CHECK_EQ(publish_at(155), 0ULL);
+  now = 190;
+  observe();
+  CHECK_EQ(publish_at(160), 0ULL);
+  now = 165;
+  observe();
+  CHECK_EQ(publish_at(170), 0ULL);
+  CHECK_EQ(publish_at(150), 0ULL); // A regressed snapshot also preserves the clock floor.
+  now = 175;
+  observe();
+  CHECK_EQ(publish_at(180), 0ULL);
+  CHECK_EQ(publish_at(200), 0ULL);
+  now = 210;
+  observe();
+  CHECK_EQ(publish_at(220), 210ULL);
+  CHECK_EQ(publish_at(215), 0ULL); // Behind the previous frame, but still after the callback.
+  CHECK_EQ(publish_at(230), 0ULL);
+  for (const auto bad : {std::optional<std::uint64_t>{}, std::optional<std::uint64_t>{0}}) {
+    observe();
+    CHECK_EQ(publish_at(230), 230ULL);
+    now = bad;
+    observe();
+    CHECK_EQ(publish_at(230), 0ULL);
+  }
+  observe();
+  throw_clock = true;
+  observe();
+  throw_clock = false;
+  CHECK_EQ(publish_at(240), 0ULL);
+  observe();
+  CHECK_EQ(publish_at(250), 240ULL);
+  now.reset();
+  sdk.Emit(SCS_TELEMETRY_EVENT_frame_end); // A missing clock cannot publish a new frame.
+  CHECK_EQ(Snapshot(names).timestamp_ns, 250ULL);
+  CHECK_EQ(publish_at(260), 0ULL);
+  observe();
+  CHECK_EQ(publish_at(270), 260ULL);
+  const auto speed = FloatValue(4);
+  now = 300;
+  sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_speed, &speed);
+  now = 280;
+  observe();
+  CHECK_EQ(publish_at(310), 0ULL);
+  CHECK_EQ(plugin.ControlSnapshot(310).speed_mps.value_or(-1.0), 4.0);
+  observe();
+  CHECK_EQ(publish_at(320), 310ULL);
   plugin.Shutdown();
 }
 

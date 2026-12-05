@@ -28,7 +28,7 @@ from .driver_runtime import DriverAssistRuntime, DriverTick, SignalCaution, red_
 from .game_signals import GameSignalReader
 from .game_traffic import GameTrafficReader
 from .telemetry import TelemetryReader, TelemetrySummary, input_ratio
-from .perception_protocol import MAX_FRAME_AGE_NS, MAX_FRAME_TELEMETRY_SKEW_NS, PerceptionFrame
+from .perception_protocol import MAX_FRAME_AGE_NS, PerceptionFrame, placement_pairing_deadline
 from .perception import PerceptionReader
 from .ui_protocol import MAX_FRAME, SUPPORTED_VERSIONS, VERSION, frame, message, parse
 
@@ -706,7 +706,8 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
                     _frame_time_is_fresh(road.frame, observed_ns) and road.frame.frame_valid and road.frame.game_focused):
                 paired = (_telemetry_time_is_fresh(summary, observed_ns) and summary.paused is False and
                           summary.moving_backward is False and summary.world_placement is not None and
-                          abs(sample_ns - road.frame.timestamp_ns) <= MAX_FRAME_TELEMETRY_SKEW_NS)
+                          placement_pairing_deadline(road.frame.timestamp_ns, sample_ns,
+                                                     summary.placement_observed_ns) is not None)
                 if road.game_traffic_caution and paired:
                     payload["perception"]["game_traffic_caution"] = True
                 signal = red_signal_sources(road.signal_caution in ("image", "both"),

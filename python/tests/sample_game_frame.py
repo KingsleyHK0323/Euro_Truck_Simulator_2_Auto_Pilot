@@ -24,6 +24,7 @@ from ets2ap.game_traffic import GameTrafficReader
 from ets2ap.perception import PerceptionReader
 from ets2ap.perception_protocol import (
     HEIGHT, MAX_FRAME_AGE_NS, MAX_FRAME_TELEMETRY_SKEW_NS, PIXEL_BYTES, SIGNAL_DETAIL_BYTES, WIDTH, PerceptionFrame,
+    placement_pairing_deadline,
 )
 from ets2ap.telemetry import TelemetryReader, TelemetrySummary
 
@@ -43,13 +44,17 @@ def _scene_metadata(frame: PerceptionFrame, telemetry: TelemetrySummary | None, 
             telemetry.telemetry_age_s is None or not 0 <= telemetry.telemetry_age_s <= MAX_TELEMETRY_AGE_S or
             abs(frame_ns - snapshot_ns) > MAX_SCENE_SKEW_NS):
         return None
+    observed = telemetry.placement_observed_ns
+    if observed is not None and placement_pairing_deadline(frame_ns, snapshot_ns, observed) is None:
+        return None
     return {
         "format": "ets2ap-scene-v1",
         "clock": "same-boot QPC nanoseconds",
         "same_game_process_verified": False,
         "frame": {"width": WIDTH, "height": HEIGHT, "pixel_format": "RGB24", "sequence": frame.sequence,
                   "perception_timestamp_ns": str(frame_ns), "reported_game_focused": True},
-        "telemetry": {"snapshot_timestamp_ns": str(snapshot_ns), "placement_observed_ns": None, "paused": False,
+        "telemetry": {"snapshot_timestamp_ns": str(snapshot_ns), "placement_observed_ns": str(observed) if observed is not None else None,
+                      "paused": False,
                       "world_placement": asdict(telemetry.world_placement)},
     }
 
@@ -94,9 +99,9 @@ def _game_observations(sources, frame_ns: int, telemetry: TelemetrySummary, now_
                        outstanding: dict[str, Thread]) -> dict:
     observations = {key: {field: None, "local_read_finished_ns": None, "provider_timestamp_ns": None,
                           "same_game_process_verified": False} for key, field, _ in sources}
-    if telemetry.moving_backward is not False:
+    latest = placement_pairing_deadline(frame_ns, telemetry.snapshot_timestamp_ns, telemetry.placement_observed_ns)
+    if telemetry.moving_backward is not False or latest is None:
         return observations
-    latest = min(frame_ns, telemetry.snapshot_timestamp_ns) + MAX_SCENE_SKEW_NS
     earliest = max(frame_ns, telemetry.snapshot_timestamp_ns)
     budget = min((latest - now_ns) / 1e9, deadline - time.monotonic())
     if budget <= 0:

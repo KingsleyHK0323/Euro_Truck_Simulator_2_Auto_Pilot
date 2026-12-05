@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 #include "ets2ap/plugin/telemetry_plugin.h"
 
 #include "ets2ap/telemetry/convert.h"
@@ -16,9 +17,9 @@ namespace ets2ap::plugin {
 namespace {
 using namespace telemetry;
 
-struct ChannelSpec { const char* name; scs_value_type_t type; };
+struct ChannelSpec { const char* name; scs_value_type_t type; bool each_frame = false; };
 constexpr std::array<ChannelSpec, 17> kChannels{{
-    {SCS_TELEMETRY_TRUCK_CHANNEL_speed, SCS_VALUE_TYPE_float},
+    {SCS_TELEMETRY_TRUCK_CHANNEL_speed, SCS_VALUE_TYPE_float, true},
     {SCS_TELEMETRY_TRUCK_CHANNEL_engine_rpm, SCS_VALUE_TYPE_float},
     {SCS_TELEMETRY_TRUCK_CHANNEL_displayed_gear, SCS_VALUE_TYPE_s32},
     {SCS_TELEMETRY_TRUCK_CHANNEL_engine_gear, SCS_VALUE_TYPE_s32},
@@ -28,7 +29,7 @@ constexpr std::array<ChannelSpec, 17> kChannels{{
     {SCS_TELEMETRY_TRUCK_CHANNEL_effective_throttle, SCS_VALUE_TYPE_float},
     {SCS_TELEMETRY_TRUCK_CHANNEL_input_brake, SCS_VALUE_TYPE_float},
     {SCS_TELEMETRY_TRUCK_CHANNEL_effective_brake, SCS_VALUE_TYPE_float},
-    {SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, SCS_VALUE_TYPE_dplacement},
+    {SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, SCS_VALUE_TYPE_dplacement, true},
     {SCS_TELEMETRY_TRUCK_CHANNEL_local_linear_velocity, SCS_VALUE_TYPE_fvector},
     {SCS_TELEMETRY_TRUCK_CHANNEL_local_angular_velocity, SCS_VALUE_TYPE_fvector},
     {SCS_TELEMETRY_TRUCK_CHANNEL_navigation_distance, SCS_VALUE_TYPE_float},
@@ -98,6 +99,7 @@ scs_result_t TelemetryPlugin::Init(const scs_telemetry_init_params_v100_t* param
     options_ = std::move(options);
     if (!options_.now_ns) options_.now_ns = QpcNowNs;
     state_.Reset();
+    placement_observed_ns_ = placement_clock_floor_ns_ = 0;
     mapping_ = std::make_unique<TelemetryMapping>(options_.mapping_names);
     const auto created = mapping_->Create();
     if (!created) {
@@ -126,7 +128,7 @@ scs_result_t TelemetryPlugin::Init(const scs_telemetry_init_params_v100_t* param
         channel_contexts_[i] = {this, i};
         const auto& channel = kChannels[i];
         const auto flags = SCS_TELEMETRY_CHANNEL_FLAG_no_value |
-            (i == 0 ? SCS_TELEMETRY_CHANNEL_FLAG_each_frame : 0U);
+            (channel.each_frame ? SCS_TELEMETRY_CHANNEL_FLAG_each_frame : 0U);
         if (params->register_for_channel(channel.name, SCS_U32_NIL, channel.type,
                 flags, &OnChannel, &channel_contexts_[i]) != SCS_RESULT_ok) {
             Log(SCS_LOG_TYPE_warning, "Telemetry channel registration failed");
@@ -135,18 +137,34 @@ scs_result_t TelemetryPlugin::Init(const scs_telemetry_init_params_v100_t* param
     return SCS_RESULT_ok;
 }
 
+std::uint64_t TelemetryPlugin::ReadChannelClock() const noexcept {
+    try { return options_.now_ns().value_or(0); }
+    catch (...) { return 0; }
+}
+
+bool TelemetryPlugin::AcceptPlacementClock(std::uint64_t timestamp_ns) noexcept {
+    if (!timestamp_ns || timestamp_ns < placement_clock_floor_ns_) return false;
+    placement_clock_floor_ns_ = timestamp_ns;
+    return true;
+}
+
 void TelemetryPlugin::Publish() {
     if (!mapping_) return;
     const auto timestamp = options_.now_ns();
     if (!timestamp || *timestamp == 0) {
         { const std::lock_guard lock(control_mutex_); published_ = {}; }
+        placement_observed_ns_ = 0;
         speed_observed_ns_ = 0;
         Log(SCS_LOG_TYPE_error, "Telemetry clock unavailable");
         return;
     }
-    const auto sample = state_.Build(*timestamp);
+    auto sample = state_.Build(*timestamp);
+    if (!AcceptPlacementClock(*timestamp) || sample.paused != 0)
+        placement_observed_ns_ = 0;
+    sample.placement_observed_ns = placement_observed_ns_;
     if (!mapping_->Publish(sample)) {
         { const std::lock_guard lock(control_mutex_); published_ = {}; }
+        placement_observed_ns_ = 0;
         speed_observed_ns_ = 0;
         Log(SCS_LOG_TYPE_error, "Telemetry publication failed");
         return;
@@ -186,6 +204,7 @@ TelemetryControlSnapshot TelemetryPlugin::ControlSnapshot(std::uint64_t now_ns) 
 
 void TelemetryPlugin::InvalidateTruck() {
     truck_.reset();
+    placement_observed_ns_ = 0;
     speed_observed_ns_ = 0;
     {
         const std::lock_guard lock(control_mutex_);
@@ -197,10 +216,13 @@ void TelemetryPlugin::InvalidateTruck() {
 
 void TelemetryPlugin::HandleEvent(scs_event_t event, const void* info) {
     switch (event) {
-    case SCS_TELEMETRY_EVENT_paused: speed_observed_ns_ = 0; state_.SetPaused(true); Publish(); break;
-    case SCS_TELEMETRY_EVENT_started: state_.SetPaused(false); Publish(); break;
+    case SCS_TELEMETRY_EVENT_paused:
+        placement_observed_ns_ = speed_observed_ns_ = 0; state_.SetPaused(true); Publish(); break;
+    case SCS_TELEMETRY_EVENT_started:
+        placement_observed_ns_ = 0; state_.SetPaused(false); Publish(); break;
     case SCS_TELEMETRY_EVENT_frame_end: Publish(); break;
     case SCS_TELEMETRY_EVENT_configuration: {
+        placement_observed_ns_ = 0;
         const auto* config = static_cast<const scs_telemetry_configuration_t*>(info);
         if (!config || !config->id || !*config->id || std::strcmp(config->id, SCS_TELEMETRY_CONFIG_truck) == 0) {
             InvalidateTruck();
@@ -230,8 +252,8 @@ void TelemetryPlugin::HandleChannel(std::size_t index, const scs_value_t* value)
     switch (index) {
     case 0:
         state_.SetSpeed(f);
-        try { speed_observed_ns_ = f ? options_.now_ns().value_or(0) : 0; }
-        catch (...) { speed_observed_ns_ = 0; }
+        speed_observed_ns_ = f ? ReadChannelClock() : 0;
+        if (f && !AcceptPlacementClock(speed_observed_ns_)) placement_observed_ns_ = 0;
         break;
     case 1: state_.SetEngineRpm(f); break;
     case 2: state_.SetDisplayedGear(i); break;
@@ -246,7 +268,11 @@ void TelemetryPlugin::HandleChannel(std::size_t index, const scs_value_t* value)
         const auto& p = value ? value->value_dplacement : scs_value_dplacement_t{};
         const WorldPlacement converted{p.position.x, p.position.y, p.position.z,
             p.orientation.heading, p.orientation.pitch, p.orientation.roll};
-        state_.SetWorldPlacement(value ? &converted : nullptr);
+        placement_observed_ns_ = 0;
+        if (state_.SetWorldPlacement(value ? &converted : nullptr)) {
+            const auto observed = ReadChannelClock();
+            if (AcceptPlacementClock(observed)) placement_observed_ns_ = observed;
+        }
         break;
     }
     case 11: case 12: {

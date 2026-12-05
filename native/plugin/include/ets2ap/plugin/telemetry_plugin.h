@@ -1,5 +1,6 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 #pragma once
 
 #include "ets2ap/telemetry/shared_mapping.h"
@@ -53,6 +54,8 @@ private:
     void HandleEvent(scs_event_t event, const void* info);
     void InvalidateTruck();
     void HandleChannel(std::size_t index, const scs_value_t* value) noexcept;
+    std::uint64_t ReadChannelClock() const noexcept;
+    bool AcceptPlacementClock(std::uint64_t timestamp_ns) noexcept;
     void Publish();
     void Log(scs_log_type_t type, const char* message) const;
 
@@ -67,6 +70,9 @@ private:
     std::uint64_t published_timestamp_ns_{};
     std::uint64_t speed_observed_ns_{};
     std::uint64_t published_speed_ns_{};
+    std::uint64_t placement_observed_ns_{};
+    // Highest clock sampled in this SDK session, including callbacks awaiting publication.
+    std::uint64_t placement_clock_floor_ns_{};
 };
 
 TelemetryPlugin& GlobalTelemetryPlugin() noexcept;

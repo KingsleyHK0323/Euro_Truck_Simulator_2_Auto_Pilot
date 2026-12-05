@@ -74,6 +74,35 @@ class GameSignalChecks(unittest.TestCase):
         self.assertIsNone(self.observe(_payload(_record(remaining=6), other), 150_000_113))
         self.assertIs(self.observe(_payload(_record(remaining=5), other), 150_000_114), True)
 
+    def test_agreeing_copies_track_their_shared_phase_and_countdown(self):
+        green = _record(state=8)
+        red = _record()
+        tick = _record(remaining=9)
+        other = _record(position=(-100, 5, -30))
+        self.assertIsNone(self.observe(_payload(green, other, green), 100))
+        self.assertIs(self.observe(_payload(red, red, other), 110), True)
+        self.assertIs(self.observe(_payload(other, tick, tick), 120), True)
+        self.assertIs(self.observe(_payload(tick, other, tick), 150_000_120), True)
+        self.assertIsNone(self.observe(_payload(tick, other, tick), 150_000_121))
+
+    def test_changed_copy_count_or_any_disagreement_requires_new_evidence(self):
+        green = _record(state=8)
+        red = _record()
+        tick = _record(remaining=9)
+        self.assertIsNone(self.observe(_payload(green), 10))
+        self.assertIsNone(self.observe(_payload(red, red), 20))
+        self.assertIsNone(self.observe(_payload(red, red), 30))
+        self.assertIs(self.observe(_payload(tick, tick), 40), True)
+        self.assertIsNone(self.observe(_payload(_record(remaining=8)), 50))
+        for difference in (dict(state=8), dict(remaining=8), dict(lamp_id=1),
+                           dict(rotation=(0, 0, 1, 0)), dict(remaining=math.nan)):
+            for records in ((red, red, _record(**difference)), (_record(**difference), red, red)):
+                with self.subTest(difference=difference, records=records):
+                    self.reader.reset()
+                    self.assertIsNone(self.observe(_payload(green, green, green), 10))
+                    self.assertIsNone(self.observe(_payload(*records), 20))
+                    self.assertIsNone(self.observe(_payload(red, red, red), 30))
+
     def test_replacement_identity_orientation_or_location_requires_warmup(self):
         for changes in (dict(lamp_id=1), dict(position=(10.5, 9, -30)),
                         dict(rotation=(0, 0, 1, 0))):

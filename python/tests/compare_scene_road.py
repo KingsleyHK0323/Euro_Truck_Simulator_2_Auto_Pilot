@@ -8,6 +8,7 @@ Use --map-stream to inspect recorded ETS2LA static road geometry beside the imag
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_road_reference
 Edited by: OpenAI-Codex_capture_resolution
+Edited by: OpenAI-Codex
 """
 
 import argparse
@@ -22,6 +23,7 @@ _TOOLS = Path(__file__).resolve().parent
 sys.path[:0] = [str(_TOOLS.parent), str(_TOOLS)]
 from ets2ap.lane_perception import detect_front_clear, detect_lane
 from ets2ap.perception_protocol import HEIGHT, MAX_FRAME_TELEMETRY_SKEW_NS, PIXEL_BYTES, SIGNAL_DETAIL_BYTES, WIDTH
+from ets2ap.perception_protocol import placement_pairing_deadline
 from ets2ap.signal_perception import detect_detail_red, detect_red_signal
 from ets2ap.telemetry import WorldPlacement
 from scene_map_road import map_road
@@ -46,6 +48,7 @@ class Scene:
     signal_warning: bool | None = None
     signal_detail: bytes | None = None
     signal_read_finished_ns: int | None = None
+    placement_observed_ns: int | None = None
 
 
 def _timestamp(value: str) -> int:
@@ -57,11 +60,11 @@ def _timestamp(value: str) -> int:
     return number
 
 
-def _game_observation(record, field: str, moving_backward, frame_ns: int,
-                      snapshot_ns: int) -> tuple[bool | None, int | None]:
+def _game_observation(record, field: str, moving_backward, earliest: int,
+                      deadline: int | None) -> tuple[bool | None, int | None]:
     # Only the local read time is available. A matching clock window cannot identify the producer.
     fields = {field, "local_read_finished_ns", "provider_timestamp_ns", "same_game_process_verified"}
-    if (moving_backward is not False or not isinstance(record, dict) or record.keys() != fields or
+    if (moving_backward is not False or deadline is None or not isinstance(record, dict) or record.keys() != fields or
             (record[field] is not True and record[field] is not None) or
             record["same_game_process_verified"] is not False or record["provider_timestamp_ns"] is not None):
         return None, None
@@ -69,7 +72,7 @@ def _game_observation(record, field: str, moving_backward, frame_ns: int,
         finished = _timestamp(record["local_read_finished_ns"])
     except ValueError:
         return None, None
-    if max(frame_ns, snapshot_ns) <= finished <= min(frame_ns, snapshot_ns) + MAX_FRAME_TELEMETRY_SKEW_NS:
+    if earliest <= finished <= deadline:
         return record[field], finished
     return None, None
 
@@ -108,7 +111,7 @@ def read_scene(path: Path, *, reference=False) -> Scene:
             data = json.loads(archive.read("metadata.json"))
     frame, telemetry = data["frame"], data["telemetry"]
     if (data["format"] != "ets2ap-scene-v1" or data["clock"] != "same-boot QPC nanoseconds" or
-            data["same_game_process_verified"] is not False or telemetry["placement_observed_ns"] is not None or
+            data["same_game_process_verified"] is not False or
             frame["reported_game_focused"] is not True or telemetry["paused"] is not False or
             (frame["width"], frame["height"], frame["pixel_format"]) != (WIDTH, HEIGHT, "RGB24") or
             type(frame["sequence"]) is not int or not 0 < frame["sequence"] < (1 << 64) - 1):
@@ -117,15 +120,21 @@ def read_scene(path: Path, *, reference=False) -> Scene:
     snapshot_ns = _timestamp(telemetry["snapshot_timestamp_ns"])
     if abs(frame_ns - snapshot_ns) > MAX_FRAME_TELEMETRY_SKEW_NS:
         raise ValueError("frame and telemetry times do not match the scene capture window")
+    raw_observed = telemetry["placement_observed_ns"]
+    observed = _timestamp(raw_observed) if raw_observed is not None else None
+    deadline = placement_pairing_deadline(frame_ns, snapshot_ns, observed)
+    if observed is not None and deadline is None:
+        raise ValueError("placement observation is outside the scene capture window")
     pose = WorldPlacement(**telemetry["world_placement"])
     if (not all(type(v) in (int, float) and math.isfinite(v) for v in vars(pose).values()) or
             not 0 <= pose.heading_rad < math.tau or not -math.pi / 2 <= pose.pitch_rad <= math.pi / 2 or
             not -math.pi <= pose.roll_rad <= math.pi):
         raise ValueError("invalid world placement")
     backward = telemetry.get("moving_backward")
-    traffic, _ = _game_observation(data.get("traffic"), "possible_vehicle_ahead", backward, frame_ns, snapshot_ns)
-    signal, finished = _game_observation(data.get("signals"), "possible_red_ahead", backward, frame_ns, snapshot_ns)
-    return Scene(rgb or b"", frame["sequence"], frame_ns, snapshot_ns, pose, traffic, signal, detail, finished)
+    earliest = max(frame_ns, snapshot_ns)
+    traffic, _ = _game_observation(data.get("traffic"), "possible_vehicle_ahead", backward, earliest, deadline)
+    signal, finished = _game_observation(data.get("signals"), "possible_red_ahead", backward, earliest, deadline)
+    return Scene(rgb or b"", frame["sequence"], frame_ns, snapshot_ns, pose, traffic, signal, detail, finished, observed)
 
 
 def _unknown(reason: str) -> dict:
@@ -218,7 +227,7 @@ def compare(scene: Scene, references: list[Scene]) -> dict:
         "comparison_basis": "Uncalibrated image direction and local world-track tangent in separate frames.",
         "reference_context": "Operator-selected independent pass on the same map, lane and direction." if references else None,
         "same_game_process_verified": False,
-        "placement_observed_ns": None,
+        "placement_observed_ns": str(scene.placement_observed_ns) if scene.placement_observed_ns is not None else None,
     }
 
 

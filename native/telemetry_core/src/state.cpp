@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_capture_resolution
 #include "ets2ap/telemetry/state.h"
 
 #include "ets2ap/telemetry/convert.h"
@@ -96,7 +97,7 @@ void TelemetryState::SetEffectiveBrake(const float* value) noexcept {
     valid_[EffectiveBrake] = SetFloat(value, data_.brake_effective, 0.0F, 1.0F);
 }
 
-void TelemetryState::SetWorldPlacement(const WorldPlacement* value) noexcept {
+bool TelemetryState::SetWorldPlacement(const WorldPlacement* value) noexcept {
     valid_[World] = value != nullptr &&
                     std::isfinite(value->x) && std::isfinite(value->y) && std::isfinite(value->z) &&
                     std::isfinite(value->heading) && std::isfinite(value->pitch) && std::isfinite(value->roll) &&
@@ -105,7 +106,7 @@ void TelemetryState::SetWorldPlacement(const WorldPlacement* value) noexcept {
     if (!valid_[World]) {
         data_.world_x_m = data_.world_y_m = data_.world_z_m = 0.0;
         data_.heading_rad = data_.pitch_rad = data_.roll_rad = 0.0;
-        return;
+        return false;
     }
     data_.world_x_m = value->x;
     data_.world_y_m = value->y;
@@ -113,6 +114,7 @@ void TelemetryState::SetWorldPlacement(const WorldPlacement* value) noexcept {
     data_.heading_rad = HeadingToRad(value->heading);
     data_.pitch_rad = PitchToRad(value->pitch);
     data_.roll_rad = RollToRad(value->roll);
+    return true;
 }
 
 void TelemetryState::SetLocalLinearVelocity(const Float3* value) noexcept {

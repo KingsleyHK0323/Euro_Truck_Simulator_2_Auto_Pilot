@@ -40,6 +40,7 @@ class _Light(NamedTuple):
     identity: tuple[int, float, float, float, float]
     state: int
     remaining: float
+    copies: int = 1
 
 
 def _lights(data: bytes) -> dict[_Position, _Light] | None:
@@ -55,13 +56,22 @@ def _lights(data: bytes) -> dict[_Position, _Light] | None:
             return None
         position = (x + sector_x * 512, y, z + sector_z * 512)
         rotation = (qw, qx, qy, qz)
-        if (position in lights or not math.isfinite(remaining) or remaining < 0 or
+        if (not math.isfinite(remaining) or remaining < 0 or
                 not math.isclose(sum(q * q for q in rotation), 1.0, rel_tol=0.01)):
             lights[position] = None
             continue
         # The producer's w,x,y,z rotation and its exact negation describe the same pose.
         rotation = max(rotation, (-qw, -qx, -qy, -qz))
-        lights[position] = _Light((light_id, *rotation), state, remaining)
+        light = _Light((light_id, *rotation), state, remaining)
+        if position not in lights:
+            lights[position] = light
+            continue
+        # The provider gathers two lists. Keep repeated records only if every copy agrees.
+        prior = lights[position]
+        if prior is not None and prior._replace(copies=1) == light:
+            lights[position] = light._replace(copies=prior.copies + 1)
+        else:
+            lights[position] = None
     return {position: light for position, light in lights.items() if light is not None}
 
 
@@ -105,7 +115,7 @@ class GameSignalReader(_ReadOnlyMapping):
                 for position, light in sample.items():
                     previous = self._previous.get(position)
                     if (light.state != _RED or previous is None or previous.identity != light.identity or
-                            previous.state not in _KNOWN_STATES):
+                            previous.copies != light.copies or previous.state not in _KNOWN_STATES):
                         continue
                     if previous.state != _RED or light.remaining < previous.remaining:
                         recent[position] = now

@@ -3,6 +3,7 @@
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_road_reference
 Edited by: OpenAI-Codex_capture_resolution
+Edited by: OpenAI-Codex
 """
 
 from contextlib import redirect_stderr, redirect_stdout
@@ -35,7 +36,7 @@ def archive_bytes(sample, *, update=None, traffic=False, signals=False):
     frame = PerceptionFrame(sample.sequence, sample.frame_ns, FrameFlags.FRAME_VALID | FrameFlags.GAME_FOCUSED,
                             sample.rgb)
     telemetry = TelemetrySummary(10, 20, None, 0.0, False, snapshot_timestamp_ns=sample.snapshot_ns,
-                                 world_placement=sample.pose, moving_backward=False)
+                                 world_placement=sample.pose, moving_backward=False, placement_observed_ns=sample.snapshot_ns)
     traffic_reader = Mock(possible_vehicle_ahead=Mock(return_value=True)) if traffic else None
     signal_reader = Mock(possible_red_ahead=Mock(return_value=True)) if signals else None
     stamp = max(sample.frame_ns, sample.snapshot_ns)
@@ -84,7 +85,7 @@ class SceneRoadTests(unittest.TestCase):
         report = json.loads(stdout.getvalue())
         self.assertEqual(report["available_directions"], ["image_lane", "reference_track"])
         self.assertFalse(report["same_game_process_verified"])
-        self.assertIsNone(report["placement_observed_ns"])
+        self.assertEqual(report["placement_observed_ns"], str(self.target.snapshot_ns))
         self.assertNotIn("front_clear", report)
         track = report["reference_track"]
         self.assertEqual(track["reference_samples"], [1, 2])
@@ -218,6 +219,20 @@ class SceneRoadTests(unittest.TestCase):
                     expected_warning = True if expected_ns is not None and fields.get("possible_red_ahead") is True else None
                     self.assertIs(observed.signal_warning, expected_warning)
 
+    def test_replayed_game_warning_requires_the_original_placement_time(self):
+        first = self.target.frame_ns
+        for age, read_ns, expected in ((50_000_000, first, True), (50_000_000, first + 1, None),
+                                       (None, first, None)):
+            def edit(data):
+                data["telemetry"]["placement_observed_ns"] = str(first - age) if age is not None else None
+                for key in ("traffic", "signals"):
+                    data[key]["local_read_finished_ns"] = str(read_ns)
+            with self.subTest(age=age, finished=read_ns):
+                output = target_report(self.target, edit, traffic=True, signals=True)
+                self.assertIs(output["signals"]["unverified_game_red_ahead"], expected)
+                self.assertIs(output["obstacles"]["unverified_game_vehicle_ahead"], expected)
+                self.assertEqual(output["placement_observed_ns"], str(first - age) if age is not None else None)
+
     def test_image_and_game_red_evidence_do_not_identify_a_shared_signal_or_lane(self):
         for image, game, expected in ((True, True, "both_sources"), (True, False, "image_only"),
                                       (None, True, "game_warning_only"), (None, False, "unknown")):
@@ -236,7 +251,7 @@ class SceneRoadTests(unittest.TestCase):
         now = [stamp]
         frame = PerceptionFrame(2, stamp, FrameFlags.FRAME_VALID | FrameFlags.GAME_FOCUSED, bytes(signal()))
         info = TelemetrySummary(10, 20, None, 0.0, False, snapshot_timestamp_ns=stamp, moving_backward=False,
-                                world_placement=WorldPlacement(522, 5, -1034, 0, 0, 0))
+                                world_placement=WorldPlacement(522, 5, -1034, 0, 0, 0), placement_observed_ns=stamp)
         packets = (_payload(_record(state=8)), _payload(_record(state=2)))
 
         def advance(delay):

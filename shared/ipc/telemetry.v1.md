@@ -1,6 +1,6 @@
 # Telemetry IPC v1
 
-Status: v1.0 draft. Producer: native/plugin. Consumer: python. Object: `Local\ETS2AP_Telemetry_v1`, a 4096-byte Windows file mapping with one writer and potentially multiple readers. The v1.0 struct occupies its first 240 bytes; all remaining bytes are zero. A missing mapping means unavailable telemetry.
+The native plugin publishes telemetry v1.1 for the Python service in `Local\ETS2AP_Telemetry_v1`, a 4096-byte Windows file mapping with one writer and potentially multiple readers. The current struct occupies 248 bytes. The original v1.0 prefix occupies 240 bytes. Bytes after the published struct are zero. A missing mapping means unavailable telemetry.
 
 ## Layout
 
@@ -10,8 +10,8 @@ The wire image is a fixed-size C struct under `#pragma pack(push, 8)`. Multi-byt
 |---:|---:|---|---|---|---|---|
 | 0 | 4 | magic | uint32 | — | ASCII bytes E2AP; numeric 0x50413245 | Protocol metadata; no SDK source |
 | 4 | 2 | version_major | uint16 | — | 1 | Protocol metadata; no SDK source |
-| 6 | 2 | version_minor | uint16 | — | 0 for this layout | Protocol metadata; no SDK source |
-| 8 | 4 | struct_size | uint32 | bytes | 240 for v1.0; at least 240 for compatible 1.x | Protocol metadata; no SDK source |
+| 6 | 2 | version_minor | uint16 | — | 0 for v1.0, 1 for v1.1 | Protocol metadata; no SDK source |
+| 8 | 4 | struct_size | uint32 | bytes | 240 for v1.0, 248 for v1.1, at least 248 for later 1.x layouts | Protocol metadata; no SDK source |
 | 12 | 4 | validity_flags | uint32 | bitmask | Bits 0–13 below; bits 14–31 zero in v1.0 | Protocol metadata; no SDK source |
 | 16 | 8 | sequence | uint64 | count | Even when stable; wraps modulo 2^64 | Protocol metadata; no SDK source |
 | 24 | 8 | timestamp_ns | uint64 | ns | QPC-derived monotonic publish time | Local clock; no SDK source |
@@ -45,6 +45,9 @@ The wire image is a fixed-size C struct under `#pragma pack(push, 8)`. Multi-byt
 | 216 | 8 | navigation_time_s | float64 | s | Finite, >= 0; validity bit 11 | `truck.navigation.time` |
 | 224 | 8 | speed_limit_mps | float64 | m/s | Finite, >= 0; validity bit 12 | `truck.navigation.speed.limit` |
 | 232 | 8 | cruise_speed_mps | float64 | m/s | Finite, >= 0; 0 means disabled; validity bit 13 | `truck.cruise_control` |
+| 240 | 8 | placement_observed_ns | uint64 | ns | v1.1 and later. Zero means unknown. Otherwise bit 7 is valid and the time is positive and no later than `timestamp_ns`. | Local QPC at `truck.world.placement` callback |
+
+The plugin requests world placement each game frame. Reading another channel or publishing a frame does not move the placement observation time forward. Both timestamps are included in the same seqlock publication. A v1.0 reader can consume the original prefix. A current reader ignores trailing bytes on a v1.0 publication and treats missing or contradictory placement time as unavailable for pairing with the game traffic and signal feeds.
 
 The 14 contiguous validity groups are: 0 paused; 1 speed and moving_backward; 2 engine speed; 3 displayed and engine gears; 4 steering input and effective; 5 throttle input and effective; 6 brake input and effective; 7 world placement and orientation; 8 all local linear velocity components; 9 all local angular velocity components; 10 navigation distance; 11 navigation time; 12 speed limit; 13 cruise speed. A channel-backed group bit is set only when the most recent callback for every channel in that group supplied a non-NULL, finite, in-range value. If the most recent callback for any channel supplies NULL, a nonfinite value, or an out-of-range value, clear its group bit and zero every field in that group in the next publication. Reset clears all bits at plugin initialization and when a game configuration event requires channel re-registration; a paused/started transition does not reset channel validity. Event-backed paused becomes valid after a paused or started event. If a bit is unset, the consumer ignores its zeroed fields. No NaN or infinity is transmitted. A speed limit of zero is valid when bit 12 is set, and a cruise value of zero means disabled when bit 13 is set; neither zero value determines availability. The plugin updates and publishes `paused` immediately upon a paused or started event, without waiting for the next frame callback.
 
@@ -62,7 +65,7 @@ Only one plugin writer is permitted. Before creating the mapping, the ETS2 plugi
 
 The plugin creates a 4096-byte mapping with a DACL restricted to the current user SID. The plugin opens it for read/write; Python under that SID SHALL open it read-only. A DACL cannot distinguish processes with the same SID, so it cannot enforce Python-only read access against a compromised same-user process. Strong process-specific write isolation needs a distinct token/SID or broker **[Need decision: Kingsley]**. On `ERROR_ALREADY_EXISTS`, the plugin SHALL call `GetSecurityInfo` on that mapping handle and verify that owner and DACL match the current user SID before publishing; a mismatch is an error. A mapped view is page-rounded and does not reveal the mapping object's true allocation size. A reader SHALL verify that its view spans 4096 bytes (or at least the declared `struct_size`), that `struct_size` is at least 240 and no larger than that view, and that the known header is valid. The reader SHALL only open an existing mapping with `OpenFileMapping` and `FILE_MAP_READ`. Python's `mmap(tagname=...)` can create an absent mapping and SHALL NOT be used directly for this reader; use `ctypes` calls to `OpenFileMapping` and `MapViewOfFile`, then close the view and handle. Game and Python are assumed to run at the same privilege level; a game elevated above Python may make opening fail, which is treated as unavailable telemetry.
 
-When the plugin starts and finds an authorized compatible mapping, it holds the named mutex, moves any abandoned odd sequence to the next even value, and performs an ordinary seqlock reset publication: rewrite the header, clear the payload and `validity_flags`, set `timestamp_ns` to the current QPC-derived time, zero the bytes after `struct_size` through byte 4095, and finish on an even sequence before normal updates. A new mapping starts with sequence zero, a valid header, zero payload and validity, and a current QPC timestamp. QPC is monotonic within one boot, so reset does not regress the timestamp; a named mapping cannot survive a reboot. A reader treating an odd sequence as continuous for more than 10 ms SHALL mark the mapping unavailable **[TUNE]**. Recovery requires a stable even sequence that advances after the failed observation, followed by full header, size, validity, and timestamp validation. A sequence or timestamp regression invalidates a snapshot and requires reopening or reinitializing the reader; an unchanged even sequence alone does not prove recovery.
+When the plugin starts and finds an authorized compatible mapping, it holds the named mutex and keeps an abandoned odd sequence unstable until it finishes resetting the mapping. Within the reset publication it must rewrite the header, clear the payload and `validity_flags`, set `timestamp_ns` to the current QPC-derived time, zero the bytes after `struct_size` through byte 4095, and finish on an even sequence before normal updates. A new mapping starts with sequence zero, a valid header, zero payload and validity, and a current QPC timestamp. QPC is monotonic within one boot, so reset does not regress the timestamp; a named mapping cannot survive a reboot. A reader treating an odd sequence as continuous for more than 10 ms SHALL mark the mapping unavailable **[TUNE]**. Recovery requires a stable even sequence that advances after the failed observation, followed by full header, size, validity, and timestamp validation. A sequence or timestamp regression invalidates a snapshot and requires reopening or reinitializing the reader; an unchanged even sequence alone does not prove recovery.
 
 ## Time and publication
 
@@ -72,4 +75,4 @@ For every game-frame update, and immediately for a paused/started event, the wri
 
 After a stable copy, a reader checks magic, major version, minimum `struct_size`, known validity bits, finite ranges, and timestamp before using data; it ignores reserved bytes and unknown validity bits in a compatible 1.x producer. It never reads beyond the mapped length or `struct_size`. A regressed sequence or timestamp is invalid. The producer updates once per SDK game-frame callback when available. A consumer SHALL NOT assume a fixed frame rate. Python SHALL disengage when required telemetry is invalid, paused, or older than 250 ms **[TUNE]**.
 
-<!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
+<!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->

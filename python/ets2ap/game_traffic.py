@@ -214,6 +214,13 @@ class GameTrafficReader(_ReadOnlyMapping):
         self._last_sample_ns = 0
         self._last_change_ns: int | None = None
 
+    def reset(self) -> None:
+        """Drop the change history after losing the paired game observation."""
+        with self._lock:
+            self._previous = None
+            self._last_sample_ns = 0
+            self._last_change_ns = None
+
     def _read_stable(self) -> bytes | None:
         return self._copy_mapping(_MAPPING_NAME, _MAPPING_BYTES)
 

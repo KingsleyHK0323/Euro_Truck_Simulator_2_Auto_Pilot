@@ -16,7 +16,7 @@ flowchart LR
     Core <-->|named pipe: ui v1| UI
 ```
 
-The Python service estimates lane position and checks the visible road from the game image. With a compatible game-side traffic provider, it can also compare nearby vehicle centers with the truck's world position and heading. The service treats an object in the forward strip as a reason to withhold clearance. The camera and ordinary ETS2 connector continue to supply their own observations when the optional provider is absent. The installed app does not include that provider. (Edited by: OpenAI-Codex)
+The Python service estimates lane position and checks the visible road from the game image. With a compatible game-side traffic provider, it also compares each reported vehicle and trailer with a level strip along the truck's heading. A center in the strip or a rotated vehicle body extending into it can withhold clearance, including when the camera cannot resolve the vehicle. The camera and ordinary ETS2 connector continue to supply their own observations when the optional provider is absent. The installed app does not include that provider. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
 
 ## Modules
 

@@ -11,7 +11,7 @@ import struct
 import unittest
 from unittest.mock import Mock, patch
 
-from ets2ap import ui_server
+from ets2ap import game_traffic, ui_server
 from ets2ap import driver_runtime
 from ets2ap.control_protocol import SafetyFlags
 from ets2ap.driver_runtime import DriverAssistRuntime
@@ -63,6 +63,33 @@ class RoadEvidenceTests(unittest.TestCase):
                         self.assertEqual(tick.command.engage, clear is True)
                         if clear is not True:
                             self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
+
+    def test_crossing_trailer_warns_with_an_uninformative_camera(self):
+        empty = bytes(39 * 174)
+        pixels = bytes(len(self.frame.rgb))
+        q = 0.5 ** 0.5
+        for rotation, crossing in (((q, 0, q, 0), True), ((1, 0, 0, 0), False)):
+            with self.subTest(rotation=rotation):
+                traffic = bytearray(empty)
+                struct.pack_into("<10f", traffic, 0, 116, 12, -70, 1, 0, 0, 0, 2, 3, 6)
+                struct.pack_into("<ffhhBB", traffic, 40, 0, 0, 1, 1, 0, 0)
+                struct.pack_into("<10f", traffic, 54, 106, 12, -65, *rotation, 2, 3, 12)
+                self.traffic = game_traffic.GameTrafficReader()
+                runtime = self.runtime(False)
+                self.clock = BASE
+                with (patch.object(self.traffic, "_read_stable", side_effect=(empty, bytes(traffic))),
+                      patch.object(game_traffic, "perf_counter_ns", side_effect=lambda: self.clock)):
+                    first = runtime.evaluate(self.telemetry, replace(self.frame, rgb=pixels), self.clock)
+                    self.assertFalse(first.game_traffic_caution)
+                    self.clock += MS
+                    tick = runtime.evaluate(replace(self.telemetry, snapshot_timestamp_ns=self.clock),
+                                            replace(self.frame, rgb=pixels, sequence=4, timestamp_ns=self.clock),
+                                            self.clock)
+                self.assertIs(tick.game_traffic_caution, crossing)
+                self.assertIsNone(tick.front_clear)
+                self.assertFalse(tick.safety_flags & SafetyFlags.FRONT_CLEAR)
+                self.assertFalse(tick.command.engage)
+                self.assertEqual((tick.command.steering, tick.command.throttle, tick.command.brake), (0, 0, 0))
 
     def test_warning_cannot_be_withdrawn_by_reusing_either_original_observation(self):
         runtime = self.runtime(True)

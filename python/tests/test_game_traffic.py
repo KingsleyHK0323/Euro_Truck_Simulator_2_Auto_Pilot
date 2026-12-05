@@ -2,6 +2,7 @@
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_traffic_reader
+Edited by: OpenAI-Codex_traffic_footprint
 """
 
 import ctypes
@@ -36,6 +37,12 @@ def _sample(center, *, trailers=(), speed=4.0, index=0):
     return bytes(packet)
 
 
+def _oriented(sample, rotation, size, *, body_offset=0):
+    packet = bytearray(sample)
+    struct.pack_into("<7f", packet, body_offset + 12, *rotation, *size)
+    return bytes(packet)
+
+
 class GameTrafficChecks(unittest.TestCase):
     def setUp(self):
         self.reader = game_traffic.GameTrafficReader()
@@ -44,6 +51,11 @@ class GameTrafficChecks(unittest.TestCase):
         with (patch.object(self.reader, "_read_stable", return_value=data),
               patch.object(game_traffic, "perf_counter_ns", return_value=stamp)):
             return self.reader.possible_vehicle_ahead(pose)
+
+    def assert_fresh_warning(self, sample, expected, pose=_POSE):
+        self.reader = game_traffic.GameTrafficReader()
+        self.assertIsNone(self.observe(_EMPTY, 10, pose))
+        self.assertIs(self.observe(sample, 20, pose), expected)
 
     def test_single_snapshot_and_stationary_mapping_are_unknown(self):
         occupied = _sample(_AHEAD)
@@ -82,17 +94,85 @@ class GameTrafficChecks(unittest.TestCase):
             (math.pi, (10, 5, -10), True),      # South
             (3 * math.pi / 2, (20, 5, -20), True),  # East
             (0, (13.5, 5, -30), None),         # Adjacent lane
-            (0, (10, 5, -19), None),           # Behind
+            (0, (10, 5, -19), True),           # The center is behind, but the body extends ahead.
+            (0, (10, 5, -16), None),           # Whole body behind
             (0, (10, 12, -30), None),          # Overpass
-            (0, (10, 5, -61), None),           # Beyond the observed strip
-            (0, (10, 5, -20), None),           # Own position
+            (0, (10, 5, -61), True),           # Rear of this body enters the far end.
+            (0, (10, 5, -64), None),           # Whole body past the far end
+            (0, (10, 5, -20), True),           # Reported body straddles the beginning of the strip.
         )
         for heading, center, expected in cases:
             with self.subTest(heading=heading, center=center):
-                self.reader = game_traffic.GameTrafficReader()
                 pose = WorldPlacement(10, 5, -20, heading, 0, 0)
-                self.assertIsNone(self.observe(_EMPTY, 10, pose))
-                self.assertIs(self.observe(_sample(center), 20, pose), expected)
+                self.assert_fresh_warning(_sample(center), expected, pose)
+
+    def test_crossing_body_parallel_lane_and_quaternion_sign(self):
+        q = math.sqrt(0.5)
+        center = (16, 5, -35)
+        size = (2, 3, 12)
+        for rotation, expected in (((q, 0, q, 0), True), ((-q, 0, -q, 0), True),
+                                   ((q * 0.999, 0, q * 0.999, 0), True),
+                                   ((1, 0, 0, 0), None)):
+            with self.subTest(rotation=rotation):
+                self.assert_fresh_warning(_oriented(_sample(center), rotation, size), expected)
+        west = WorldPlacement(10, 5, -20, math.pi / 2, 0, 0)
+        self.assert_fresh_warning(_oriented(_sample((-5, 5, -26)), (1, 0, 0, 0), size), True, west)
+        self.assert_fresh_warning(_oriented(_sample((-5, 5, -26)), (q, 0, q, 0), size), None, west)
+
+    def test_touching_faces_and_corner_do_not_add_warnings(self):
+        identity = (1, 0, 0, 0)
+        size = (2, 2, 6)
+        for center, expected in (((12.5, 5, -35), None), ((12.49, 5, -35), True),
+                                 ((10, 5, -63), None), ((10, 5, -62.99), True),
+                                 ((10, 5, -17), None), ((10, 5, -17.01), True),
+                                 ((10, 9, -35), None), ((10, 8.99, -35), True),
+                                 ((12.5, 9, -63), None)):
+            with self.subTest(center=center):
+                self.assert_fresh_warning(_oriented(_sample(center), identity, size), expected)
+
+    def test_yaw_at_corner_and_pitched_body_above_strip(self):
+        c, s = math.cos(math.pi / 8), math.sin(math.pi / 8)
+        size = (2, 2, 12)
+        # Both footprints reach the lateral and forward limits separately.
+        # Only one points through their common corner.
+        corner = _sample((14, 5, -62))
+        self.assert_fresh_warning(_oriented(corner, (c, 0, s, 0), size), None)
+        self.assert_fresh_warning(_oriented(corner, (c, 0, -s, 0), size), True)
+        above = _sample((10, 10, -30))
+        self.assert_fresh_warning(_oriented(above, (1, 0, 0, 0), size), None)
+        self.assert_fresh_warning(_oriented(above, (c, s, 0, 0), size), True)
+        # Roll brings a wide object's local width down into the same level strip.
+        q = math.sqrt(0.5)
+        self.assert_fresh_warning(_oriented(above, (q, 0, 0, q), (8, 2, 4)), True)
+
+    def test_counted_and_standalone_trailers_use_their_own_orientation(self):
+        q = math.sqrt(0.5)
+        rotation, size = (q, 0, q, 0), (2, 3, 12)
+        crossing, lead = (16, 5, -35), (30, 5, -40)
+        with_trailer = _oriented(_sample(lead, trailers=(crossing,)), rotation, size, body_offset=54)
+        self.assert_fresh_warning(with_trailer, True)
+        uncounted = bytearray(with_trailer)
+        struct.pack_into("<h", uncounted, 48, 0)
+        self.assert_fresh_warning(bytes(uncounted), None)
+        standalone = bytearray(_oriented(_sample(crossing), rotation, size))
+        standalone[53] = 1
+        self.assert_fresh_warning(bytes(standalone), True)
+
+    def test_skew_edges_separate_boxes_even_when_all_six_face_intervals_overlap(self):
+        k = 1 / math.sqrt(3)
+        rotation, size = (k, k, k, 0), (2, 2, 12)
+        # In the right + up direction the strip reaches 1.5 + 3 = 4.5 m.
+        # The vehicle's long axis contributes zero along that diagonal; its two
+        # short half-axes contribute one metre each, so its nearest point is at 5.
+        self.assert_fresh_warning(_oriented(_sample((13, 9, -56)), rotation, size), None)
+        self.assert_fresh_warning(_oriented(_sample((12, 9, -56)), rotation, size), True)
+
+    def test_oversize_body_keeps_only_the_direct_center_warning(self):
+        identity = (1, 0, 0, 0)
+        self.assert_fresh_warning(_oriented(_sample((20, 5, -35)), identity, (40, 2, 6)), True)
+        self.assert_fresh_warning(_oriented(_sample((20, 5, -35)), identity, (41, 2, 6)), None)
+        self.assert_fresh_warning(_oriented(_sample(_AHEAD), identity, (41, 2, 6)), True)
+        self.assert_fresh_warning(_oriented(_sample(_AHEAD), identity, (0, 2, 6)), None)
 
     def test_counted_trailer_and_last_supported_record(self):
         other = (20, 6, -40)

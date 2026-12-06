@@ -4,6 +4,10 @@ All notable changes to this project are documented here and published on the pro
 
 ## [Unreleased]
 
+- The in-game setup panel now compares steering and pedals with the controls ETS2 actually uses. A movement counts when both readings agree in a fresh game frame. Older connectors can still show raw input percentages and let the player skip the check. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
+- Replay five continuous ETS2 camera sequences. The camera missed all 25 frames containing a visible red signal. A proposed phase-change detector also responded to a brake light and indicator, so the app retains the existing camera rules. [Recordings and results](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/blob/Source_Code/docs/front-clear-evaluation.md#continuous-traffic-light-sequences). (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
 - Record a separate 13-frame camera replay across nine ETS2 recordings. The existing camera missed all six visible reds and raised no warnings on seven controls. [Frames and labels](https://github.com/KingsleyHK0323/Euro_Truck_Simulator_2_Auto_Pilot/blob/Source_Code/docs/front-clear-evaluation.md#red-amber-and-green-phase-replay). (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
 
 - Pair optional game signal and traffic warnings with the time the SDK actually reported the truck position. A new telemetry publication cannot refresh an older position. Scene recordings preserve the position time. Older connectors continue to supply camera and vehicle data. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)

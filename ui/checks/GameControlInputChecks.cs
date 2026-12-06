@@ -2,6 +2,7 @@
 // Edited by: OpenAI-Codex_setup_response
 // Edited by: OpenAI-Codex_desktop_review
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Text.Json.Nodes;
 using ETS2AP.Ui;
@@ -153,7 +154,7 @@ internal static class GameControlInputChecks
         Require(UiStatusFreshness.TryGetControlResponseExpiry(endOfClock, ulong.MaxValue, out expires) &&
             expires == ulong.MaxValue, "An inclusive expiry cannot wrap the unsigned clock.");
         foreach (var missing in new string?[] { null, "null", "{}", valid.Replace(",\"brake\":0", ""),
-            valid.Replace("-0.75", "1.01"), valid.Replace("0.5", "-0.1"), valid.Replace("\"brake\":0", "\"brake\":1e999"),
+            valid.Replace("-0.75", "1.01"), valid.Replace("0.5", "-0.1"), valid.Replace("\"brake\":0", "\"brake\":null"),
             valid.Replace("\"990000000\"", "990000000"), valid.Replace("990000000", "0"),
             valid.Replace("990000000", "0990000000"), valid.Replace("990000000", "18446744073709551616"),
             valid.Replace("990000000", "1000000001") })
@@ -164,6 +165,12 @@ internal static class GameControlInputChecks
             Require(legacy.ControlResponse is null && raw == status.ControlInputs && movement.AppliedAxes is null &&
                 movement.Dismissal == GameControlSetupDismissal.Skip,
                 "An omitted or invalid applied observation preserves raw display and cannot qualify movement.");
+        }
+        foreach (string overflow in new[] { "1e999", "-1e999" })
+        {
+            try { Read(valid.Replace("\"brake\":0", "\"brake\":" + overflow)); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("A nonfinite JSON number must reject the entire status envelope.");
         }
         Require(Read(valid, null).ControlResponse is null && Read(valid, "1.2").ControlResponse is null &&
             Read(valid, "1.3", "1.2").ControlResponse is null,

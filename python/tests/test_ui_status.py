@@ -2,6 +2,7 @@
 
 Edited by: OpenAI-Codex_Responsible: Source_Code
 Edited by: OpenAI-Codex_Source_Code
+Edited by: OpenAI-Codex
 """
 
 import inspect
@@ -131,14 +132,78 @@ class UiStatusTests(unittest.TestCase):
         self.assertEqual(stopped.speed_mps, 0.0)
         self.assertIs(stopped.moving_backward, False)
 
-    def input_snapshot(self, pairs, flags=0x70, *, paused=False, pause_known=True, speed_valid=True):
+    def input_snapshot(self, pairs, flags=0x70, *, paused=False, pause_known=True, speed_valid=True,
+                       minor=0, observed_ns=1_000_000_000):
         data = self.navigation_snapshot(75.0, speed_valid=speed_valid)
+        size = (240, 248, 256)[min(minor, 2)]
+        data.extend(bytes(size - len(data)))
+        struct.pack_into("<HI", data, 6, minor, size)
+        if minor >= 2:
+            struct.pack_into("<Q", data, 248, observed_ns)
         validity = struct.unpack_from("<I", data, 12)[0] | flags
         struct.pack_into("<I", data, 12, validity if pause_known else validity & ~1)
         data[32] = int(paused)
         for offset, pair in zip((64, 80, 96), pairs, strict=True):
             struct.pack_into("<dd", data, offset, *pair)
         return parse_snapshot(data, 1_100_000_000)
+
+    def test_setup_reports_raw_and_effective_ratios_from_one_control_sample(self):
+        pairs = ((0.75, -0.5), (1.0, 0.625), (0.25, 0.0))
+        for minor in (0, 1, 2, 7):
+            with self.subTest(minor=minor):
+                sample = self.input_snapshot(pairs, minor=minor, observed_ns=990_000_000)
+                telemetry = status_payload(sample, 3, now_ns=1_100_000_000)["telemetry"]
+                self.assertEqual(telemetry["control_inputs"], {"steering": 0.75, "throttle": 1.0, "brake": 0.25})
+                if minor < 2:
+                    self.assertNotIn("control_response", telemetry)
+                else:
+                    self.assertEqual(telemetry["control_response"],
+                                     {"observed_ns": "990000000", "steering": -0.5, "throttle": 0.625, "brake": 0.0})
+                for version in ("1.0", "1.1", "1.2"):
+                    older = status_payload(sample, 3, version=version, now_ns=1_100_000_000)["telemetry"]
+                    self.assertNotIn("control_response", older)
+                    self.assertNotIn("control_inputs", older)
+
+    def test_setup_response_requires_complete_valid_unpaused_axis_observations(self):
+        pairs = ((0.5, 0.25), (0.75, 0.5), (0.0, 0.0))
+        for opts in (dict(observed_ns=0), dict(observed_ns=1_000_000_001), dict(paused=True),
+                     dict(pause_known=False), dict(flags=0x60), dict(flags=0x50), dict(flags=0x30)):
+            with self.subTest(opts=opts):
+                sample = self.input_snapshot(pairs, minor=2, **opts)
+                self.assertIsNone(sample.control_response)
+                telemetry = status_payload(sample, 0, now_ns=1_100_000_000)["telemetry"]
+                self.assertNotIn("control_response", telemetry)
+                self.assertEqual(telemetry["speed_mps"], 10.0)
+        for axis in range(3):
+            for damaged_pair in ((float("nan"), 0.0), (0.0, float("inf")), (2.0, 0.0), (0.0, -1.1)):
+                with self.subTest(axis=axis, pair=damaged_pair):
+                    changed = list(pairs)
+                    changed[axis] = damaged_pair
+                    sample = self.input_snapshot(changed, minor=2)
+                    self.assertIsNone(sample.control_response)
+                    telemetry = status_payload(sample, 0, now_ns=1_100_000_000)["telemetry"]
+                    self.assertNotIn("control_response", telemetry)
+                    self.assertEqual(sum(v is not None for v in telemetry["control_inputs"].values()), 2)
+
+    def test_setup_response_expires_from_the_oldest_axis_after_session_read(self):
+        pairs = ((0.0, 0.0),) * 3
+        sample = self.input_snapshot(pairs, minor=2, observed_ns=950_000_000)
+        at_limit = status_payload(sample, 0, now_ns=1_200_000_000)["telemetry"]
+        self.assertEqual(at_limit["control_response"]["brake"], 0.0)
+        control = ui_server._StatusControl({}, None, False)
+        control.session = None
+        with mock.patch.object(ui_server.time, "perf_counter_ns", side_effect=(1_200_000_000, 1_200_000_001)):
+            expired = status_payload(sample, 0, control=control)["telemetry"]
+        self.assertNotIn("control_response", expired)
+        self.assertEqual(expired["control_inputs"]["brake"], 0.0)
+        for age, available in ((0.2, True), (0.200000001, False)):
+            telemetry = status_payload(replace(sample, telemetry_age_s=age), 0, now_ns=1_100_000_000)["telemetry"]
+            self.assertEqual("control_response" in telemetry, available)
+        with mock.patch.object(ui_server.time, "perf_counter_ns", side_effect=(1_100_000_000, 1_150_000_001)):
+            telemetry = status_payload(replace(sample, telemetry_age_s=0.15), 0, control=control)["telemetry"]
+            self.assertNotIn("control_response", telemetry)
+        unavailable = self.input_snapshot(pairs, minor=2, speed_valid=False)
+        self.assertNotIn("control_response", status_payload(unavailable, 0, now_ns=1_100_000_000)["telemetry"])
 
     def test_status_reports_game_inputs_independently_of_effective_values(self):
         for steering in (-1.0, -0.25, 0.0, 0.5, 1.0):

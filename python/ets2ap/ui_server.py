@@ -27,7 +27,7 @@ from .driver_control import DEFAULT_TARGET_SPEED_MPS, MIN_LANE_CONFIDENCE, Drive
 from .driver_runtime import DriverAssistRuntime, DriverTick, SignalCaution, red_signal_sources
 from .game_signals import GameSignalReader
 from .game_traffic import GameTrafficReader
-from .telemetry import TelemetryReader, TelemetrySummary, input_ratio
+from .telemetry import ControlResponse, TelemetryReader, TelemetrySummary, input_ratio
 from .perception_protocol import MAX_FRAME_AGE_NS, PerceptionFrame, placement_pairing_deadline
 from .perception import PerceptionReader
 from .ui_protocol import MAX_FRAME, SUPPORTED_VERSIONS, VERSION, frame, message, parse
@@ -539,6 +539,26 @@ def _revalidate_driver_tick(tick: DriverTick, summary: TelemetrySummary | None,
     return tick
 
 
+def _control_response_payload(summary: TelemetrySummary, age_checked_ns: int, now_ns: int) -> dict | None:
+    response = summary.control_response
+    if not isinstance(response, ControlResponse) or type(response.observed_ns) is not int:
+        return None
+    stamp = response.observed_ns
+    snapshot = summary.snapshot_timestamp_ns
+    limit_ns = int(MAX_TELEMETRY_AGE_S * 1_000_000_000)
+    if not 0 < stamp <= snapshot <= now_ns or now_ns - stamp > limit_ns:
+        return None
+    # Include time spent waiting after the service checked the reported snapshot age.
+    other_age_ns = (snapshot - stamp) + (now_ns - age_checked_ns)
+    if summary.telemetry_age_s > (limit_ns - other_age_ns) / 1_000_000_000:
+        return None
+    if (input_ratio(response.steering, -1.0) is None or input_ratio(response.throttle, 0.0) is None or
+            input_ratio(response.brake, 0.0) is None):
+        return None
+    return {"observed_ns": str(stamp), "steering": response.steering,
+            "throttle": response.throttle, "brake": response.brake}
+
+
 def perception_payload(frame: PerceptionFrame | None, now_ns: int,
                        lane_confidence: float | None = None,
                        front_clear: bool | None = None) -> dict:
@@ -725,6 +745,10 @@ def status_payload(summary: TelemetrySummary | None, revision: int,
                 if (type(observed_ns) is int and observed_ns >= current_ns and
                         _telemetry_time_is_fresh(summary, observed_ns)):
                     payload["telemetry"]["control_inputs"] = axes
+                    if all(value is not None for value in axes.values()):
+                        response = _control_response_payload(summary, current_ns, observed_ns)
+                        if response is not None:
+                            payload["telemetry"]["control_response"] = response
     return payload
 
 def serve(trusted_ui_image: str, trusted_control_server_image: str | None = None) -> None:

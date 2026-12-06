@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_native_axes
 // Edited by: OpenAI-Codex_capture_resolution
 #include "ets2ap/telemetry/convert.h"
 #include "ets2ap/telemetry/layout.h"
@@ -56,13 +57,14 @@ void SetAllChannels(TelemetryState& state) {
 } // namespace
 
 ETS2AP_TEST(LayoutMatchesWireContract) {
-    CHECK_EQ(sizeof(TelemetryV1), 248U);
+    CHECK_EQ(sizeof(TelemetryV1), 256U);
     CHECK_EQ(alignof(TelemetryV1), 8U);
     CHECK_EQ(kMagic, 0x50413245U);
     CHECK_EQ(kVersionMajor, 1U);
-    CHECK_EQ(kVersionMinor, 1U);
+    CHECK_EQ(kVersionMinor, 2U);
     CHECK_EQ(kV10StructSize, 240U);
-    CHECK_EQ(kStructSize, 248U);
+    CHECK_EQ(kV11StructSize, 248U);
+    CHECK_EQ(kStructSize, 256U);
     CHECK_EQ(kMappingSize, 4096U);
 #define CHECK_FIELD(field, offset, size) \
     CHECK_EQ(offsetof(TelemetryV1, field), offset); \
@@ -105,6 +107,7 @@ ETS2AP_TEST(LayoutMatchesWireContract) {
     CHECK_FIELD(speed_limit_mps, 224U, 8U);
     CHECK_FIELD(cruise_speed_mps, 232U, 8U);
     CHECK_FIELD(placement_observed_ns, 240U, 8U);
+    CHECK_FIELD(control_axes_observed_ns, 248U, 8U);
 #undef CHECK_FIELD
 }
 
@@ -340,14 +343,15 @@ ETS2AP_TEST(BuildPopulatesHeaderAndZerosReservedFields) {
     const auto snapshot = state.Build(987654321ULL);
     CHECK_EQ(snapshot.magic, 0x50413245U);
     CHECK_EQ(snapshot.version_major, 1U);
-    CHECK_EQ(snapshot.version_minor, 1U);
-    CHECK_EQ(snapshot.struct_size, 248U);
+    CHECK_EQ(snapshot.version_minor, 2U);
+    CHECK_EQ(snapshot.struct_size, 256U);
     CHECK_EQ(snapshot.validity_flags, 0U);
     CHECK_EQ(snapshot.sequence, 0ULL);
     CHECK_EQ(snapshot.timestamp_ns, 987654321ULL);
     CHECK_EQ(snapshot.reserved_0, 0U);
     CHECK_EQ(snapshot.reserved_1, 0U);
     CHECK_EQ(snapshot.placement_observed_ns, 0ULL);
+    CHECK_EQ(snapshot.control_axes_observed_ns, 0ULL);
 }
 
 ETS2AP_TEST(EveryScalarChannelRejectsMissingAndNonfiniteSamples) {

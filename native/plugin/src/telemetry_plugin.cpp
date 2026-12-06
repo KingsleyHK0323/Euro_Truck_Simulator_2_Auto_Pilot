@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_native_axes
 // Edited by: OpenAI-Codex_Source_Code
 // Edited by: OpenAI-Codex_capture_resolution
 #include "ets2ap/plugin/telemetry_plugin.h"
@@ -9,6 +10,7 @@
 #include <eurotrucks2/scssdk_telemetry_eut2.h>
 #include <Windows.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string_view>
 #include <utility>
@@ -18,17 +20,18 @@ namespace {
 using namespace telemetry;
 
 struct ChannelSpec { const char* name; scs_value_type_t type; bool each_frame = false; };
+constexpr std::size_t kFirstControlAxis = 4;
 constexpr std::array<ChannelSpec, 17> kChannels{{
     {SCS_TELEMETRY_TRUCK_CHANNEL_speed, SCS_VALUE_TYPE_float, true},
     {SCS_TELEMETRY_TRUCK_CHANNEL_engine_rpm, SCS_VALUE_TYPE_float},
     {SCS_TELEMETRY_TRUCK_CHANNEL_displayed_gear, SCS_VALUE_TYPE_s32},
     {SCS_TELEMETRY_TRUCK_CHANNEL_engine_gear, SCS_VALUE_TYPE_s32},
-    {SCS_TELEMETRY_TRUCK_CHANNEL_input_steering, SCS_VALUE_TYPE_float},
-    {SCS_TELEMETRY_TRUCK_CHANNEL_effective_steering, SCS_VALUE_TYPE_float},
-    {SCS_TELEMETRY_TRUCK_CHANNEL_input_throttle, SCS_VALUE_TYPE_float},
-    {SCS_TELEMETRY_TRUCK_CHANNEL_effective_throttle, SCS_VALUE_TYPE_float},
-    {SCS_TELEMETRY_TRUCK_CHANNEL_input_brake, SCS_VALUE_TYPE_float},
-    {SCS_TELEMETRY_TRUCK_CHANNEL_effective_brake, SCS_VALUE_TYPE_float},
+    {SCS_TELEMETRY_TRUCK_CHANNEL_input_steering, SCS_VALUE_TYPE_float, true},
+    {SCS_TELEMETRY_TRUCK_CHANNEL_effective_steering, SCS_VALUE_TYPE_float, true},
+    {SCS_TELEMETRY_TRUCK_CHANNEL_input_throttle, SCS_VALUE_TYPE_float, true},
+    {SCS_TELEMETRY_TRUCK_CHANNEL_effective_throttle, SCS_VALUE_TYPE_float, true},
+    {SCS_TELEMETRY_TRUCK_CHANNEL_input_brake, SCS_VALUE_TYPE_float, true},
+    {SCS_TELEMETRY_TRUCK_CHANNEL_effective_brake, SCS_VALUE_TYPE_float, true},
     {SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, SCS_VALUE_TYPE_dplacement, true},
     {SCS_TELEMETRY_TRUCK_CHANNEL_local_linear_velocity, SCS_VALUE_TYPE_fvector},
     {SCS_TELEMETRY_TRUCK_CHANNEL_local_angular_velocity, SCS_VALUE_TYPE_fvector},
@@ -99,7 +102,8 @@ scs_result_t TelemetryPlugin::Init(const scs_telemetry_init_params_v100_t* param
     options_ = std::move(options);
     if (!options_.now_ns) options_.now_ns = QpcNowNs;
     state_.Reset();
-    placement_observed_ns_ = placement_clock_floor_ns_ = 0;
+    placement_observed_ns_ = observation_clock_floor_ns_ = 0;
+    collecting_control_axes_ = false;
     mapping_ = std::make_unique<TelemetryMapping>(options_.mapping_names);
     const auto created = mapping_->Create();
     if (!created) {
@@ -109,9 +113,9 @@ scs_result_t TelemetryPlugin::Init(const scs_telemetry_init_params_v100_t* param
         return SCS_RESULT_generic_error;
     }
 
-    constexpr std::array<scs_event_t, 4> events{{
+    constexpr std::array<scs_event_t, 5> events{{
         SCS_TELEMETRY_EVENT_paused, SCS_TELEMETRY_EVENT_started,
-        SCS_TELEMETRY_EVENT_frame_end, SCS_TELEMETRY_EVENT_configuration}};
+        SCS_TELEMETRY_EVENT_frame_start, SCS_TELEMETRY_EVENT_frame_end, SCS_TELEMETRY_EVENT_configuration}};
     if (!params->register_for_event || !params->register_for_channel) {
         Log(SCS_LOG_TYPE_error, "Telemetry SDK registration unavailable");
         Shutdown();
@@ -142,13 +146,18 @@ std::uint64_t TelemetryPlugin::ReadChannelClock() const noexcept {
     catch (...) { return 0; }
 }
 
-bool TelemetryPlugin::AcceptPlacementClock(std::uint64_t timestamp_ns) noexcept {
-    if (!timestamp_ns || timestamp_ns < placement_clock_floor_ns_) return false;
-    placement_clock_floor_ns_ = timestamp_ns;
+bool TelemetryPlugin::AcceptObservationClock(std::uint64_t timestamp_ns) noexcept {
+    if (!timestamp_ns || timestamp_ns < observation_clock_floor_ns_) {
+        collecting_control_axes_ = false;
+        placement_observed_ns_ = 0;
+        return false;
+    }
+    observation_clock_floor_ns_ = timestamp_ns;
     return true;
 }
 
-void TelemetryPlugin::Publish() {
+void TelemetryPlugin::Publish(bool frame_end) {
+    const bool completed_frame = std::exchange(collecting_control_axes_, false) && frame_end;
     if (!mapping_) return;
     const auto timestamp = options_.now_ns();
     if (!timestamp || *timestamp == 0) {
@@ -159,9 +168,16 @@ void TelemetryPlugin::Publish() {
         return;
     }
     auto sample = state_.Build(*timestamp);
-    if (!AcceptPlacementClock(*timestamp) || sample.paused != 0)
+    const bool clock_valid = AcceptObservationClock(*timestamp);
+    if (!clock_valid || sample.paused != 0)
         placement_observed_ns_ = 0;
     sample.placement_observed_ns = placement_observed_ns_;
+    if (completed_frame && clock_valid && sample.paused == 0 &&
+        (sample.validity_flags & kControlAxesValidityMask) == kControlAxesValidityMask) {
+        // A missing SDK callback leaves a zero, even if the cached axis value is valid.
+        sample.control_axes_observed_ns = *std::min_element(control_axis_observations_.begin(),
+                                                           control_axis_observations_.end());
+    }
     if (!mapping_->Publish(sample)) {
         { const std::lock_guard lock(control_mutex_); published_ = {}; }
         placement_observed_ns_ = 0;
@@ -174,7 +190,7 @@ void TelemetryPlugin::Publish() {
     };
     const std::lock_guard lock(control_mutex_);
     published_ = {};
-    if (sample.timestamp_ns < published_timestamp_ns_) {
+    if (!clock_valid || sample.timestamp_ns < published_timestamp_ns_) {
         speed_observed_ns_ = 0;
         return;
     }
@@ -204,6 +220,7 @@ TelemetryControlSnapshot TelemetryPlugin::ControlSnapshot(std::uint64_t now_ns) 
 
 void TelemetryPlugin::InvalidateTruck() {
     truck_.reset();
+    collecting_control_axes_ = false;
     placement_observed_ns_ = 0;
     speed_observed_ns_ = 0;
     {
@@ -220,7 +237,11 @@ void TelemetryPlugin::HandleEvent(scs_event_t event, const void* info) {
         placement_observed_ns_ = speed_observed_ns_ = 0; state_.SetPaused(true); Publish(); break;
     case SCS_TELEMETRY_EVENT_started:
         placement_observed_ns_ = 0; state_.SetPaused(false); Publish(); break;
-    case SCS_TELEMETRY_EVENT_frame_end: Publish(); break;
+    case SCS_TELEMETRY_EVENT_frame_start:
+        control_axis_observations_.fill(0);
+        collecting_control_axes_ = true;
+        break;
+    case SCS_TELEMETRY_EVENT_frame_end: Publish(true); break;
     case SCS_TELEMETRY_EVENT_configuration: {
         placement_observed_ns_ = 0;
         const auto* config = static_cast<const scs_telemetry_configuration_t*>(info);
@@ -253,7 +274,7 @@ void TelemetryPlugin::HandleChannel(std::size_t index, const scs_value_t* value)
     case 0:
         state_.SetSpeed(f);
         speed_observed_ns_ = f ? ReadChannelClock() : 0;
-        if (f && !AcceptPlacementClock(speed_observed_ns_)) placement_observed_ns_ = 0;
+        if (f && !AcceptObservationClock(speed_observed_ns_)) speed_observed_ns_ = 0;
         break;
     case 1: state_.SetEngineRpm(f); break;
     case 2: state_.SetDisplayedGear(i); break;
@@ -271,7 +292,7 @@ void TelemetryPlugin::HandleChannel(std::size_t index, const scs_value_t* value)
         placement_observed_ns_ = 0;
         if (state_.SetWorldPlacement(value ? &converted : nullptr)) {
             const auto observed = ReadChannelClock();
-            if (AcceptPlacementClock(observed)) placement_observed_ns_ = observed;
+            if (AcceptObservationClock(observed)) placement_observed_ns_ = observed;
         }
         break;
     }
@@ -287,6 +308,12 @@ void TelemetryPlugin::HandleChannel(std::size_t index, const scs_value_t* value)
     case 15: state_.SetNavigationSpeedLimit(f); break;
     case 16: state_.SetCruiseControl(f); break;
     default: break;
+    }
+    if (collecting_control_axes_ && index >= kFirstControlAxis &&
+        index < kFirstControlAxis + control_axis_observations_.size()) {
+        const auto observed = f ? ReadChannelClock() : 0;
+        control_axis_observations_[index - kFirstControlAxis] =
+            f && AcceptObservationClock(observed) ? observed : 0;
     }
 }
 

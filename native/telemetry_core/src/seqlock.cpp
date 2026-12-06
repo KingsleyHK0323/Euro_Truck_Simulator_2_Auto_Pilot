@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_native_axes
 // Edited by: OpenAI-Codex_capture_resolution
 #include <ets2ap/telemetry/seqlock.h>
 #include <atomic>
@@ -11,6 +12,7 @@ namespace ets2ap::telemetry {
 namespace {
 constexpr std::size_t kWords = kStructSize / sizeof(std::uint64_t);
 constexpr std::size_t kV10Words = kV10StructSize / sizeof(std::uint64_t);
+constexpr std::size_t kV11Words = kV11StructSize / sizeof(std::uint64_t);
 constexpr std::size_t kSequenceWord = offsetof(TelemetryV1, sequence) / sizeof(std::uint64_t);
 bool Aligned(const void* value) noexcept {
     return value && (reinterpret_cast<std::uintptr_t>(value) % alignof(std::uint64_t) == 0);
@@ -26,6 +28,9 @@ bool InRange(double value, double min, double max) noexcept {
     return std::isfinite(value) && value >= min && value <= max;
 }
 bool NonNegative(double value) noexcept { return std::isfinite(value) && value >= 0; }
+bool ValidAxisPair(double input, double effective, double lower) noexcept {
+    return InRange(input, lower, 1) && InRange(effective, lower, 1);
+}
 bool Finite(double value) noexcept { return std::isfinite(value); }
 bool ValidPlacement(const TelemetryV1& value) noexcept {
     return Finite(value.world_x_m) && Finite(value.world_y_m) && Finite(value.world_z_m) &&
@@ -34,7 +39,8 @@ bool ValidPlacement(const TelemetryV1& value) noexcept {
         InRange(value.roll_rad, -std::numbers::pi, std::numbers::pi);
 }
 constexpr std::uint32_t MinimumSize(std::uint16_t minor) noexcept {
-    return minor == 0 ? kV10StructSize : kStructSize;
+    if (minor == 0) return kV10StructSize;
+    return minor == 1 ? kV11StructSize : kStructSize;
 }
 } // namespace
 
@@ -46,7 +52,7 @@ bool SeqlockWriter::IsValid() const noexcept {
 }
 
 bool SeqlockWriter::Publish(const TelemetryV1& value) noexcept {
-    const std::size_t words_to_write = value.version_minor == 0 ? kV10Words : kWords;
+    const std::size_t words_to_write = MinimumSize(value.version_minor) / sizeof(std::uint64_t);
     if (!IsValid() || words_to_write * sizeof(std::uint64_t) > length_ || value.struct_size > length_) return false;
     auto* words = reinterpret_cast<std::uint64_t*>(base_);
     const auto prior = Load(&words[kSequenceWord], std::memory_order_relaxed);
@@ -109,9 +115,12 @@ ReadStatus TryReadSnapshot(const void* base, std::size_t mapped_len,
         }
         TelemetryV1 candidate{};
         std::memcpy(&candidate, copy, kV10StructSize);
-        if (candidate.magic == kMagic && candidate.version_major == kVersionMajor && candidate.version_minor >= 1 &&
-                candidate.struct_size >= kStructSize && candidate.struct_size <= mapped_len) {
-            candidate.placement_observed_ns = Load(&words[kV10Words], std::memory_order_relaxed);
+        if (candidate.magic == kMagic && candidate.version_major == kVersionMajor &&
+                candidate.struct_size >= MinimumSize(candidate.version_minor) && candidate.struct_size <= mapped_len) {
+            if (candidate.version_minor >= 1)
+                candidate.placement_observed_ns = Load(&words[kV10Words], std::memory_order_relaxed);
+            if (candidate.version_minor >= 2)
+                candidate.control_axes_observed_ns = Load(&words[kV11Words], std::memory_order_relaxed);
         }
         std::atomic_thread_fence(std::memory_order_acquire);
         const auto second = Load(&words[kSequenceWord], std::memory_order_acquire);
@@ -128,6 +137,13 @@ ReadStatus TryReadSnapshot(const void* base, std::size_t mapped_len,
                 !ValidPlacement(candidate))
                 candidate.placement_observed_ns = 0;
         }
+        if (candidate.control_axes_observed_ns != 0 &&
+            ((candidate.validity_flags & kControlAxesValidityMask) != kControlAxesValidityMask ||
+             candidate.paused != 0 || candidate.control_axes_observed_ns > candidate.timestamp_ns ||
+             !ValidAxisPair(candidate.steering_input, candidate.steering_effective, -1) ||
+             !ValidAxisPair(candidate.throttle_input, candidate.throttle_effective, 0) ||
+             !ValidAxisPair(candidate.brake_input, candidate.brake_effective, 0)))
+            candidate.control_axes_observed_ns = 0;
         *out = candidate;
         return ReadStatus::Ok;
     }
@@ -148,9 +164,9 @@ ValidationError ValidateSnapshot(const TelemetryV1& v,
     const auto has = [&v](unsigned bit) { return (v.validity_flags & (1U << bit)) != 0; };
     if ((has(0) && v.paused > 1) || (has(1) && (v.moving_backward > 1 || !NonNegative(v.speed_mps))) ||
         (has(2) && !NonNegative(v.engine_speed_rad_s)) ||
-        (has(4) && (!InRange(v.steering_input, -1, 1) || !InRange(v.steering_effective, -1, 1))) ||
-        (has(5) && (!InRange(v.throttle_input, 0, 1) || !InRange(v.throttle_effective, 0, 1))) ||
-        (has(6) && (!InRange(v.brake_input, 0, 1) || !InRange(v.brake_effective, 0, 1))) ||
+        (has(4) && !ValidAxisPair(v.steering_input, v.steering_effective, -1)) ||
+        (has(5) && !ValidAxisPair(v.throttle_input, v.throttle_effective, 0)) ||
+        (has(6) && !ValidAxisPair(v.brake_input, v.brake_effective, 0)) ||
         (has(7) && !ValidPlacement(v)) ||
         (has(8) && (!Finite(v.linear_velocity_local_x_mps) || !Finite(v.linear_velocity_local_y_mps) ||
                     !Finite(v.linear_velocity_local_z_mps))) ||

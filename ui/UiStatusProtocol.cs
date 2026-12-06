@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_guard_review
+// Edited by: OpenAI-Codex_setup_response
 // Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex_desktop_review
@@ -19,6 +20,7 @@ internal sealed record UiStatus(string State, string? ErrorCode, long Revision,
     // Edited by: OpenAI-Codex_resume_ui
     internal ulong? TelemetrySnapshotTimestampNs { get; init; }
     internal GameControlInputs? ControlInputs { get; init; }
+    internal GameControlResponse? ControlResponse { get; init; }
     internal UiStatusEventIdentity? EventIdentity { get; init; }
     internal string? MessageVersion { get; init; }
     internal string? NegotiatedVersion { get; init; }
@@ -37,7 +39,11 @@ internal sealed record PerceptionStatus(bool FrameValid, double? FrameAgeS,
 }
 
 internal sealed record NativeControlStatus(string Connection, string? State, string? Reason);
-internal sealed record GameControlInputs(double? Steering, double? Throttle, double? Brake);
+internal sealed record GameControlInputs(double? Steering, double? Throttle, double? Brake)
+{
+    internal bool IsComplete => Steering is >= -1 and <= 1 && Throttle is >= 0 and <= 1 && Brake is >= 0 and <= 1;
+}
+internal sealed record GameControlResponse(ulong ObservedNs, GameControlInputs Axes);
 internal readonly record struct UiStatusEventIdentity(long Epoch, long Generation, long Sequence)
 {
     internal static bool Matches([NotNullWhen(true)] UiStatus? status, long epoch, long generation, long sequence) =>
@@ -202,16 +208,29 @@ internal static class UiStatusProtocol
             navigationTimestamp) { TelemetrySnapshotTimestampNs = telemetryTimestamp,
                 ControlInputs = negotiatedVersion == "1.3" && messageVersion == "1.3"
                     ? OptionalGameControlInputs(telemetry) : null,
+                ControlResponse = negotiatedVersion == "1.3" && messageVersion == "1.3"
+                    ? OptionalGameControlResponse(telemetry, telemetryTimestamp) : null,
                 MessageVersion = messageVersion, NegotiatedVersion = negotiatedVersion };
+    }
+
+    private static GameControlResponse? OptionalGameControlResponse(JsonElement telemetry, ulong? snapshot)
+    {
+        if (snapshot is not ulong source || !telemetry.TryGetProperty("control_response", out JsonElement response) ||
+            response.ValueKind != JsonValueKind.Object || OptionalTimestamp(response, "observed_ns") is not ulong observed ||
+            observed > source || ReadGameControlAxes(response) is not { IsComplete: true } axes) return null;
+        return new GameControlResponse(observed, axes);
     }
 
     private static GameControlInputs? OptionalGameControlInputs(JsonElement telemetry)
     {
         if (!telemetry.TryGetProperty("control_inputs", out JsonElement inputs) ||
             inputs.ValueKind != JsonValueKind.Object) return null;
-        return new GameControlInputs(InputRatio(inputs, "steering", -1),
-            InputRatio(inputs, "throttle", 0), InputRatio(inputs, "brake", 0));
+        return ReadGameControlAxes(inputs);
     }
+
+    private static GameControlInputs ReadGameControlAxes(JsonElement inputs) =>
+        new(InputRatio(inputs, "steering", -1),
+            InputRatio(inputs, "throttle", 0), InputRatio(inputs, "brake", 0));
 
     private static double? InputRatio(JsonElement inputs, string name, double minimum)
     {
@@ -424,6 +443,25 @@ internal static class UiStatusFreshness
 
     internal static bool HasFreshTelemetrySample(UiStatus status, ulong nowNs) =>
         IsSampleFresh(status.TelemetrySnapshotTimestampNs, status.AgeS, status.TimestampNs, nowNs, MaximumTelemetryAgeNs);
+
+    internal static bool TryGetControlResponseExpiry(UiStatus status, ulong nowNs, out ulong expiresNs)
+    {
+        expiresNs = 0;
+        if (status is not { MessageVersion: "1.3", NegotiatedVersion: "1.3",
+                AgeS: double age, TelemetrySnapshotTimestampNs: ulong snapshot,
+                ControlResponse: { ObservedNs: > 0, Axes.IsComplete: true } response } || response.ObservedNs > snapshot)
+            return false;
+        ulong beforeSnapshot = snapshot - response.ObservedNs;
+        if (beforeSnapshot > MaximumTelemetryAgeNs) return false;
+        ulong budget = MaximumTelemetryAgeNs - beforeSnapshot;
+        if (!IsSampleFresh(snapshot, age, status.TimestampNs, nowNs, budget)) return false;
+        // Round reported age up using the same inclusive seconds threshold as IsSampleFresh.
+        ulong reportedAgeNs = (ulong)(age * 1_000_000_000.0);
+        if (age > reportedAgeNs / 1_000_000_000.0) ++reportedAgeNs;
+        ulong used = Math.Max(nowNs - snapshot, (nowNs - status.TimestampNs) + reportedAgeNs);
+        expiresNs = nowNs + Math.Min(ulong.MaxValue - nowNs, budget - used);
+        return true;
+    }
 
     internal static bool HasFreshObservation(UiStatus? status, ulong nowNs) =>
         status is { HasAgreedVersion: true, Perception: { } frame } &&

@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_setup_response
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
 using ETS2AP.Ui;
@@ -11,6 +12,7 @@ internal static class GameControlMovementProgressChecks
 
     internal static void Run()
     {
+        CheckAppliedMovements();
         var normal = new Scenario();
         Require(normal.Progress.Dismissal == GameControlSetupDismissal.Skip,
             "A connected player without a movement sample can skip.");
@@ -71,6 +73,8 @@ internal static class GameControlMovementProgressChecks
         VerifyDoneRevoked((s, _) => s.Next(new GameControlInputs(0, null, 0)));
         VerifyDoneRevoked((s, last) => s.Deliver(last with { Control = new("disconnected", null, null) }, s.Now));
         VerifyDoneRevoked((s, last) => s.Deliver(last with { Perception = null }, s.Now));
+        VerifyDoneRevoked((s, last) => s.Deliver(last with { ControlResponse = null }, s.Now));
+        VerifyDoneRevoked((s, last) => s.Deliver(last with { NegotiatedVersion = "1.2" }, s.Now));
         VerifyDoneRevoked((s, last) => s.Deliver(last with {
             Perception = last.Perception! with { FrameValid = false, GameFocused = false } }, s.Now));
         VerifyDoneRevoked((s, last) =>
@@ -225,6 +229,94 @@ internal static class GameControlMovementProgressChecks
             "The status must match the current epoch, generation and event sequence exactly.");
     }
 
+    private static void CheckAppliedMovements()
+    {
+        var stuck = new Scenario();
+        var reversed = new Scenario();
+        var gas = new GameControlInputs(0, 0.6, 0);
+        var brake = new GameControlInputs(0, 0, 0.6);
+        foreach (var raw in new[] { Neutral, Left, Neutral, Right, Neutral, gas, Neutral, brake, Neutral })
+        {
+            stuck.Next(raw, Neutral);
+            reversed.Next(raw, new GameControlInputs(-raw.Steering, raw.Brake, raw.Throttle));
+        }
+        foreach (var check in new[] { stuck, reversed })
+            Require(check.Progress.NeutralCaptured && !check.Progress.SteeringLeft &&
+                !check.Progress.ThrottlePressed && !check.Progress.BrakePressed &&
+                check.Progress.Dismissal == GameControlSetupDismissal.Skip,
+                "A complete raw script cannot certify a stationary or reversed response.");
+
+        var lag = new Scenario();
+        lag.Next(Left, Right);
+        Require(!lag.Progress.NeutralCaptured, "Opposite steering does not average to neutral.");
+        lag.Next(Neutral);
+        lag.Next(Left, Neutral);
+        Require(!lag.Progress.SteeringLeft, "Steering waits for both readings in the requested direction.");
+        lag.Next(Left);
+        lag.Next(Neutral, Left);
+        Require(lag.Progress.SteeringLeft && !lag.Progress.SteeringLeftReturned,
+            "A delayed steering return cannot use the raw center alone.");
+        lag.Next(Neutral);
+        lag.Next(gas, Neutral);
+        Require(lag.Progress.SteeringLeftReturned && !lag.Progress.ThrottlePressed,
+            "A delayed throttle must reach the press threshold.");
+        lag.Next(gas);
+        lag.Next(Neutral, gas);
+        Require(!lag.Progress.ThrottleReleased, "A held applied throttle cannot count as released.");
+        lag.Next(Neutral);
+        Require(lag.Progress.ThrottleReleased, "Releasing both readings completes the throttle check.");
+
+        var replay = new Scenario();
+        UiStatus baseline = replay.Next(Neutral);
+        ulong observed = baseline.ControlResponse!.ObservedNs;
+        ulong later = replay.Source + 10_000_000;
+        UiStatus sameObservation = replay.Report(later, ++replay.Sequence, Left) with {
+            ControlResponse = new(observed, Left) };
+        replay.Deliver(sameObservation, later);
+        Require(replay.Progress.AppliedAxes is null && !replay.Progress.SteeringLeft,
+            "Refreshing the snapshot cannot legitimize different axes at the same observation time.");
+        replay.Deliver(replay.Report(later + 1, ++replay.Sequence, Neutral) with {
+            ControlResponse = new(observed, Neutral) }, later + 1);
+        Require(!replay.Progress.NeutralCaptured, "A replay cannot restart an invalidated movement check.");
+        replay.Next(Neutral);
+        replay.Deliver(replay.Report(later + 30_000_000, ++replay.Sequence, Left) with {
+            ControlResponse = new(observed - 1, Left) }, later + 30_000_000);
+        Require(replay.Progress.AppliedAxes is null, "A regressing observation time clears the applied line.");
+
+        var freshness = new Scenario();
+        ulong snapshot = freshness.Now + 250_000_000;
+        UiStatus boundary = freshness.Report(snapshot, 1, Neutral) with {
+            ControlResponse = new(freshness.Now, Neutral) };
+        freshness.Deliver(boundary, snapshot);
+        Require(freshness.Progress.NeutralCaptured, "An observation exactly 250 ms old qualifies.");
+        freshness.Deliver(boundary, snapshot + 1);
+        Require(freshness.Progress.AppliedAxes is null, "A new overall snapshot cannot extend the observed axes' lifetime.");
+
+        var ageChange = new Scenario();
+        ulong original = ageChange.Now;
+        ageChange.Deliver(ageChange.Report(original, 1, Neutral) with { AgeS = 0.24 }, original);
+        UiStatus optimistic = ageChange.Report(original + 5_000_000, 2, Neutral) with {
+            ControlResponse = new(original, Neutral) };
+        ageChange.Deliver(optimistic, original + 10_000_000);
+        Require(ageChange.Progress.NeutralCaptured, "The first response's conservative deadline is inclusive.");
+        ageChange.Deliver(optimistic, original + 10_000_001);
+        Require(ageChange.Progress.AppliedAxes is null, "A later lower age cannot extend the same observation.");
+
+        var timeOrder = new Scenario();
+        ulong start = timeOrder.Now;
+        timeOrder.Deliver(timeOrder.Report(start, 1, Neutral) with { TimestampNs = start + 40_000_000 }, start + 40_000_000);
+        timeOrder.Deliver(timeOrder.Report(start + 10_000_000, 2, Left) with { TimestampNs = start + 20_000_000 }, start + 40_000_000);
+        Require(!timeOrder.Progress.SteeringLeft && timeOrder.Progress.AppliedAxes is null,
+            "An older message timestamp cannot advance newer event and observation counters.");
+
+        var prompt = new GameControlSetupPrompt();
+        prompt.ObserveGame(100);
+        Require(prompt.TryStart(100, 1, observed) && !prompt.HasPostStartMovementReadings(sameObservation, later),
+            "A pre-existing axis observation cannot count even when the snapshot and image arrived after setup began.");
+        Require(prompt.HasPostStartMovementReadings(sameObservation with { ControlResponse = new(observed + 1, Left) }, later),
+            "A strictly post-start response, snapshot and image can supply movement evidence.");
+    }
+
     private sealed class Scenario
     {
         internal readonly GameControlMovementProgress Progress = new();
@@ -233,16 +325,17 @@ internal static class GameControlMovementProgressChecks
         internal ulong Source = 1_000_000_000UL, Now = 1_000_000_000UL;
         internal long Sequence;
 
-        internal UiStatus Next(GameControlInputs inputs)
+        internal UiStatus Next(GameControlInputs inputs, GameControlInputs? applied = null)
         {
             ulong source = Math.Max(Source + 10_000_000UL, Now + 1);
-            UiStatus status = Report(source, ++Sequence, inputs);
+            UiStatus status = Report(source, ++Sequence, inputs, applied: applied);
             Deliver(status, source);
             return status;
         }
 
-        internal UiStatus Report(ulong source, long sequence, GameControlInputs? inputs, long? generation = null) =>
-            UiPipeClient.BindStatusToEvent(Raw(source, inputs), Session.Epoch, generation ?? Session.Generation, sequence);
+        internal UiStatus Report(ulong source, long sequence, GameControlInputs? inputs, long? generation = null,
+            GameControlInputs? applied = null) =>
+            UiPipeClient.BindStatusToEvent(Raw(source, inputs, applied), Session.Epoch, generation ?? Session.Generation, sequence);
 
         internal void Deliver(UiStatus status, ulong now)
         {
@@ -255,14 +348,15 @@ internal static class GameControlMovementProgressChecks
             Now = Math.Max(Now, now);
         }
 
-        internal static UiStatus Raw(ulong source, GameControlInputs? inputs) =>
+        internal static UiStatus Raw(ulong source, GameControlInputs? inputs, GameControlInputs? applied = null) =>
             new("ready", null, 1, 0, 0, 0, 0,
                 new PerceptionStatus(true, 0, true, false, false, null, null) { ObservationTimestampNs = source },
                 new NativeControlStatus("connected", "disengaged", null),
                 source, null, null)
             {
                 MessageVersion = "1.3", NegotiatedVersion = "1.3",
-                TelemetrySnapshotTimestampNs = source, ControlInputs = inputs
+                TelemetrySnapshotTimestampNs = source, ControlInputs = inputs,
+                ControlResponse = (applied ?? inputs) is { } axes ? new(source, axes) : null
             };
     }
 

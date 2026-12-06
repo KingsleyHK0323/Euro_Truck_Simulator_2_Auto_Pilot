@@ -23,7 +23,7 @@ from ets2ap.driver_control import DriverCommand
 from ets2ap.driver_runtime import DriverAssistRuntime, DriverTick
 from ets2ap.lane_perception import LaneEstimate
 from ets2ap.perception_protocol import FrameFlags, PerceptionFrame, PIXEL_BYTES
-from ets2ap.telemetry import TelemetrySummary
+from ets2ap.telemetry import ControlResponse, TelemetrySummary
 
 
 BASE_NS = 1_000_000_000
@@ -95,7 +95,8 @@ class StatusPerceptionFreshnessTests(unittest.TestCase):
                 perception = ui_server._StatusPerception({}, source, None, None)
                 control = ui_server._StatusControl({}, ControlStatus(1, sent, ControlState.DISENGAGED,
                     ControlReason.NONE, 0, 0, 0), True)
-                telemetry = replace(self.telemetry(sent), steering_input=0.0, throttle_input=0.0, brake_input=0.0)
+                telemetry = replace(self.telemetry(sent), steering_input=0.0, throttle_input=0.0, brake_input=0.0,
+                                    control_response=ControlResponse(sent - 10 * MS, 0.0, 0.0, 0.0))
                 payload = ui_server.status_payload(telemetry, 0, perception, control, now_ns=sent)
                 packet = ui_protocol.frame(ui_protocol.message("status", "p-3", payload))
                 self.assertEqual(ui_protocol.parse(packet[4:]), expected[name])

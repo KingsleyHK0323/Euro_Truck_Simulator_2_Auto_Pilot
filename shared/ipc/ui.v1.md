@@ -69,6 +69,8 @@ UI v1.3 may include `status.telemetry.control_inputs` for connector setup. When 
 
 The producer rechecks the original telemetry snapshot timestamp when creating each status. Report inputs only from available telemetry with known unpaused state and snapshot age at most 250 ms. The receiver rechecks `telemetry_snapshot_timestamp_ns` at display time. If all inputs are unavailable the object may be omitted or null. Versions 1.0–1.2 omit the member; existing v1.3 peers may ignore it. The ratios can include injected input and establish neither physical-device identity nor driving authorization. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex_Source_Code)
 
+For the setup movement check, UI v1.3 can also carry `status.telemetry.control_response` alongside three valid raw `control_inputs`. It contains numeric `steering` (−1 to 1, positive left), `throttle` and `brake` (0 to 1) from the corresponding ETS2 `truck.effective.*` channels. Its `observed_ns` is a positive decimal uint64 string from telemetry v1.2. It dates the oldest of the six raw and effective samples in one unpaused game frame. Receivers require `observed_ns <= telemetry_snapshot_timestamp_ns` and recheck both the reported age and the observation time at use. The 250 ms limit includes time spent before publication and in transit. When an effective sample cannot be verified, the service omits `control_response`. Older v1.3 peers can still exchange the raw readings. Versions 1.0–1.2 omit both setup members. (Edited by: OpenAI-Codex)
+
 ## State and error mapping
 
 Python uses [native/input status packets](control.v1.md#status-packet-nativeinput-to-python) as the source of native state. It does not infer manual takeover from SDK `truck.input.*` alone.

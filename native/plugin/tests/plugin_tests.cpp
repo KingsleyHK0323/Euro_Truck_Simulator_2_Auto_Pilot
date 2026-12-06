@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_native_axes
 // Edited by: OpenAI-Codex_Source_Code
 // Edited by: OpenAI-Codex_capture_resolution
 #include "ets2ap/plugin/telemetry_plugin.h"
@@ -12,6 +13,7 @@
 #include <eurotrucks2/scssdk_telemetry_eut2.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -27,6 +29,11 @@ using ets2ap::plugin::InputPlugin;
 using ets2ap::plugin::InputPluginOptions;
 using ets2ap::plugin::PluginOptions;
 using ets2ap::plugin::TelemetryPlugin;
+
+constexpr std::array<const char*, 6> kControlAxisChannels{{
+    SCS_TELEMETRY_TRUCK_CHANNEL_input_steering, SCS_TELEMETRY_TRUCK_CHANNEL_effective_steering,
+    SCS_TELEMETRY_TRUCK_CHANNEL_input_throttle, SCS_TELEMETRY_TRUCK_CHANNEL_effective_throttle,
+    SCS_TELEMETRY_TRUCK_CHANNEL_input_brake, SCS_TELEMETRY_TRUCK_CHANNEL_effective_brake}};
 
 struct EventRegistration {
   scs_event_t event;
@@ -208,15 +215,15 @@ ETS2AP_TEST(InitAcceptsEts2RejectsAtsAndUnsupportedSdkVersion) {
            reinterpret_cast<const scs_telemetry_init_params_t*>(ats.params())), SCS_RESULT_unsupported);
 }
 
-ETS2AP_TEST(RegistersExactlyFourEventsAndSeventeenTypedChannels) {
+ETS2AP_TEST(RegistersExactlyFiveEventsAndSeventeenTypedChannels) {
   const auto names = UniqueNames();
   FakeSdk sdk;
   TelemetryPlugin plugin;
   CHECK_EQ(plugin.Init(sdk.params(), Options(names)), SCS_RESULT_ok);
-  CHECK_EQ(sdk.events.size(), std::size_t{4});
-  const std::array<scs_event_t, 4> expected_events = {
+  CHECK_EQ(sdk.events.size(), std::size_t{5});
+  const std::array<scs_event_t, 5> expected_events = {
       SCS_TELEMETRY_EVENT_paused, SCS_TELEMETRY_EVENT_started,
-      SCS_TELEMETRY_EVENT_frame_end, SCS_TELEMETRY_EVENT_configuration};
+      SCS_TELEMETRY_EVENT_frame_start, SCS_TELEMETRY_EVENT_frame_end, SCS_TELEMETRY_EVENT_configuration};
   for (auto event : expected_events) {
     std::size_t count = 0;
     for (const auto& item : sdk.events) if (item.event == event) ++count;
@@ -244,7 +251,9 @@ ETS2AP_TEST(RegistersExactlyFourEventsAndSeventeenTypedChannels) {
   for (const auto& [name, type] : expected_channels) CHECK(sdk.HasChannel(name, type));
   for (const auto& item : sdk.channels) {
     CHECK_EQ(item.index, SCS_U32_NIL);
-    const bool each_frame = item.name == SCS_TELEMETRY_TRUCK_CHANNEL_speed ||
+    const bool is_axis = std::find(kControlAxisChannels.begin(), kControlAxisChannels.end(), item.name) !=
+                         kControlAxisChannels.end();
+    const bool each_frame = is_axis || item.name == SCS_TELEMETRY_TRUCK_CHANNEL_speed ||
                             item.name == SCS_TELEMETRY_TRUCK_CHANNEL_world_placement;
     const auto expected_flags = SCS_TELEMETRY_CHANNEL_FLAG_no_value |
         (each_frame ? SCS_TELEMETRY_CHANNEL_FLAG_each_frame : 0U);
@@ -424,6 +433,157 @@ ETS2AP_TEST(ConfigurationEventClearsAllValidity) {
   CHECK_EQ(after.validity_flags, 0u);
   CHECK_EQ(after.speed_mps, 0.0);
   CHECK_EQ(after.paused, std::uint8_t{0});
+  plugin.Shutdown();
+}
+
+ETS2AP_TEST(ControlAxisTimeRequiresAllSixCallbacksInOneDrivingFrame) {
+  const auto names = UniqueNames();
+  FakeSdk sdk;
+  TelemetryPlugin plugin;
+  auto options = Options(names);
+  std::uint64_t now = 100;
+  options.now_ns = [&] { return std::optional{now}; };
+  CHECK_EQ(plugin.Init(sdk.params(), std::move(options)), SCS_RESULT_ok);
+  scs_telemetry_frame_start_t frame{};
+  const auto begin = [&] { sdk.Emit(SCS_TELEMETRY_EVENT_frame_start, &frame); };
+  const auto report = [&](std::size_t skip = kControlAxisChannels.size()) {
+    const auto value = FloatValue(0.25f);
+    for (std::size_t i = 0; i < kControlAxisChannels.size(); ++i) {
+      if (i == skip) continue;
+      ++now;
+      sdk.Emit(kControlAxisChannels[i], &value);
+    }
+  };
+  const auto finish = [&] {
+    ++now;
+    sdk.Emit(SCS_TELEMETRY_EVENT_frame_end);
+    return Snapshot(names);
+  };
+  begin();
+  report();
+  CHECK_EQ(finish().control_axes_observed_ns, 0ULL); // Pause state is unknown.
+  sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  report();
+  CHECK_EQ(finish().control_axes_observed_ns, 0ULL); // No frame start.
+  for (int i = 0; i < 2; ++i) {
+    begin();
+    const auto earliest = now + 1;
+    report(); // Unchanged values with new callbacks are a new observation.
+    CHECK_EQ(finish().control_axes_observed_ns, earliest);
+    CHECK_EQ(finish().control_axes_observed_ns, 0ULL);
+  }
+  for (std::size_t skip = 0; skip < kControlAxisChannels.size(); ++skip) {
+    begin();
+    report(skip);
+    const auto sample = finish();
+    CHECK_EQ(sample.validity_flags & kControlAxesValidityMask, kControlAxesValidityMask);
+    CHECK_EQ(sample.control_axes_observed_ns, 0ULL);
+  }
+  begin();
+  report();
+  begin(); // A missed frame end cannot contribute callbacks to the next frame.
+  report(2);
+  CHECK_EQ(finish().control_axes_observed_ns, 0ULL);
+  const auto invalid = FloatValue(-0.5f);
+  const auto wrong_type = GearValue(1);
+  for (const auto* bad : std::array<const scs_value_t*, 3>{nullptr, &invalid, &wrong_type}) {
+    begin();
+    report();
+    sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_input_brake, bad);
+    CHECK_EQ(finish().control_axes_observed_ns, 0ULL);
+  }
+  for (const auto event : {SCS_TELEMETRY_EVENT_paused, SCS_TELEMETRY_EVENT_started,
+                           SCS_TELEMETRY_EVENT_configuration}) {
+    begin();
+    report();
+    sdk.Emit(event);
+    CHECK_EQ(Snapshot(names).control_axes_observed_ns, 0ULL);
+    report();
+    CHECK_EQ(finish().control_axes_observed_ns, 0ULL);
+    if (event == SCS_TELEMETRY_EVENT_paused || event == SCS_TELEMETRY_EVENT_configuration) {
+      begin();
+      report();
+      const auto sample = finish();
+      CHECK_EQ(sample.control_axes_observed_ns, 0ULL);
+      const bool pause_known = (sample.validity_flags & static_cast<std::uint32_t>(ValidityBits::Paused)) != 0;
+      CHECK(pause_known == (event == SCS_TELEMETRY_EVENT_paused));
+    }
+    sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  }
+  plugin.Shutdown();
+}
+
+ETS2AP_TEST(ControlAxisClockMustProgressThroughPublication) {
+  const auto names = UniqueNames();
+  FakeSdk sdk;
+  TelemetryPlugin plugin;
+  auto options = Options(names);
+  std::optional<std::uint64_t> now = 100;
+  options.now_ns = [&] { return now; };
+  CHECK_EQ(plugin.Init(sdk.params(), std::move(options)), SCS_RESULT_ok);
+  sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  const auto value = FloatValue(0.5f);
+  const auto observe = [&](std::optional<std::uint64_t> first, std::optional<std::uint64_t> second,
+                           std::uint64_t rest, std::uint64_t published) {
+    scs_telemetry_frame_start_t frame{};
+    sdk.Emit(SCS_TELEMETRY_EVENT_frame_start, &frame);
+    for (std::size_t i = 0; i < kControlAxisChannels.size(); ++i) {
+      now = i == 0 ? first : (i == 1 ? second : std::optional{rest});
+      sdk.Emit(kControlAxisChannels[i], &value);
+    }
+    now = published;
+    sdk.Emit(SCS_TELEMETRY_EVENT_frame_end);
+    return Snapshot(names).control_axes_observed_ns;
+  };
+  CHECK_EQ(observe(110, 120, 130, 140), 110ULL);
+  CHECK_EQ(observe(150, std::nullopt, 160, 170), 0ULL);
+  CHECK_EQ(observe(180, 0, 190, 200), 0ULL);
+  CHECK_EQ(observe(210, 209, 220, 230), 0ULL);
+  CHECK_EQ(observe(240, 250, 260, 251), 0ULL); // Publication before the last callback.
+  CHECK_EQ(observe(259, 265, 270, 280), 0ULL); // The previous high-water clock survives.
+  CHECK_EQ(observe(280, 280, 280, 280), 280ULL);
+  plugin.Shutdown();
+}
+
+ETS2AP_TEST(RejectedSpeedOrPublicationClockCannotProvideSpeedForNativeControl) {
+  const auto names = UniqueNames();
+  FakeSdk sdk;
+  TelemetryPlugin plugin;
+  auto options = Options(names);
+  std::uint64_t now = 100;
+  options.now_ns = [&] { return std::optional{now}; };
+  CHECK_EQ(plugin.Init(sdk.params(), std::move(options)), SCS_RESULT_ok);
+  sdk.Emit(SCS_TELEMETRY_EVENT_started);
+  const auto speed = FloatValue(7);
+  const auto pose = PlacementValue(1, 1, 1, 0, 0, 0);
+  const auto finish = [&](std::uint64_t stamp) {
+    now = stamp;
+    sdk.Emit(SCS_TELEMETRY_EVENT_frame_end);
+    return plugin.ControlSnapshot(now);
+  };
+  now = 110;
+  sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_speed, &speed);
+  CHECK_EQ(finish(120).speed_mps.value_or(-1.0), 7.0);
+  now = 140;
+  sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_world_placement, &pose);
+  now = 135; // Newer than the last speed and publication, but older than the position callback.
+  sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_speed, &speed);
+  CHECK(!finish(150).speed_mps.has_value());
+  CHECK_EQ(Snapshot(names).placement_observed_ns, 0ULL);
+  now = 160;
+  sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_speed, &speed);
+  CHECK_EQ(finish(160).speed_mps.value_or(-1.0), 7.0);
+  scs_telemetry_frame_start_t frame{};
+  sdk.Emit(SCS_TELEMETRY_EVENT_frame_start, &frame);
+  now = 180;
+  const auto axis = FloatValue(0.25f);
+  sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_input_steering, &axis);
+  const auto regressed = finish(170);
+  CHECK(!regressed.fresh && !regressed.speed_mps);
+  CHECK(!finish(190).speed_mps.has_value());
+  now = 200;
+  sdk.Emit(SCS_TELEMETRY_TRUCK_CHANNEL_speed, &speed);
+  CHECK_EQ(finish(200).speed_mps.value_or(-1.0), 7.0);
   plugin.Shutdown();
 }
 

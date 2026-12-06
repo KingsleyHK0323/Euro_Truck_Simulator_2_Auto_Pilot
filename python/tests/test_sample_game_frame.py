@@ -33,7 +33,7 @@ PLACEMENT = (-17.5, 0.0, 27.0, math.pi / 2, -math.pi / 2, math.pi)
 
 
 def snapshot_bytes(stamp=NOW, components=PLACEMENT, flags=0x83, *, minor=1, observed=None):
-    size = 248 if minor else 240
+    size = (240, 248, 256)[min(minor, 2)]
     data = bytearray(size)
     struct.pack_into("<4sHHIIQQ", data, 0, b"E2AP", 1, minor, size, flags, 2, stamp)
     if minor:
@@ -103,6 +103,40 @@ class SceneCaptureTests(unittest.TestCase):
                 sample = reader.read()
                 self.assertEqual(sample.placement_observed_ns, stamp)
                 self.assertEqual(sample.world_placement.world_x_m, PLACEMENT[0])
+
+    def test_axis_extension_respects_the_announced_layout_and_mapping_length(self):
+        for minor in (2, 5):
+            data = snapshot_bytes(minor=minor, flags=0xF3, observed=NOW - 20)
+            struct.pack_into("<Q", data, 248, NOW - 40)
+            sample = parse_snapshot(data, NOW)
+            self.assertEqual(sample.placement_observed_ns, NOW - 20)
+            self.assertEqual(sample.control_response.observed_ns, NOW - 40)
+            for size in (248, 255):
+                with self.assertRaises(ValueError):
+                    parse_snapshot(data[:size], NOW)
+                short = bytearray(data)
+                struct.pack_into("<I", short, 8, size)
+                with self.assertRaises(ValueError):
+                    parse_snapshot(short, NOW)
+        for minor in (0, 1):
+            older = snapshot_bytes(minor=minor, flags=0xF3)
+            older.extend(bytes(256 - len(older)))
+            struct.pack_into("<Q", older, 248, NOW)
+            self.assertIsNone(parse_snapshot(older, NOW).control_response)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows named memory sections")
+    def test_mapping_reader_copies_the_axis_timestamp_with_the_six_ratios(self):
+        reader = wire.TelemetryReader()
+        name = r"Local\ETS2AP_axes_" + uuid.uuid4().hex
+        with (mmap.mmap(-1, wire.MAPPING_SIZE, tagname=name) as mapping,
+              patch.object(wire, "MAPPING_NAME", name)):
+            data = snapshot_bytes(minor=2, flags=0xF3, observed=NOW - 3)
+            struct.pack_into("<6d", data, 64, 0.5, -0.25, 0.0, 0.5, 1.0, 0.75)
+            struct.pack_into("<Q", data, 248, NOW - 35)
+            mapping[:len(data)] = data
+            result = reader.read()
+            self.assertEqual(result.control_response, wire.ControlResponse(NOW - 35, -0.25, 0.5, 0.75))
+            self.assertEqual(result.placement_observed_ns, NOW - 3)
 
     def test_pairing_uses_both_source_clocks_after_the_reads(self):
         image = frame(NOW - 150_000_000)

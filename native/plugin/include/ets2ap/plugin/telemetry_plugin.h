@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_native_axes
 // Edited by: OpenAI-Codex_Source_Code
 // Edited by: OpenAI-Codex_capture_resolution
 #pragma once
@@ -55,8 +56,8 @@ private:
     void InvalidateTruck();
     void HandleChannel(std::size_t index, const scs_value_t* value) noexcept;
     std::uint64_t ReadChannelClock() const noexcept;
-    bool AcceptPlacementClock(std::uint64_t timestamp_ns) noexcept;
-    void Publish();
+    bool AcceptObservationClock(std::uint64_t timestamp_ns) noexcept;
+    void Publish(bool frame_end = false);
     void Log(scs_log_type_t type, const char* message) const;
 
     telemetry::TelemetryState state_{};
@@ -71,8 +72,10 @@ private:
     std::uint64_t speed_observed_ns_{};
     std::uint64_t published_speed_ns_{};
     std::uint64_t placement_observed_ns_{};
+    std::array<std::uint64_t, 6> control_axis_observations_{};
+    bool collecting_control_axes_{};
     // Highest clock sampled in this SDK session, including callbacks awaiting publication.
-    std::uint64_t placement_clock_floor_ns_{};
+    std::uint64_t observation_clock_floor_ns_{};
 };
 
 TelemetryPlugin& GlobalTelemetryPlugin() noexcept;

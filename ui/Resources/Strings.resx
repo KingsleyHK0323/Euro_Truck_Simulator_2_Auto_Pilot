@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root>
   <!-- Edited by: OpenAI-Codex_Responsible: Source_Code -->
+  <!-- Edited by: OpenAI-Codex_setup_response -->
   <!-- Edited by: OpenAI-Codex_Source_Code -->
   <!-- Edited by: OpenAI-Codex_traffic_display -->
   <!-- Edited by: OpenAI-Codex_desktop_review -->
@@ -36,10 +37,11 @@
   <data name="GameSetupFinish" xml:space="preserve"><value>Done</value></data>
   <data name="GameSetupSkip" xml:space="preserve"><value>Skip movement check and close</value></data>
   <data name="GameSetupInputsFormat" xml:space="preserve"><value>Game input (may include injected): steering (+ left) {0} | throttle {1} | brake {2}</value></data>
+  <data name="GameSetupResponseFormat" xml:space="preserve"><value>Applied by game: steering (+ left) {0} | throttle {1} | brake {2}</value></data>
   <data name="GameSetupInputsUnavailable" xml:space="preserve"><value>Game inputs unavailable</value></data>
-  <data name="GameSetupMovementUnavailable" xml:space="preserve"><value>Movement progress unavailable; it restarts when fresh game data returns.</value></data>
+  <data name="GameSetupMovementUnavailable" xml:space="preserve"><value>This check needs fresh input and applied control readings from the bundled connector. You can skip it.</value></data>
   <data name="GameSetupMovementNeutral" xml:space="preserve"><value>Center steering within 10% and release both pedals to 10% or less to start.</value></data>
-  <data name="GameSetupMovementInstructions" xml:space="preserve"><value>Steer at least 25% left, center, at least 25% right, then center. Press each pedal at least 30% and release it while the other is released.</value></data>
+  <data name="GameSetupMovementInstructions" xml:space="preserve"><value>Hold each movement until both rows reach the target. Steer at least 25% left, center, at least 25% right, then center. Press each pedal at least 30% and release it while the other is released.</value></data>
   <data name="GameSetupMovementSteering" xml:space="preserve"><value>Steering: left {0} | center {1} | right {2} | center {3}</value></data>
   <data name="GameSetupMovementPedals" xml:space="preserve"><value>Throttle: press {0} | release {1} | brake: press {2} | release {3}</value></data>
   <data name="GameSetupMovementObserved" xml:space="preserve"><value>seen</value></data>

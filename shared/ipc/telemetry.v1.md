@@ -1,6 +1,6 @@
 # Telemetry IPC v1
 
-The native plugin publishes telemetry v1.1 for the Python service in `Local\ETS2AP_Telemetry_v1`, a 4096-byte Windows file mapping with one writer and potentially multiple readers. The current struct occupies 248 bytes. The original v1.0 prefix occupies 240 bytes. Bytes after the published struct are zero. A missing mapping means unavailable telemetry.
+The native plugin publishes telemetry v1.2 for the Python service in `Local\ETS2AP_Telemetry_v1`, a 4096-byte Windows file mapping with one writer and potentially multiple readers. The current struct occupies 256 bytes. The v1.0 and v1.1 prefixes occupy 240 and 248 bytes respectively. Bytes after the published struct are zero. A missing mapping means unavailable telemetry.
 
 ## Layout
 
@@ -10,8 +10,8 @@ The wire image is a fixed-size C struct under `#pragma pack(push, 8)`. Multi-byt
 |---:|---:|---|---|---|---|---|
 | 0 | 4 | magic | uint32 | — | ASCII bytes E2AP; numeric 0x50413245 | Protocol metadata; no SDK source |
 | 4 | 2 | version_major | uint16 | — | 1 | Protocol metadata; no SDK source |
-| 6 | 2 | version_minor | uint16 | — | 0 for v1.0, 1 for v1.1 | Protocol metadata; no SDK source |
-| 8 | 4 | struct_size | uint32 | bytes | 240 for v1.0, 248 for v1.1, at least 248 for later 1.x layouts | Protocol metadata; no SDK source |
+| 6 | 2 | version_minor | uint16 | — | 0 for v1.0, 1 for v1.1, 2 for v1.2 | Protocol metadata |
+| 8 | 4 | struct_size | uint32 | bytes | 240 for v1.0, 248 for v1.1, 256 for v1.2, at least 256 for later 1.x layouts | Protocol metadata |
 | 12 | 4 | validity_flags | uint32 | bitmask | Bits 0–13 below; bits 14–31 zero in v1.0 | Protocol metadata; no SDK source |
 | 16 | 8 | sequence | uint64 | count | Even when stable; wraps modulo 2^64 | Protocol metadata; no SDK source |
 | 24 | 8 | timestamp_ns | uint64 | ns | QPC-derived monotonic publish time | Local clock; no SDK source |
@@ -46,6 +46,9 @@ The wire image is a fixed-size C struct under `#pragma pack(push, 8)`. Multi-byt
 | 224 | 8 | speed_limit_mps | float64 | m/s | Finite, >= 0; validity bit 12 | `truck.navigation.speed.limit` |
 | 232 | 8 | cruise_speed_mps | float64 | m/s | Finite, >= 0; 0 means disabled; validity bit 13 | `truck.cruise_control` |
 | 240 | 8 | placement_observed_ns | uint64 | ns | v1.1 and later. Zero means unknown. Otherwise bit 7 is valid and the time is positive and no later than `timestamp_ns`. | Local QPC at `truck.world.placement` callback |
+| 248 | 8 | control_axes_observed_ns | uint64 | ns | v1.2 and later. Zero means unavailable. A positive value requires known unpaused state, all three valid input/effective pairs, and a time no later than `timestamp_ns`. | Earliest local QPC observation among the six control callbacks in one game frame |
+
+The plugin requests the three input and three effective channels every frame, including missing-value notifications. The movement check requires all six callbacks between the same frame start and end. Repeated publication of cached values, a pause or an incomplete frame cannot supply a new control observation. Readers copy both extension fields under the same seqlock as the ratios. Older layouts can still report individual inputs.
 
 The plugin requests world placement each game frame. Reading another channel or publishing a frame does not move the placement observation time forward. Both timestamps are included in the same seqlock publication. A v1.0 reader can consume the original prefix. A current reader ignores trailing bytes on a v1.0 publication and treats missing or contradictory placement time as unavailable for pairing with the game traffic and signal feeds.
 

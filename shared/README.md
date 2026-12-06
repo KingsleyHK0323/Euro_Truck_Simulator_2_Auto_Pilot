@@ -4,7 +4,7 @@ Status: v1.0 draft. This directory is the contract between the native, Python, a
 
 | Channel | Producer | Consumer | Transport | Specification |
 |---|---|---|---|---|
-| Telemetry | native/plugin | python | 4096-byte Windows shared mapping with a 240-byte v1.0 prefix and a v1.1 placement timestamp at offset 240 | [telemetry v1](ipc/telemetry.v1.md) |
+| Telemetry | native/plugin | python | 4096-byte Windows shared mapping with a 240-byte v1.0 prefix, the v1.1 placement timestamp at offset 240 and the v1.2 control-axis timestamp at 248 | [telemetry v1](ipc/telemetry.v1.md) |
 | Game frame | native/plugin | ui | 43,264-byte prefix with a v1.1 header, producer process ID and 160 × 90 RGB24 image. Optional same-frame signal crop extends the mapping to 780,576 bytes. | [gameframe v1](ipc/gameframe.v1.md) |
 | Perception | ui | python | 43,264-byte prefix with a v1.0 header and 160 × 90 RGB24 image. The same optional crop uses this writer's sequence and capture timestamp. | [perception v1](ipc/perception.v1.md#optional-signal-detail) |
 | Physical input | ui | native/input | Windows named pipe; 24-byte v1.0 state frames, 50 ms updates, 250 ms native receive expiry | [physical input v1](ipc/physical-input.v1.md) |

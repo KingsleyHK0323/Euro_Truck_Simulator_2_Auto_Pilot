@@ -1,4 +1,5 @@
 # Edited by: OpenAI-Codex_Responsible: Source_Code
+# Edited by: OpenAI-Codex_setup_response
 # Edited by: OpenAI-Codex_traffic_display
 # Edited by: OpenAI-Codex_desktop_review
 # Edited by: OpenAI-Codex_ownership_review
@@ -535,6 +536,9 @@ var report=UiStatusProtocol.ParseStatus(Bytes(Status("1.3")),"1.3");
     {
         var status = UiStatusProtocol.ParseStatus(Bytes(cases.GetProperty(name).GetRawText()), "1.3") with {
             EventIdentity = new UiStatusEventIdentity(1, 1, ++sequence) };
+        C(status.ControlResponse is { ObservedNs: 1_090_000_000UL, Axes: { Steering: 0, Throttle: 0, Brake: 0 } } &&
+            UiStatusFreshness.TryGetControlResponseExpiry(status, UiPipeClient.Clock, out _),
+            name + " carries the paired applied controls from the service independently of capture focus");
         window.OnEvent(client, new PipeEvent(1, 1, sequence, PipeEventKind.Status, status));
         return status;
     }

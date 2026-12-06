@@ -364,6 +364,22 @@ train,20210801-000020,933,no_visible_red,d558f83e519bba16eea131f9445bdc6c84c5897
 
 <!-- Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex -->
 
+## Continuous traffic-light sequences
+
+Both production camera functions in `499447e` returned unknown on all 57 consecutive frames listed below. Twenty-five frames contained a visible red vehicle signal somewhere in the image. The other 32 contained no visible red vehicle signal. These five short sequences revisit five previously sampled frames. Each row below represents one recording. [Fixed image dataset](https://huggingface.co/datasets/dmariaa70/ets2-dataset/tree/4741aaf29dd897392d70031cb308e9270e406494).
+
+| Recording | Zero-based rows | Observed scene | Ordered JPEG digest |
+| --- | --- | --- | --- |
+| train/20210725-000016 | 677–688 | Center head shows red, red and amber together, a transition, then green. A separate left signal stays red. | `a3c2a2917806b2f58ad9177bbef59cc457d47029ff51a191ba467e89c901591a` |
+| test/20210722-000008 | 2479–2494 | Two overhead and two roadside heads show red, then red and amber together, then green. | `875fadce2d53e021b5bf6ec1aba845eb349af502a47ab5048386db2154d434e2` |
+| test/20210725-000011 | 333–353 | Amber flashes at night while traffic crosses and the camera passes the signal. | `84b6446b58699c32f33093de600cd082635bf0ef5de187d3d7a8a77ed7ee3489` |
+| train/20210722-000003 | 617–620 | A red-bordered speed sign moves toward the right edge. | `2950845a7734b3c0d1e1c93ab2f6e180c6d87ac62bba2d1d183495aa98e2eb87` |
+| train/20210802-000022 | 514–517 | Trailer tail lights remain visible ahead. | `1b40c82f381bcfa72c1b3dfd5ddc1fd78bd9177ea25beaffb03aefe808acda79` |
+
+Decode the original JPEGs in row order and use the integer pixel-center procedure above for the 160 × 90 image and the 768 × 320 detail crop. Each digest is SHA-256 over the concatenated binary SHA-256 digests of the original JPEGs. The capture number equals the row plus two in `20210722-000008` and the row plus one in the other four intervals. The tag is a counter. The capture rate was configurable, and these Parquet rows carry no per-frame clock. A synthetic 50 ms replay interval can exercise software timing only. [Capture counter](https://github.com/dmariaa/ets2-data-capture/blob/6fbf369d30166622a843ead79a54ea2ffb5388a5/ETS2Hook.cpp#L690-L706) · [Capture-rate control](https://github.com/dmariaa/ets2-data-capture/blob/6fbf369d30166622a843ead79a54ea2ffb5388a5/ets2dc_imgui.cpp#L190).
+
+A four-frame experimental rule detected a red lamp staying lit as an amber lamp below it turned on in development recording `20210721-000004`. After freezing the rule, replaying the 57 frames above produced one warning in `test/20210722-000008` row 2483. It located the right roadside signal at (867, 331) in the original image. Masking that head's red or amber lamp shifted the detection to the left roadside head at (359, 299). Masking unrelated background kept the right-hand detection. The rule missed the transition in `train/20210722-000006` rows 557–625 and warned on a constructed rear light with its brake light on and indicator flashing, even as it moved across frames. The app retains the existing camera detector. The recordings have no synchronized game signal feed or lane assignment. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
 ## Compare a scene with external road geometry
 
 The optional ETS2LA **Visualization Sockets** plugin publishes nearby road endpoints, road lengths, lane offsets and junction templates. The simulator telemetry delivered by the ETS2AP connector includes the truck's pose. It does not include those road shapes. To compare the two, use an existing compatible ETS2LA session with Visualization Sockets enabled and capture both near the same location. Record the game build, map and loaded mods separately. [Upstream plugin and endpoint](https://github.com/ETS2LA/official-plugins/blob/a05484a65451b7e8b872e5f337b630e344b105a7/Plugins/VisualizationSockets/VisualizationSockets.cs#L24-L78) · [Road format](https://github.com/ETS2LA/official-plugins/blob/a05484a65451b7e8b872e5f337b630e344b105a7/Plugins/VisualizationSockets/Classes.cs#L16-L74).

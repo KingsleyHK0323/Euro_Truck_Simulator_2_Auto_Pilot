@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Edited by: OpenAI-Codex_Responsible: Source_Code; OpenAI-Codex_Source_Code",
+  "$comment": "Edited by: OpenAI-Codex_Responsible: Source_Code; OpenAI-Codex_Source_Code; OpenAI-Codex",
   "title": "ETS2AP UI IPC v1 message",
   "description": "First validate $defs/base, then check the major version, then validate the type-specific payload. Whole-schema validation is not version detection: a 2.0 message may also fail a payload rule.",
   "allOf": [
@@ -247,6 +247,17 @@
             "steering": {"type": ["number", "null"], "minimum": -1, "maximum": 1},
             "throttle": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
             "brake": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
+          }
+        },
+        "control_response": {
+          "description": "Optional v1.3 effective ETS2 controls. The timestamp is the earliest of all six raw and effective axis observations in one unpaused game frame.",
+          "type": "object",
+          "required": ["observed_ns", "steering", "throttle", "brake"],
+          "properties": {
+            "observed_ns": {"allOf": [{"$ref": "#/$defs/uint64Decimal"}, {"not": {"const": "0"}}]},
+            "steering": {"type": "number", "minimum": -1, "maximum": 1},
+            "throttle": {"type": "number", "minimum": 0, "maximum": 1},
+            "brake": {"type": "number", "minimum": 0, "maximum": 1}
           }
         },
         "navigation_distance_m": {
@@ -588,7 +599,7 @@
             "properties": {
               "payload": {
                 "properties": {
-                  "telemetry": {"properties": {"control_inputs": false}}
+                  "telemetry": {"properties": {"control_inputs": false, "control_response": false}}
                 }
               }
             }

@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_setup_response
 // Edited by: OpenAI-Codex_desktop_review
 // Edited by: OpenAI-Codex_Source_Code
 // Edited by: OpenAI-Codex
@@ -117,6 +118,10 @@ internal sealed class GameControlSetupPrompt
 
     internal bool IsNewReading(ulong? source) => _attemptNs != 0 && source > _attemptNs;
 
+    internal bool HasPostStartMovementReadings(UiStatus? status, ulong? completeReading) =>
+        IsNewReading(completeReading) && IsNewReading(status?.ControlResponse?.ObservedNs) &&
+        IsNewReading(status?.Perception?.ObservationTimestampNs);
+
     internal GameControlSetupTransition Advance(long now, GameControlMovementSession? connected,
         ulong? completeReadingNs)
     {
@@ -175,6 +180,7 @@ public partial class MainWindow
             Margin = new Thickness(12, 4, 12, 0), Visibility = Visibility.Collapsed };
         var inputLine = new TextBlock { Text = Strings.GameSetupInputsUnavailable,
             Margin = new Thickness(12, 4, 12, 8) };
+        var responseLine = new TextBlock { Margin = new Thickness(12, 0, 12, 8), Visibility = Visibility.Collapsed };
         var progressLine = new TextBlock { Text = Strings.GameSetupMovementUnavailable, MaxWidth = 580,
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 12, 8), Visibility = Visibility.Collapsed };
         var localLine = new TextBlock { Text = Strings.LocalInputsNoData, MaxWidth = 420,
@@ -185,6 +191,7 @@ public partial class MainWindow
         content.Children.Add(done);
         content.Children.Add(confirmation);
         content.Children.Add(inputLine);
+        content.Children.Add(responseLine);
         content.Children.Add(progressLine);
         content.Children.Add(localLine);
         var panel = new Window
@@ -211,6 +218,7 @@ public partial class MainWindow
             skip.Visibility = done.Visibility = Visibility.Collapsed;
             confirmation.Visibility = Visibility.Collapsed;
             inputLine.Text = Strings.GameSetupInputsUnavailable;
+            responseLine.Visibility = Visibility.Collapsed;
             progressLine.Text = Strings.GameSetupMovementUnavailable;
             localLine.Text = Strings.LocalInputsNoData;
             if (panel.IsVisible) panel.Hide();
@@ -238,12 +246,16 @@ public partial class MainWindow
             skip.Visibility = registered && !complete ? Visibility.Visible : Visibility.Collapsed;
             done.Visibility = complete ? Visibility.Visible : Visibility.Collapsed;
             confirmation.Visibility = registered ? Visibility.Visible : Visibility.Collapsed;
+            responseLine.Visibility = confirmation.Visibility;
             if (prompt.Phase != GameControlSetupPhase.Succeeded)
             {
                 progressLine.Visibility = Visibility.Collapsed;
                 return;
             }
             progressLine.Visibility = Visibility.Visible;
+            try { responseLine.Text = GameControlInputDisplay.Format(available ? progress.AppliedAxes : null,
+                Strings.GameSetupResponseFormat, CultureInfo.CurrentCulture); }
+            catch (FormatException) { responseLine.Text = Strings.GameSetupMovementUnavailable; }
             if (!available) { progressLine.Text = Strings.GameSetupMovementUnavailable; return; }
             if (!progress.NeutralCaptured) { progressLine.Text = Strings.GameSetupMovementNeutral; return; }
             string Mark(bool observed) => observed ? Strings.GameSetupMovementObserved : Strings.GameSetupMovementPending;
@@ -329,13 +341,13 @@ public partial class MainWindow
                 CultureInfo.CurrentCulture); }
             catch (FormatException) { inputLine.Text = Strings.GameSetupInputsUnavailable; }
             bool progressAvailable = foregroundHook != 0 && prompt.Phase == GameControlSetupPhase.Succeeded &&
-                connection && prompt.IsNewReading(completeReading) &&
-                prompt.IsNewReading(status?.Perception?.ObservationTimestampNs) &&
+                connection && prompt.HasPostStartMovementReadings(status, completeReading) &&
                 UiStatusFreshness.HasFreshFocusedFrame(status, nowNs);
             if (progressAvailable)
                 progress.Observe(session, status, projected, nowNs);
             else
                 progress.Invalidate();
+            progressAvailable = progressAvailable && progress.AppliedAxes is not null;
             ShowProgress(progressAvailable);
             if (!StillCurrent())
             {

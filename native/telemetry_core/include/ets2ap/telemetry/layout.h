@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_native_axes
 // Edited by: OpenAI-Codex_capture_resolution
 #pragma once
 
@@ -10,9 +11,10 @@ namespace ets2ap::telemetry {
 
 inline constexpr std::uint32_t kMagic = 0x50413245U;
 inline constexpr std::uint16_t kVersionMajor = 1U;
-inline constexpr std::uint16_t kVersionMinor = 1U;
+inline constexpr std::uint16_t kVersionMinor = 2U;
 inline constexpr std::uint32_t kV10StructSize = 240U;
-inline constexpr std::uint32_t kStructSize = 248U;
+inline constexpr std::uint32_t kV11StructSize = 248U;
+inline constexpr std::uint32_t kStructSize = 256U;
 inline constexpr std::size_t kMappingSize = 4096U;
 inline constexpr wchar_t kMappingName[] = L"Local\\ETS2AP_Telemetry_v1";
 inline constexpr wchar_t kMutexName[] = L"Local\\ETS2AP_Telemetry_v1.lock";
@@ -34,6 +36,9 @@ enum class ValidityBits : std::uint32_t {
     CruiseSpeed = 1U << 13,
 };
 inline constexpr std::uint32_t kKnownValidityMask = 0x3FFFU;
+inline constexpr std::uint32_t kControlAxesValidityMask =
+    static_cast<std::uint32_t>(ValidityBits::Paused) | static_cast<std::uint32_t>(ValidityBits::Steering) |
+    static_cast<std::uint32_t>(ValidityBits::Throttle) | static_cast<std::uint32_t>(ValidityBits::Brake);
 
 #pragma pack(push, 8)
 struct TelemetryV1 {
@@ -75,6 +80,7 @@ struct TelemetryV1 {
     double speed_limit_mps;
     double cruise_speed_mps;
     std::uint64_t placement_observed_ns;
+    std::uint64_t control_axes_observed_ns;
 };
 #pragma pack(pop)
 
@@ -122,6 +128,7 @@ ETS2AP_ASSERT_FIELD(navigation_time_s, 216, 8);
 ETS2AP_ASSERT_FIELD(speed_limit_mps, 224, 8);
 ETS2AP_ASSERT_FIELD(cruise_speed_mps, 232, 8);
 ETS2AP_ASSERT_FIELD(placement_observed_ns, kV10StructSize, 8);
+ETS2AP_ASSERT_FIELD(control_axes_observed_ns, kV11StructSize, 8);
 #undef ETS2AP_ASSERT_FIELD
 
 } // namespace ets2ap::telemetry

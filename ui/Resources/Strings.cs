@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_setup_response
 // Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_resume_ui
 // Edited by: OpenAI-Codex_desktop_review
@@ -41,6 +42,7 @@ public static class Strings
     public static string GameSetupFinish => Get(nameof(GameSetupFinish));
     public static string GameSetupSkip => Get(nameof(GameSetupSkip));
     public static string GameSetupInputsFormat => Get(nameof(GameSetupInputsFormat));
+    public static string GameSetupResponseFormat => Get(nameof(GameSetupResponseFormat));
     public static string GameSetupInputsUnavailable => Get(nameof(GameSetupInputsUnavailable));
     public static string GameSetupMovementUnavailable => Get(nameof(GameSetupMovementUnavailable));
     public static string GameSetupMovementNeutral => Get(nameof(GameSetupMovementNeutral));

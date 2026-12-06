@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_Responsible: Source_Code
+// Edited by: OpenAI-Codex_native_axes
 // Edited by: OpenAI-Codex_capture_resolution
 #include <ets2ap/telemetry/seqlock.h>
 #include <ets2ap/test/test_framework.h>
@@ -101,12 +102,13 @@ ETS2AP_TEST(SeqlockReaderRejectsDeclaredSizeBeyondView) {
     CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
 }
 
-ETS2AP_TEST(LegacyPrefixesAndCompatibleExtensionsExposeOnlyDeclaredPlacementTime) {
+ETS2AP_TEST(LegacyPrefixesAndCompatibleExtensionsExposeOnlyDeclaredObservationTimes) {
     MappingBuffer storage{};
     std::memset(storage.bytes + kV10StructSize, 0xA5, kMappingSize - kV10StructSize);
     auto sample = ValidSample();
-    sample.validity_flags |= static_cast<std::uint32_t>(ValidityBits::WorldPlacement);
+    sample.validity_flags |= static_cast<std::uint32_t>(ValidityBits::WorldPlacement) | kControlAxesValidityMask;
     sample.placement_observed_ns = 100;
+    sample.control_axes_observed_ns = 105;
     sample.version_minor = 0;
     sample.struct_size = kV10StructSize;
     SeqlockWriter legacy(storage.bytes, kV10StructSize);
@@ -116,25 +118,44 @@ ETS2AP_TEST(LegacyPrefixesAndCompatibleExtensionsExposeOnlyDeclaredPlacementTime
     CHECK_EQ(ValidateSnapshot(observed), ValidationError::None);
     CHECK_EQ(observed.speed_mps, 12.5);
     CHECK_EQ(observed.placement_observed_ns, 0ULL);
+    CHECK_EQ(observed.control_axes_observed_ns, 0ULL);
     CHECK_EQ(std::to_integer<unsigned>(storage.bytes[kV10StructSize]), 0xA5u);
     SeqlockWriter writer(storage.bytes, kMappingSize);
     sample.struct_size = kMappingSize;
     CHECK(writer.Publish(sample));
     CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
     CHECK_EQ(observed.placement_observed_ns, 0ULL);
+    CHECK_EQ(observed.control_axes_observed_ns, 0ULL);
+    sample.version_minor = 1;
+    sample.struct_size = kV11StructSize;
+    SeqlockWriter v11(storage.bytes, kV11StructSize);
+    CHECK(v11.Publish(sample));
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kV11StructSize - 1, &observed), ReadStatus::TooSmall);
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kV11StructSize, &observed), ReadStatus::Ok);
+    CHECK_EQ(ValidateSnapshot(observed), ValidationError::None);
+    CHECK_EQ(observed.placement_observed_ns, 100ULL);
+    CHECK_EQ(observed.control_axes_observed_ns, 0ULL);
+    CHECK_EQ(std::to_integer<unsigned>(storage.bytes[kV11StructSize]), 0xA5u);
+    sample.struct_size = kMappingSize;
+    CHECK(writer.Publish(sample));
+    CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
+    CHECK_EQ(observed.control_axes_observed_ns, 0ULL);
     sample.version_minor = kVersionMinor;
     sample.struct_size = kStructSize;
     CHECK(!legacy.Publish(sample));
+    CHECK(!v11.Publish(sample));
     CHECK(writer.Publish(sample));
     CHECK_EQ(TryReadSnapshot(storage.bytes, kStructSize - 1, &observed), ReadStatus::TooSmall);
     CHECK_EQ(TryReadSnapshot(storage.bytes, kStructSize, &observed), ReadStatus::Ok);
     CHECK_EQ(observed.placement_observed_ns, 100ULL);
-    sample.version_minor = kVersionMinor + 1;
+    CHECK_EQ(observed.control_axes_observed_ns, 105ULL);
+    sample.version_minor = std::numeric_limits<std::uint16_t>::max();
     sample.struct_size = kMappingSize;
     CHECK(writer.Publish(sample));
     CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
     CHECK_EQ(ValidateSnapshot(observed), ValidationError::None);
     CHECK_EQ(observed.placement_observed_ns, 100ULL);
+    CHECK_EQ(observed.control_axes_observed_ns, 105ULL);
     CHECK_EQ(std::to_integer<unsigned>(storage.bytes[kStructSize]), 0xA5u);
     sample.struct_size = kStructSize - 1;
     CHECK(writer.Publish(sample));
@@ -169,6 +190,36 @@ ETS2AP_TEST(InconsistentPlacementTimeCannotDiscardUnrelatedValidTelemetry) {
     CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
     CHECK_EQ(observed.placement_observed_ns, 0ULL);
     CHECK_EQ(ValidateSnapshot(observed), ValidationError::InvalidField);
+}
+
+ETS2AP_TEST(ControlAxisTimeRequiresACompleteUnpausedAndPlausibleSnapshot) {
+    MappingBuffer storage{};
+    SeqlockWriter writer(storage.bytes, kMappingSize);
+    auto sample = ValidSample();
+    sample.validity_flags |= kControlAxesValidityMask;
+    sample.control_axes_observed_ns = sample.timestamp_ns;
+    auto check = [&](std::uint64_t expected, ValidationError validation = ValidationError::None) {
+        CHECK(writer.Publish(sample));
+        TelemetryV1 observed{};
+        CHECK_EQ(TryReadSnapshot(storage.bytes, kMappingSize, &observed), ReadStatus::Ok);
+        CHECK_EQ(observed.speed_mps, 12.5);
+        CHECK_EQ(observed.control_axes_observed_ns, expected);
+        CHECK_EQ(ValidateSnapshot(observed), validation);
+    };
+    check(sample.timestamp_ns);
+    for (const auto bit : {ValidityBits::Paused, ValidityBits::Steering, ValidityBits::Throttle, ValidityBits::Brake}) {
+        sample.validity_flags &= ~static_cast<std::uint32_t>(bit);
+        check(0);
+        sample.validity_flags |= static_cast<std::uint32_t>(bit);
+    }
+    sample.paused = 1;
+    check(0);
+    sample.paused = 0;
+    ++sample.control_axes_observed_ns;
+    check(0);
+    --sample.control_axes_observed_ns;
+    sample.brake_effective = std::numeric_limits<double>::quiet_NaN();
+    check(0, ValidationError::InvalidField);
 }
 
 ETS2AP_TEST(SeqlockReaderRejectsChangingEvenSequence) {
@@ -242,6 +293,7 @@ ETS2AP_TEST(SeqlockStressAcceptsOnlyConsistentSnapshots) {
                 if (snapshot.speed_mps != static_cast<double>(snapshot.sequence / 2) ||
                     snapshot.navigation_distance_m != 2.0 * snapshot.speed_mps ||
                     snapshot.placement_observed_ns != snapshot.sequence / 2 ||
+                    snapshot.control_axes_observed_ns != snapshot.sequence / 2 + 1 ||
                     snapshot.world_x_m != -snapshot.speed_mps) {
                     ++torn_accepted;
                 }
@@ -252,9 +304,10 @@ ETS2AP_TEST(SeqlockStressAcceptsOnlyConsistentSnapshots) {
         auto snapshot = ValidSample();
         snapshot.speed_mps = static_cast<double>(index);
         snapshot.navigation_distance_m = 2.0 * static_cast<double>(index);
-        snapshot.validity_flags |= static_cast<std::uint32_t>(ValidityBits::WorldPlacement);
+        snapshot.validity_flags |= static_cast<std::uint32_t>(ValidityBits::WorldPlacement) | kControlAxesValidityMask;
         snapshot.world_x_m = -snapshot.speed_mps;
         snapshot.placement_observed_ns = index;
+        snapshot.control_axes_observed_ns = index + 1;
         snapshot.timestamp_ns = index + 10;
         if (!writer.Publish(snapshot)) {
             ++torn_accepted;

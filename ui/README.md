@@ -4,6 +4,8 @@
 <!-- Edited by: OpenAI-Codex_Source_Code -->
 # Desktop UI preview
 
+If the camera and game feed both warn about a red light or obstruction, the display and copied status keep the camera warning while its frame is fresh and focused, even after the game telemetry expires. A game-only warning expires with its supporting telemetry. The frame-age limit is 150 ms. (Edited by: OpenAI-Codex_Responsible: Source_Code, OpenAI-Codex)
+
 Setup shows the desktop service connection, its latest status and the separate game control channel. These three values follow Overview when the service connects, reconnects, reports an error or its status expires. A connected desktop service can report that the game is closed. (Edited by: OpenAI-Codex)
 
 The desktop can forward a 768 × 320 upper-center signal crop with the game's 160 × 90 image. It first tries the connector for the selected game process. Foreground GDI capture can sample both images from one screen copy at widths of 960–3840 and heights of 540–2160 pixels. In newly supported windows, the base image also uses nearest pixel centers. The base-only GDI fallback uses Windows stretch filtering and can produce different pixels. Capture timing, overlays and fullscreen behavior still require a game check. [Image mapping](../shared/ipc/perception.v1.md#optional-signal-detail). (Edited by: OpenAI-Codex)

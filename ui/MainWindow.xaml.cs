@@ -1,4 +1,5 @@
 // Edited by: OpenAI-Codex_guard_review
+// Edited by: OpenAI-Codex_setup_response
 // Edited by: OpenAI-Codex_traffic_display
 // Edited by: OpenAI-Codex_Responsible: Source_Code
 // Edited by: OpenAI-Codex
@@ -1018,15 +1019,20 @@ public partial class MainWindow : Window
         }
         if (perception.GameTrafficCaution)
         {
-            string obstacle = !paired ? Strings.NotProvided :
-                perception.FrontClear is false ? Strings.GameAndImageObstacle : Strings.GameTrafficVehicle;
+            string obstacle = perception.FrontClear switch
+            {
+                false when paired => Strings.GameAndImageObstacle,
+                _ when paired => Strings.GameTrafficVehicle,
+                false when freshFrame => Strings.StatusNotClear,
+                _ => Strings.NotProvided
+            };
             if (FrontObstacleValue.Text != obstacle) FrontObstacleValue.Text = obstacle;
         }
         string signal = perception.SignalCaution switch
         {
-            "image" when freshFrame => Strings.SignalCautionImage,
-            "game" when paired => Strings.SignalCautionGame,
             "both" when paired => Strings.SignalCautionBoth,
+            "game" when paired => Strings.SignalCautionGame,
+            "image" or "both" when freshFrame => Strings.SignalCautionImage,
             _ => Strings.NotProvided
         };
         if (SignalCautionValue.Text != signal) SignalCautionValue.Text = signal;

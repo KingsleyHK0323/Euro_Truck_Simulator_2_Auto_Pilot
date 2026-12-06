@@ -379,6 +379,51 @@ internal static void CheckTrafficWarning()
             window.NavigationTick();
         C(window.Front==Strings.NotProvided,"the display no longer presents an expired traffic warning");
     }
+    var combined=hazard with { AgeS=.2, Perception=hazard.Perception! with { FrontClear=false,SignalCaution="both" } };
+    foreach (bool copyFirst in new[]{false,true})
+    {
+        UiPipeClient.Clock=envelope;
+        var client=new UiPipeClientExtract();
+        var window=new MainWindowExtract(client);
+        window.PrepareForEventProbe();
+        long sequence=0;
+        void Deliver(UiStatus value)=>window.OnEvent(client,new PipeEvent(1,1,++sequence,PipeEventKind.Status,value));
+        foreach (var invalid in new[] {
+            combined with { Perception=combined.Perception! with { GameFocused=false } },
+            combined with { Perception=combined.Perception! with { FrameValid=false } },
+            combined with { Perception=combined.Perception! with { ObservationTimestampNs=null } },
+            combined with { MessageVersion="1.2",NegotiatedVersion="1.2" },
+            combined with { ErrorCode="GAME_NOT_RUNNING" }
+        })
+        {
+            Deliver(invalid);
+            C(window.Front==Strings.NotProvided && window.Signal==Strings.NotProvided,
+                "a dual-source report needs a verified focused frame to retain either camera warning");
+        }
+        var capture=window.PrimeAssistForProbe();
+        long priorInvalidation=client.EngageInvalidationForProbe;
+        Deliver(combined);
+        C(capture.CancelCalls==1 && client.EngageInvalidationForProbe>priorInvalidation && window.AssistBlocked,
+            "dual-source warnings withdraw pending assist");
+        void At(ulong elapsed,string front,string signal)
+        {
+            UiPipeClient.Clock=envelope+elapsed;
+            if (!copyFirst)
+            {
+                window.NavigationTick();
+                C(window.Front==front && window.Signal==signal,"timer must refresh both road fields at "+elapsed);
+            }
+            string copy=window.Copy();
+            C(copy.Contains("front: "+front) && copy.Contains("signal: "+signal) &&
+                window.Front==front && window.Signal==signal && window.AssistBlocked,
+                "copied status and panel must agree on surviving evidence at "+elapsed+" copyFirst="+copyFirst);
+        }
+        // The reported snapshot age starts at 200 ms. The focused camera observation starts at zero.
+        At(50_000_000,Strings.GameAndImageObstacle,Strings.SignalCautionBoth);
+        At(50_000_001,Strings.StatusNotClear,Strings.SignalCautionImage);
+        At(150_000_000,Strings.StatusNotClear,Strings.SignalCautionImage);
+        At(150_000_001,Strings.NotProvided,Strings.NotProvided);
+    }
 }
 internal static void CheckSignalWarning()
 {
@@ -415,12 +460,14 @@ internal static void CheckSignalWarning()
             warning with { TelemetrySnapshotTimestampNs=telemetry-1,NavigationTimeSampleTimestampNs=telemetry-1 },
             warning with { TelemetrySnapshotTimestampNs=null },
             warning with { ErrorCode="TELEMETRY_STALE" },
+            warning with { ErrorCode="TELEMETRY_UNAVAILABLE" },
             warning with { AgeS=.250000001 }
         })
         {
             Deliver(unpaired);
-            C(window.Signal==(source=="image"?expected:Strings.NotProvided),
-                "only an image-only warning can stand without paired telemetry: "+source);
+            string surviving=source=="game"?Strings.NotProvided:Strings.SignalCautionImage;
+            C(window.Signal==surviving && window.Copy().Contains("signal: "+surviving),
+                "only the camera component survives loss of paired telemetry: "+source);
         }
         foreach (var invalid in new[] {
             warning with { Perception=perception with { FrameValid=false } },
